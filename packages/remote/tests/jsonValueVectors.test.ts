@@ -318,7 +318,7 @@ describe("vector 30(h) — producer code reaches err.code", () => {
     }
     const clientDecl = { ...Core.wcBindable, inputs: [{ name: "x" }, { name: "extra" }] };
     const { clientTransport, serverTransport } = wireWebSocketPair();
-    new RemoteShellProxy(new Core(), serverTransport, { logger: silent() });
+    new RemoteShellProxy(new Core(), serverTransport, { logger: silent(), includeCause: true });
     const proxy = createRemoteCoreProxy(clientDecl, clientTransport, { logger: silent() });
     await flush();
     await expect(proxy.setWithAck("extra", 1)).rejects.toMatchObject({ code: "WC_BINDABLE_UNDECLARED_INPUT" });
@@ -392,13 +392,14 @@ describe("throw envelope hardening", () => {
   });
 
   it("reads name / message / stack / cause defensively (hostile getters fall back or are omitted)", () => {
-    const { send, deliver } = recordingServer(new Core());
+    // Opted in, so the hostile `stack` / `cause` getters really are read.
+    const { send, deliver } = recordingServer(new Core(), { includeStack: true, includeCause: true });
     deliver({ type: "cmd", name: "hostileFields", id: "hf", args: [] });
     expect(send).toHaveBeenCalledWith({ type: "throw", id: "hf", error: { name: "Error", message: "" } });
   });
 
   it("canonicalizes a non-Error thrown value; a non-JsonValue cause is omitted, never coerced", () => {
-    const { send, deliver } = recordingServer(new Core());
+    const { send, deliver } = recordingServer(new Core(), { includeCause: true });
     deliver({ type: "cmd", name: "nonError", id: "n", args: [] });
     expect(send).toHaveBeenCalledWith({
       type: "throw",

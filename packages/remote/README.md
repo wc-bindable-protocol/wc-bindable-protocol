@@ -46,7 +46,7 @@ What this package **does not** provide:
 Attack surface that follows from exposing a `RemoteShellProxy` to an arbitrary peer:
 
 - The peer can drive any declared `input` to any JSON value the Core's setter accepts (including values the local UI would never produce).
-- The peer can invoke any declared `command` with arbitrary args and observe the `return`/`throw` envelope, including at least `name`, `message`, and `stack` of thrown `Error` values unless the Core sanitizes its errors.
+- The peer can invoke any declared `command` with arbitrary args and observe the `return`/`throw` envelope, including the `name` and `message` of thrown `Error` values unless the Core sanitizes its errors — and their `stack` / `cause` if the shell opts in with `includeStack` / `includeCause`.
 - The peer can issue unbounded `setWithAck` / `invoke` calls — use `maxPendingInvocations` (see Back-pressure) to bound in-flight state on the client, and add admission control on the server.
 - The peer can issue repeated `sync` requests to force full snapshot builds. If a getter is expensive, enforce rate limits at the transport layer.
 
@@ -56,7 +56,7 @@ Recommended practices when a peer is untrusted or semi-trusted:
 2. Wrap `RemoteShellProxy` behind a `ServerTransport` adapter that inspects each incoming `ClientMessage` and filters by identity/role (e.g. allow-list of `input.name`s and `command.name`s per connection). The transport interface is intentionally small to make such wrapping straightforward.
 3. Do not expose a Core whose commands have operator-level side effects (deleting records, mutating other users' state) without per-message authorization in that adapter.
 4. Pair the back-pressure options (`maxPendingInvocations`, `maxPreOpenQueue`, `maxSyncUpdateBuffer`) with upstream rate limiting; soft caps make misbehavior detectable, not impossible.
-5. Sanitize thrown errors on the server side if stack traces or internal messages should not cross the wire — serialization happens after the throw, not before.
+5. Leave `includeStack` / `includeCause` off (the default), so a thrown error's `stack` and `cause` stay on the server. `name` and `message` always cross the wire: sanitize thrown errors on the server side if internal messages should not — serialization happens after the throw, not before.
 
 If these guarantees are not acceptable, the Core should sit behind an additional service that owns the trust boundary.
 
@@ -74,8 +74,8 @@ Before exposing `RemoteShellProxy` to untrusted peers:
 - [ ] **Pending-call cap.** Bound the producer-side pending-`id` table per connection (symmetric with the consumer-side `maxPendingInvocations` option).
 - [ ] **Producer-side `invoke` / `setWithAck` timeout.** A wall-clock deadline per acknowledged call so a hung command implementation cannot keep pending entries alive indefinitely.
 - [ ] **Structured audit logger.** Inject a `Logger` (per [§ Logging](#logging)) that records connection-open / -close events with established peer identity, every rejected `set` / `cmd` with the reason, and every emitted `throw` envelope with its `error.code`. The default `console.warn` / `console.error` logger is for development.
-- [ ] **`stack` redaction policy.** On untrusted boundaries, omit `stack` from `throw` envelopes by default; require explicit opt-in to include it. See [SPEC-extensions.md § Security note on `stack` and `cause`](../../SPEC-extensions.md).
-- [ ] **`cause` redaction policy.** Passing `isJsonValue` does NOT make `cause` safe to transmit — it only guarantees the wire shape is serializable. On untrusted boundaries, drop `cause` by default or replace it with a sanitized JsonValue (e.g. a producer-side error code plus a constant string). Pass-through SHOULD require explicit opt-in per command / per shell, and the redaction policy SHOULD live in the producer-side error mapper (not inline in each command implementation) so it is auditable in one place.
+- [ ] **`stack` redaction policy.** On untrusted boundaries, omit `stack` from `throw` envelopes by default; require explicit opt-in to include it. `RemoteShellProxy` does this: `stack` is sent only with `includeStack: true`. See [SPEC-extensions.md § Security note on `stack` and `cause`](../../SPEC-extensions.md).
+- [ ] **`cause` redaction policy.** Passing `isJsonValue` does NOT make `cause` safe to transmit — it only guarantees the wire shape is serializable. On untrusted boundaries, drop `cause` by default or replace it with a sanitized JsonValue (e.g. a producer-side error code plus a constant string). Pass-through SHOULD require explicit opt-in per command / per shell, and the redaction policy SHOULD live in the producer-side error mapper (not inline in each command implementation) so it is auditable in one place. `RemoteShellProxy` drops `cause` unless constructed with `includeCause: true`; that option is all-or-nothing per shell, so a sanitized replacement still belongs in your error mapper.
 
 ### Starting-point values for `JsonValue` resource limits
 
@@ -352,7 +352,7 @@ try {
 
 **Notes on specific surfaces:**
 
-- **`invoke()`** errors on the server are serialized and delivered as `throw` messages, which reject the returned Promise. When the server throws an `Error`, the payload preserves at least `name` and `message`, and includes `stack` when available. Application throws default to `code: "WC_BINDABLE_REMOTE_THROW"`; producers MAY carry an application-namespaced code instead (e.g. `"APP_FORBIDDEN"`). If the thrown value itself is not JSON-serializable, `RemoteShellProxy` falls back to a serializable `RemoteShellProxyError` payload instead of leaving the client request pending.
+- **`invoke()`** errors on the server are serialized and delivered as `throw` messages, which reject the returned Promise. When the server throws an `Error`, the payload carries its `name` and `message`. Its `stack` and `cause` are sent only if the shell was constructed with `includeStack: true` / `includeCause: true` (see [RemoteShellProxy](#remoteshellproxy)); without them, `err.stack` on the client is the client's own stack. Application throws default to `code: "WC_BINDABLE_REMOTE_THROW"`; producers MAY carry an application-namespaced code instead (e.g. `"APP_FORBIDDEN"`). If the thrown value itself is not JSON-serializable, `RemoteShellProxy` falls back to a serializable `RemoteShellProxyError` payload instead of leaving the client request pending.
 - **`setWithAckOptions()`** / **`invokeWithOptions()`** support `AbortSignal` and `timeoutMs`. Aborting rejects with `WC_BINDABLE_ABORTED` (or the signal's `reason` when present); timing out rejects with `WC_BINDABLE_TIMEOUT`. Both clear the pending entry locally and do NOT send wire-level cancellation — the server runs to completion and the late `return` / `throw` envelope is silently dropped.
 - **Deprecation — legacy `invokeWithOptions(name, options, ...args)` overload.** The historical `(name, options, ...args)` form is **deprecated and scheduled for removal in v1.0**. It is still accepted in the 0.x line so existing callers do not break, and the TypeScript signature carries a `@deprecated` tag so IDEs and linters surface it. The runtime branches on `Array.isArray(optionsOrArgs)`, which means a command whose first or only wire argument is itself an array (`invokeWithOptions("save", [1, 2, 3])`) is always interpreted as `args = [1, 2, 3]`, never as `options = [1, 2, 3]` — that ambiguity is why the legacy overload must go. Migrate those call sites now: wrap the wire arguments in a single array and move options to the last position, for example `invokeWithOptions("save", [[1, 2, 3]], { timeoutMs: 0 })`.
 - **Back-pressure controls.** Two of the back-pressure / framing limits are MUST-level per spec and **enforced by default in the reference implementation**:
@@ -373,8 +373,24 @@ try {
 
 | Method | Description |
 |---|---|
-| `constructor(core, transport, options?)` | Connect a Core to the transport. Subscribes to Core events and listens for client messages. `options.maxSyncUpdateBuffer` logs a one-shot warning when a runaway getter side-effect pushes the sync-time queue past the threshold (see Back-pressure). |
+| `constructor(core, transport, options?)` | Connect a Core to the transport. Subscribes to Core events and listens for client messages. `options.maxSyncUpdateBuffer` logs a one-shot warning when a runaway getter side-effect pushes the sync-time queue past the threshold (see Back-pressure). `options.includeStack` / `options.includeCause` send a thrown error's `stack` / `cause` in `throw` envelopes (see below). |
 | `dispose()` | Unsubscribe from Core events and release transport-owned listeners if supported. Call when the connection closes. |
+
+#### Error disclosure: `includeStack` / `includeCause`
+
+A `throw` envelope always carries the thrown error's `name` and `message`, plus its `code` when it has one. Two more fields are **off by default**, because the client is usually a peer the server does not control:
+
+| Option | Default | Sends |
+|---|---|---|
+| `includeStack` | `false` | The error's `stack` — server file paths, function names, dependency entry points. |
+| `includeCause` | `false` | The error's `cause`. For a thrown non-`Error` value this is the value itself, so without the option `throw { status: 503 }` reaches the client as a `NonErrorThrow` whose message is `"[object Object]"` and nothing else. A nested `Error` cause follows the same two options. |
+
+```ts
+// Local development, or a link between two of your own services.
+new RemoteShellProxy(core, transport, { includeStack: true, includeCause: true });
+```
+
+Neither field is read from the thrown error unless its option is set. To send a *sanitized* cause instead of all or nothing, catch and rethrow in the Core (or a wrapper around it) with the fields you are willing to disclose, and set `includeCause: true`.
 
 ### Message protocol
 
