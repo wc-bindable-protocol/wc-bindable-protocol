@@ -63,6 +63,12 @@ of the producer.
 | Change | Before |
 |---|---|
 | `remoteCompatible: true` is refused, with an `Error` at construction, on a shell that has no local facade and still declares inputs or commands (vector C35). `createCompositeTarget`, `defineComposite`, `defineCompositeClass`, `CompositeLitElement` and `CompositeController` all refuse it. | The flag was copied onto the tier claim, although `RemoteShellProxy` could not drive the names the shell declared. |
+| An element shell carries its tier claim from construction, as an own property nothing can redefine. A read before the first connection and a read after it return the same object (vectors C29, C43). | The claim was installed on first connection; an unconnected instance had none. |
+| A T2 element shell carries its command members from construction. A call before the first connection throws `command <name> called before the element was first connected`; a reference taken early delegates once the element is connected. | The members did not exist until the first connection, so a call was a `TypeError`. |
+| An element shell defines a property's getter when the value is known: on connection if the source reports the member present, otherwise at the source's first value. Until then `name in element` is `false`, and `bind()` delivers no initial value for it (vector C11). | Every declared property was `in` the element from the first connection, and `bind()` delivered a premature `undefined` for one whose source member was not there yet. |
+
+The last row changes nothing for a source that is an ordinary custom element
+with class accessors or fields: its members are present from the start.
 
 ## Spec & conformance
 

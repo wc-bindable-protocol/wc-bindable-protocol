@@ -376,6 +376,7 @@ export class CompositeEngine {
   #cleanups: (() => void)[] = [];
   #installed = false;
   #disposed = false;
+  #onCommit: (() => void) | undefined;
 
   /**
    * @param plan instance-independent composition plan (from {@link planComposition}).
@@ -510,12 +511,25 @@ export class CompositeEngine {
       this.#cache.set(reg.composedName, value);
       this.#present.add(reg.composedName);
     }
+    // Still before any dispatch: a shell that materializes its members (an
+    // element cannot answer `in` through a trap) brings them up to date, so
+    // a listener finds `N in shell` true for what was just committed.
+    if (buffered.length > 0) this.#onCommit?.();
 
     // Phase 3 — dispatch one shell event per committed property, in declaration
     // order, synchronously and without batching (§ 6 re-dispatch timing).
     for (const { reg, value } of buffered) {
       this.#dispatchTarget.dispatchEvent(new CompositeUpdateEvent(reg.shellEvent, value));
     }
+  }
+
+  /**
+   * Register the one callback run after each commit phase and before the
+   * dispatch phase (`undefined` clears it). For a shell whose answer to
+   * `N in shell` is not computed on demand.
+   */
+  setCommitListener(listener: (() => void) | undefined): void {
+    this.#onCommit = listener;
   }
 
   /** § 5 presence: committed, or the source currently reports the member present. */

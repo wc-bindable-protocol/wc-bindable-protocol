@@ -241,7 +241,7 @@ The base owns its shadow root for the source instances and sets them up in
 creates (`[data-wc-source]`) — it never wipes other shadow content, so a subclass
 may render its own shadow DOM alongside the sources.
 
-Because the sources and the T2 facade only exist once the element connects, an
+Because the sources only exist once the element connects, an
 input written earlier — after `createElement()` but before insertion, or even
 before the tag is defined — lands on the element as a plain property. The
 element takes those writes when it connects and forwards them to the sources in
@@ -249,6 +249,23 @@ the order they were made (the last value per input wins), so the usual "create,
 set props, append" order works. A source setter that throws while an early write
 is forwarded is reported (`reportError`, else the logger); the remaining writes
 are still applied.
+
+What an element carries, and from when:
+
+| Member | Present from | Before the first connection |
+|---|---|---|
+| Tier claim (`COMPOSITE_TIERS_SYMBOL`) | construction | The same frozen object as afterwards. |
+| Commands (T2) | construction | Callable members; a call throws `command <name> called before the element was first connected`. A reference taken early delegates once the element is connected. |
+| Inputs (T2) | first connection | A write is kept and forwarded on connection (above). |
+| Properties | when the value is known | Not `in` the element. |
+
+A property's getter is defined when the engine knows its value: on connection,
+if the source reports the member present (`name in source`), and otherwise when
+the source dispatches its first value for it. Until then `name in element` is
+`false` and `bind()` delivers no initial value for it, the same as the headless
+shell. An element answers `in` from its own properties, so one case differs from
+the headless shell: a source that starts reporting a member present without
+dispatching any event is noticed at the element's next update, not at once.
 
 ### Lit
 
@@ -342,7 +359,9 @@ across disconnects.
 ## Tier claim discovery
 
 Every shell exposes a frozen, per-instance tier claim under the well-known
-symbol `Symbol.for("wc-bindable.composite.tiers")`:
+symbol `Symbol.for("wc-bindable.composite.tiers")`. It is an own, read-only
+property for the shell's whole lifetime — an element shell carries it from
+construction, before it is ever connected:
 
 ```ts
 import { COMPOSITE_TIERS_SYMBOL } from "@wc-bindable/composite";

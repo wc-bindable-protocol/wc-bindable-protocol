@@ -116,6 +116,7 @@
 - [ ] **composite § 5**: source の accessor が初回読み取りで throw すると握りつぶされ、`bind(shell)` は `undefined` を配信する。§ 5 は「teardown して伝播」と定めている。ベクタがない。
 - [ ] **composite**: 既定の `all-prefixed` で commands を宣言する `RemoteCoreProxy` を source にすると、shell は `localFacade: true` を名乗るが command メンバーは `TypeError` を投げる。
 - [ ] **composite**: 初回接続前に要素 shell へ bind した consumer は、接続時に初期値を受け取らない。
+- [ ] **composite（§ 5）**: 要素 shell は `in` を own プロパティで答えるため、source が event を出さずにメンバーを後から持つようになった場合、次の更新まで `N in element` が `false` のまま（headless shell は即時）。C11 の修正で getter を「値が分かった時点で定義」に変えた際に残った差。ベクタはない。
 - [ ] **composite**: 要素クラスの static `wcBindable` が書き換え可能（headless shell は不可）。
 - [ ] **remote**: 同じ transport 上の 2 回目の `sync` 応答が再処理される（仕様は捨てると読める。コードを読んだだけで未実行）。
 - [ ] **remote**: `WebSocketServerTransport` は `dispose()` 後に `onMessage()` を再登録すると、`off` / `removeEventListener` のないソケットで listener が二重になる（契約外の使い方）。

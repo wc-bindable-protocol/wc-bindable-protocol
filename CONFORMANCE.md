@@ -85,9 +85,6 @@ The reference implementation does not satisfy the vectors below. Each has tests 
 | Vector | Package | What the reference implementation does | Tracked in |
 |---|---|---|---|
 | vector 24 | remote, proxy | A malformed `throw` rejects with a `NonErrorThrow` error that carries no `code`. The `return` half of the vector holds. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| C11 | composite, element shell | `N in shell` is `true`, and `bind()` delivers `undefined`, for a source member that is not present. Headless shells are correct. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| C29 | composite, element shell | An element instance has no tier claim until it is first connected. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| C43 | composite, element shell | Same cause as C29: a read of the tier claim before the first connect differs from a read after it. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 
 The vector 24 divergence can only be reached through a peer that sends a malformed `throw`.
 

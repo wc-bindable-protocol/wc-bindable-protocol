@@ -148,28 +148,109 @@ function restoreEarlyInputs(element: HTMLElement, early: [string, unknown][]): v
 }
 
 /**
+ * Install what a shell element carries from the moment it is constructed,
+ * before it is ever connected: its tier claim and, for a T2 shell, its command
+ * members. Called from the element's constructor.
+ *
+ * The claim is one frozen object per class, so every read of it — before the
+ * first connection, after it, after `dispose()` — yields the same claim
+ * (SPEC-extensions.md § Tier-claim discovery surface: own, read-only, stable
+ * for the shell's lifetime).
+ *
+ * A claim of `localFacade: true` says the declared commands are callable, so
+ * they exist from construction too. The sources are created on first
+ * connection; until then a call has nothing to delegate to and throws an
+ * error that says so, the same way a call after `dispose()` does. Once the
+ * element is connected the same function delegates, so a reference taken
+ * early keeps working. Inputs need nothing here: a write before the first
+ * connection lands as an own data property and is forwarded on connection
+ * (see {@link takeEarlyInputs}).
+ *
+ * @internal
+ */
+export function installConstructionSurface(
+  host: HTMLElement,
+  synth: SynthesizedComposite,
+  engineOf: () => CompositeEngine | undefined,
+): void {
+  Object.defineProperty(host, COMPOSITE_TIERS_SYMBOL, {
+    value: synth.claimTemplate,
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  });
+  if (!synth.plan.localFacade) return;
+  for (const command of synth.plan.commands) {
+    const name = command.composedName;
+    Object.defineProperty(host, name, {
+      value: (...args: unknown[]) => {
+        const engine = engineOf();
+        if (!engine) {
+          throw new Error(`@wc-bindable/composite: command ${name} called before the element was first connected`);
+        }
+        return engine.getCommand(name)!(...args);
+      },
+      configurable: true,
+      enumerable: true,
+      writable: false,
+    });
+  }
+}
+
+/**
  * Install the per-instance composed surface (T1 property getters, and the T2
- * input setters / command members when the facade is enabled) plus the tier
- * claim, on a concrete shell element instance.
+ * input setters / command members when the facade is enabled) on a concrete
+ * shell element instance. The tier claim is not installed here: the element
+ * has carried it since construction ({@link installConstructionSurface}).
  *
  * Unlike the headless {@link createCompositeTarget} Proxy shell, a custom
- * element is handed to the DOM directly and cannot be Proxy-wrapped, so composed
- * members are materialized with `Object.defineProperty`. Consequently `N in
- * element` is `true` for every declared property (the § 5 "remote source reports
- * `in === false` until synced" nuance does not apply to synchronous DSD custom
- * element sources). `element[N]` still returns the engine's current value.
+ * element is handed to the DOM directly and cannot be Proxy-wrapped, so it
+ * cannot answer `N in element` through a trap. Composed members are
+ * materialized with `Object.defineProperty` instead, and a property getter is
+ * defined only once the engine knows the property's value (§ 5: `N in shell`
+ * MUST NOT be unconditionally `true`): at setup, if the source reports the
+ * member present, and otherwise when the source's first value for it is
+ * committed, before that value is dispatched. Until then `N in element` is
+ * `false` and `bind()` delivers no initial value for it.
+ *
+ * One gap remains against the headless shell: a source that starts reporting
+ * a member present without dispatching any event is noticed only at this
+ * shell's next commit, not at once.
  */
 function installInstanceSurface(
   element: HTMLElement,
   engine: CompositeEngine,
   plan: CompositionPlan,
-  claim: CompositeTierClaim,
 ): void {
-  for (const prop of plan.properties) {
-    Object.defineProperty(element, prop.composedName, {
-      get: () => engine.getValue(prop.composedName),
+  const record = element as unknown as Record<string, unknown>;
+  const materialize = (name: string): void => {
+    Object.defineProperty(element, name, {
+      get: () => engine.getValue(name),
       configurable: true,
       enumerable: true,
+    });
+  };
+  const pending = new Set<string>();
+  for (const prop of plan.properties) {
+    const name = prop.composedName;
+    if (engine.has(name)) {
+      materialize(name);
+      continue;
+    }
+    // Not known yet. A getter left by an earlier, rolled-back setup would
+    // make `name in element` true, so it goes.
+    const stale = Object.getOwnPropertyDescriptor(element, name);
+    if (stale && stale.configurable && typeof stale.get === "function") delete record[name];
+    pending.add(name);
+  }
+  if (pending.size > 0) {
+    engine.setCommitListener(() => {
+      for (const name of pending) {
+        if (!engine.has(name)) continue;
+        pending.delete(name);
+        materialize(name);
+      }
+      if (pending.size === 0) engine.setCommitListener(undefined);
     });
   }
 
@@ -192,15 +273,6 @@ function installInstanceSurface(
     }
   }
 
-  // configurable so a connectedCallback retry (after a prior install() failure)
-  // can re-apply the surface without an "already defined" TypeError. The claim
-  // value itself is frozen, so read-only-ness is preserved.
-  Object.defineProperty(element, COMPOSITE_TIERS_SYMBOL, {
-    value: claim,
-    enumerable: false,
-    configurable: true,
-    writable: false,
-  });
 }
 
 /**
@@ -351,7 +423,7 @@ export async function synthesizeComposite(
 /**
  * Set up one composite element instance: create a fresh source element per spec
  * inside `shadow`, install the composed surface (property getters, optional T2
- * facade, tier claim) on `host`, and bind the engine to the sources. Returns the
+ * facade) on `host`, and bind the engine to the sources. Returns the
  * installed engine. On an `install()` failure it rolls the sources back and
  * rethrows, leaving `host` clean enough for a reconnect retry.
  *
@@ -404,7 +476,7 @@ export function setupCompositeInstance(
   // (re)apply on a retry. install() is the only fallible step here; if it
   // throws, roll the sources back so a reconnect can retry cleanly rather than
   // stranding a half-initialized element.
-  installInstanceSurface(host, engine, synth.plan, synth.claimTemplate);
+  installInstanceSurface(host, engine, synth.plan);
   try {
     engine.install();
   } catch (err) {
@@ -446,6 +518,11 @@ async function buildCompositeClass(
 
     #engine: CompositeEngine | undefined;
     #setup = false;
+
+    constructor() {
+      super();
+      installConstructionSurface(this, synth, () => this.#engine);
+    }
 
     connectedCallback(): void {
       if (this.#setup) return; // reconnect: listeners were kept, nothing to do
