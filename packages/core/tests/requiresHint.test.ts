@@ -6,20 +6,25 @@ import { bind, getWcBindableDeclaration, isWcBindable } from "../src/index";
 // declared nowhere is a declaration error for tooling to report — it does not
 // make the target unbindable.
 
+// Passed to `declare()` for a command descriptor that has no `requires` key at
+// all — as opposed to one whose `requires` is `undefined`.
+const ABSENT = Symbol("no requires field");
+
 function declare(requires: unknown) {
+  const send = requires === ABSENT ? { name: "send" } : { name: "send", requires };
   return class extends EventTarget {
     static wcBindable = {
       protocol: "wc-bindable",
       version: 1,
       properties: [{ name: "connected", event: "t:connected-changed" }],
       inputs: [{ name: "url" }],
-      commands: [{ name: "send", requires }, { name: "close" }],
+      commands: [send, { name: "close" }],
     };
     connected = false;
   };
 }
 
-describe("commands[].requires", () => {
+describe("vector 45: commands[].requires", () => {
   it.each([
     ["a property name", ["connected"]],
     ["an input name", ["url"]],
@@ -68,6 +73,12 @@ describe("commands[].requires", () => {
   it("leaves bind() unchanged: same updates, same listeners", () => {
     const run = (requires: unknown) => {
       const target = new (declare(requires))();
+      // Count the reads of the declared property the hint may name.
+      let reads = 0;
+      Object.defineProperty(target, "connected", {
+        configurable: true,
+        get() { reads++; return false; },
+      });
       const added: string[] = [];
       const originalAdd = target.addEventListener.bind(target);
       target.addEventListener = ((type: string, ...rest: [EventListener]) => {
@@ -78,11 +89,21 @@ describe("commands[].requires", () => {
       const unbind = bind(target, (name, value) => { updates.push([name, value]); });
       target.dispatchEvent(new CustomEvent("t:connected-changed", { detail: true }));
       unbind();
-      return { added, updates };
+      return { added, updates, reads };
     };
 
-    expect(run(["connected", "url"])).toEqual(run(undefined));
-    expect(run(["connected"]).updates).toEqual([["connected", false], ["connected", true]]);
+    // The vector's pair: `["connected"]` against a declaration without the field.
+    const named = run(["connected"]);
+    const absent = run(ABSENT);
+    expect(named).toEqual(absent);
+    expect(named.updates).toEqual([["connected", false], ["connected", true]]);
+    expect(named.added).toEqual(["t:connected-changed"]);
+    // Read once, for the initial sync, because it is a declared property —
+    // naming it in `requires` adds no read.
+    expect(named.reads).toBe(1);
+
+    expect(run(["connected", "url"])).toEqual(absent);
+    expect(run(undefined)).toEqual(absent);
   });
 
   it("never reads a member because the hint names it", () => {
