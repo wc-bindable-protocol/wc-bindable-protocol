@@ -11,7 +11,7 @@ npm install --legacy-peer-deps  # bootstrap all workspaces (see note below)
 npm test                      # run vitest across the whole repo (excludes integration/)
 npm run test:watch            # vitest watch mode
 npm run test:coverage         # workspace-aggregated coverage
-npm run build                 # tsc build for every workspace
+npm run build                 # tsc build for every workspace (core first)
 npm run examples              # vite dev server for examples/ (http://localhost:5173)
 ```
 
@@ -31,9 +31,15 @@ npm run test:integration --workspace @wc-bindable/remote  # real WebSocket round
 npm run test:integration --workspace @wc-bindable/core    # real custom element upgrade
 npm run test:integration --workspace @wc-bindable/alpine  # real upgrade, through Alpine's scope tree
 npm run test:integration --workspace @wc-bindable/composite  # real upgrade of a composite element with inputs written beforehand
+npm run test:integration --workspaces --if-present       # every suite, as CI runs them
 ```
 
 The `core`, `alpine` and `composite` suites exist for one reason: **happy-dom does not implement custom element upgrade**, which is the platform behavior `syncOn: "define"` (and a composite element's handling of inputs written before it upgrades) is built on. Two divergences (verified against happy-dom 20.8.3) make the relevant cases untestable under vitest — an instance created before `customElements.define()` keeps `constructor === HTMLElement` forever even after `customElements.upgrade()`, and an element already in the document has its *node replaced* by `define()` rather than upgraded in place. The unit tests simulate the prototype swap, which pins our logic but not the platform's half of the contract; these suites cover the rest. Anything that depends on a real upgrade belongs here, not in `tests/*.test.ts`.
+
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every pull request and on `main`: `npm ci --legacy-peer-deps`, `npm test` and `npm run build` on Node 22, 24 and 26, then every workspace's `test:integration` in Chromium. It starts from a clean checkout, which a local tree with a leftover `dist/` and `node_modules/` does not, so two things can pass locally and fail there:
+
+- **Build order.** Every package's tsconfig references `core` and takes its types from `packages/core/dist`. A package built before core fails with TS6305, which is why `npm run build` builds `@wc-bindable/core` first. Keep it that way if the script changes.
+- **The lockfile must install with `npm ci`.** A lockfile written on one OS can lack another OS's optional packages; it lacked every non-Windows `@esbuild/*` build until this was fixed after v0.11.0. After changing dependencies, run `npm ci --legacy-peer-deps --dry-run` in a checkout that has no `node_modules/`.
 
 `npm install` requires `--legacy-peer-deps`: `@qwik.dev/core@2.0.0-beta.35` declares a peer of `vitest@">=2 <4"`, but the repo is on `vitest@^4`. The conflict is benign for our test suite, but plain `npm install` will ERESOLVE-fail.
 
