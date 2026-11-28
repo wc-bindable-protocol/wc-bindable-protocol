@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "preact/hooks";
+import { useState, useEffect, useCallback, useRef } from "preact/hooks";
 import { bind, type BindOptions } from "@wc-bindable/core";
 
 export interface UseWcBindableOptions {
@@ -10,6 +10,22 @@ export interface UseWcBindableOptions {
    * skipped permanently.
    */
   syncOn?: BindOptions["syncOn"];
+  /**
+   * Called for every update `bind()` delivers — each value of the initial
+   * sync, then each event — with the property name and the value, at the
+   * moment `values` is updated.
+   *
+   * `values` holds state: it keeps the latest value per property, so
+   * several events in a row, or the same value twice, can reach a render or
+   * a watcher as one change. This callback sees every one of them. Use it
+   * for an output whose events are occurrences rather than state — a
+   * message, a notification, a completed request.
+   *
+   * It runs synchronously inside the element's event dispatch, outside
+   * rendering, and an exception it throws propagates the way one thrown
+   * from an event listener does.
+   */
+  onUpdate?: (name: string, value: unknown) => void;
 }
 
 export function useWcBindable<
@@ -22,8 +38,18 @@ export function useWcBindable<
 
   const ref = useCallback((node: T | null) => setEl(node), []);
 
+  // The caller's `onUpdate` is read through a ref so that passing a new
+  // function on every render does not tear the binding down and rebuild it.
+  // This effect is declared before the one that binds, so within a commit
+  // the ref is current before any initial sync runs.
+  const onUpdateRef = useRef(options.onUpdate);
+  useEffect(() => {
+    onUpdateRef.current = options.onUpdate;
+  });
+
   const onUpdate = useCallback((name: string, value: unknown) => {
     setValues((prev) => ({ ...prev, [name]: value }));
+    onUpdateRef.current?.(name, value);
   }, []);
 
   useEffect(() => {
@@ -37,5 +63,8 @@ export function useWcBindable<
     return bind(el, onUpdate, { syncOn });
   }, [el, onUpdate, syncOn]);
 
-  return [ref, values] as const;
+  // `el` is the bound element — `null` until the ref has been attached —
+  // for the things the hook does not do: calling a command, assigning an
+  // input, adding a listener.
+  return [ref, values, el] as const;
 }
