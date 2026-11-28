@@ -103,6 +103,30 @@ export function declarationsFromSources(
 }
 
 /**
+ * Refuse `remoteCompatible: true` on a shell that cannot honour it
+ * (SPEC-extensions.md § Discovering remote compatibility).
+ *
+ * The flag is the green light for `new RemoteShellProxy(shell, transport)`,
+ * which reads the declaration as it is and drives inputs and commands through
+ * the local facade. A shell without the facade that still declares inputs or
+ * commands would advertise names nothing can drive, so the two options
+ * contradict each other. A shell that declares properties only has nothing to
+ * drive and may carry the flag with or without the facade.
+ */
+export function assertRemoteCompatibleClaim(plan: CompositionPlan): void {
+  if (plan.localFacade) return;
+  const inputs = plan.declaration.inputs?.length ?? 0;
+  const commands = plan.declaration.commands?.length ?? 0;
+  if (inputs === 0 && commands === 0) return;
+  throw new Error(
+    "@wc-bindable/composite: `remoteCompatible: true` cannot be combined with `localFacade: false` on a shell " +
+      `that declares inputs or commands (${inputs} input(s), ${commands} command(s)). ` +
+      "RemoteShellProxy would advertise names it cannot drive. Enable the local facade, expose properties only, " +
+      "or hand RemoteShellProxy an observation-only projection instead of this shell",
+  );
+}
+
+/**
  * Plan a composition from per-source declarations and an expose configuration,
  * applying every § 3 / § 4 validation rule and synthesizing the immutable core
  * declaration. The result is instance-independent so it can be shared as the
@@ -352,6 +376,7 @@ export class CompositeEngine {
   #cleanups: (() => void)[] = [];
   #installed = false;
   #disposed = false;
+  #onCommit: (() => void) | undefined;
 
   /**
    * @param plan instance-independent composition plan (from {@link planComposition}).
@@ -486,12 +511,25 @@ export class CompositeEngine {
       this.#cache.set(reg.composedName, value);
       this.#present.add(reg.composedName);
     }
+    // Still before any dispatch: a shell that materializes its members (an
+    // element cannot answer `in` through a trap) brings them up to date, so
+    // a listener finds `N in shell` true for what was just committed.
+    if (buffered.length > 0) this.#onCommit?.();
 
     // Phase 3 — dispatch one shell event per committed property, in declaration
     // order, synchronously and without batching (§ 6 re-dispatch timing).
     for (const { reg, value } of buffered) {
       this.#dispatchTarget.dispatchEvent(new CompositeUpdateEvent(reg.shellEvent, value));
     }
+  }
+
+  /**
+   * Register the one callback run after each commit phase and before the
+   * dispatch phase (`undefined` clears it). For a shell whose answer to
+   * `N in shell` is not computed on demand.
+   */
+  setCommitListener(listener: (() => void) | undefined): void {
+    this.#onCommit = listener;
   }
 
   /** § 5 presence: committed, or the source currently reports the member present. */

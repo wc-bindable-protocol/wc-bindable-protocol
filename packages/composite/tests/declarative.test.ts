@@ -377,6 +377,65 @@ describe("defineComposite — concurrency, idempotency & validation", () => {
     el.remove();
   });
 
+  it("a getter left by a failed setup does not make a property look present after the retry", async () => {
+    // The first source instance reports `v` and fails to install; the one the
+    // retry creates does not report `v` yet. The getter the first attempt
+    // defined must not survive, or `"f.v" in el` would be true for a value
+    // nobody knows (SPEC-extensions.md § 5).
+    let instances = 0;
+    class LateValueSource extends HTMLElement {
+      static wcBindable = {
+        protocol: "wc-bindable" as const,
+        version: 1,
+        properties: [{ name: "v", event: "late-value:v" }],
+      };
+      readonly #first = ++instances === 1;
+      constructor() {
+        super();
+        if (this.#first) (this as unknown as { v: unknown }).v = "from the failed attempt";
+      }
+      addEventListener(
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+        options?: boolean | AddEventListenerOptions,
+      ): void {
+        if (type === "late-value:v" && this.#first) throw new Error("install boom");
+        super.addEventListener(type, listener, options);
+      }
+      arrive(value: unknown): void {
+        (this as unknown as { v: unknown }).v = value;
+        this.dispatchEvent(new CustomEvent("late-value:v", { detail: value }));
+      }
+    }
+    customElements.define("late-value-source", LateValueSource);
+    await defineComposite({
+      tagName: "composite-late-value",
+      sources: [{ id: "f", tag: "late-value-source" }],
+      logger: silentLogger,
+    });
+    const el = document.createElement("composite-late-value") as HTMLElement & Record<string, unknown>;
+
+    try {
+      document.body.appendChild(el);
+    } catch (err) {
+      expect((err as Error).message).toMatch(/install boom/);
+    }
+    el.remove();
+    document.body.appendChild(el);
+
+    expect(instances).toBe(2);
+    expect("f.v" in el).toBe(false);
+    const updates: [string, unknown][] = [];
+    bind(el, (name, value) => updates.push([name, value]));
+    expect(updates).toEqual([]);
+
+    (el.shadowRoot!.querySelector("late-value-source") as LateValueSource).arrive("known now");
+    expect("f.v" in el).toBe(true);
+    expect(el["f.v"]).toBe("known now");
+    expect(updates).toEqual([["f.v", "known now"]]);
+    el.remove();
+  });
+
   it("rejects a direct self-reference synchronously instead of deadlocking (cycle guard)", async () => {
     // A source tag equal to the composite's own tag would make
     // registerCompositeElement await whenDefined() for a tag only define()d at

@@ -75,7 +75,7 @@
 - [ ] README.md:7 の bind target 定義の二重括弧を整理し、SPEC.md § Role model にリンク委譲
 - [ ] SPEC-extensions.md:1058 "§ sync response capabilities" リンクラベルとアンカー名の乖離解消
 - [ ] Conformance Levels facet shorthand の `+` と `,` 使い分けを SPEC 側で 1 文明示
-- [ ] SPEC-extensions の 0.7.x divergence 参照に vector 6 の番号を併記（README と表記揃え）
+- [x] SPEC-extensions の 0.7.x divergence 参照に vector 6 の番号を併記（README と表記揃え）→ vector 6 の修正で、乖離の記述そのものを削除した。
 - [ ] README.md:252-263 "Web Components as invisible service layers" の見出し階層を 1 段深くする（実行手順と概念解説の混在解消）
 
 ## 適合テスト作成（#53）で見つかった指摘
@@ -95,7 +95,7 @@
 ### ベクタと仕様・既存テストの食い違い（判断が要るもの）
 
 - [x] **vector 24 と § Return envelope value field**: ベクタは `setWithAck` の `return` に不正な値があれば拒否と読めるが、仕様は「`setWithAck` の `return` の値は無視して解決」と定めている。→ ベクタの読みを採用。「無視して解決」は整形式の封筒についての規則で、`JsonValue` でない値は封筒そのものを malformed にする、と § Return envelope value field に明記した。
-- [ ] **vector 24 と旧 producer 互換**: `error: "boom"` を `NonErrorThrow` として復元する動作は、既存テストが旧 producer との互換として固定している。仕様の表はこの封筒を malformed としている（ゲート A6 / #51 の論点）。
+- [x] **vector 24 と旧 producer 互換**: `error: "boom"` を `NonErrorThrow` として復元する動作は、既存テストが旧 producer との互換として固定している。仕様の表はこの封筒を malformed としている（ゲート A6 / #51 の論点）。→ 仕様どおりにした。0.9 以前の producer が送る生の throw は互換の対象外とし、`WC_BINDABLE_PROTOCOL_ERROR` で拒否する。
 - [ ] **vector 34 と vector 40**: 「値の検証は terminal の判定より先」とする vector 34 の cross-profile invariant と、vector 40（その順序は informational）および既存テスト（terminal が先）が食い違う。
 - [ ] **vector 25 と vector 32 (c)**: `value: undefined` を受け入れる vector 25 と、`JsonValue` でない値は捨てる vector 32 (c) の境界（`undefined` は `JsonValue` ではない）。
 - [ ] **vector 14**: 「登録順から失敗した 1 つを除いた順」とクリーンアップの順序まで固定しているが、SPEC § Teardown Contract は順序を定めていない。
@@ -116,6 +116,7 @@
 - [ ] **composite § 5**: source の accessor が初回読み取りで throw すると握りつぶされ、`bind(shell)` は `undefined` を配信する。§ 5 は「teardown して伝播」と定めている。ベクタがない。
 - [ ] **composite**: 既定の `all-prefixed` で commands を宣言する `RemoteCoreProxy` を source にすると、shell は `localFacade: true` を名乗るが command メンバーは `TypeError` を投げる。
 - [ ] **composite**: 初回接続前に要素 shell へ bind した consumer は、接続時に初期値を受け取らない。
+- [ ] **composite（§ 5）**: 要素 shell は `in` を own プロパティで答えるため、source が event を出さずにメンバーを後から持つようになった場合、次の更新まで `N in element` が `false` のまま（headless shell は即時）。C11 の修正で getter を「値が分かった時点で定義」に変えた際に残った差。ベクタはない。
 - [ ] **composite**: 要素クラスの static `wcBindable` が書き換え可能（headless shell は不可）。
 - [ ] **remote**: 同じ transport 上の 2 回目の `sync` 応答が再処理される（仕様は捨てると読める。コードを読んだだけで未実行）。
 - [ ] **remote**: `WebSocketServerTransport` は `dispose()` 後に `onMessage()` を再登録すると、`off` / `removeEventListener` のないソケットで listener が二重になる（契約外の使い方）。

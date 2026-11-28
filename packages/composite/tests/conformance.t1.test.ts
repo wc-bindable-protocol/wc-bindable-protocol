@@ -13,7 +13,7 @@
  *
  * A `describe` title carries the id of the vector its tests implement. A test
  * declared with `it.fails` is a divergence of the implementation from the
- * vector; its own title carries the id as well.
+ * vector; its own title carries the id as well. There is none at present.
  *
  * Not tested here, because the vector does not apply to this package:
  *   - T3-only vectors (C17, C21–C25, C27, C30, C31, C36, C41, C42, C44, C50,
@@ -1291,25 +1291,80 @@ describe("C11: a remote-proxy source reports N in shell === false before first s
     el.remove();
   });
 
-  it.fails("C11 divergence (declarative element shell): while the source element's value is not known yet, N in shell is false and bind() delivers no premature initial value", async () => {
+  // An element cannot answer `in` through a trap, so the element shell
+  // defines the property's getter when the value becomes known, not before.
+  it("C11 (declarative element shell): while the source element's value is not known yet, N in shell is false and bind() delivers no premature initial value", async () => {
     const tagName = nextTag("arriving-shell");
     await defineComposite({ tagName, sources: [{ id: "s", tag: "cft1-arriving" }], logger: silentLogger });
     const el = document.createElement(tagName) as ShellElement;
     document.body.appendChild(el);
     try {
       const source = el.shadowRoot!.querySelector("cft1-arriving") as ArrivingElement;
-      // Preconditions. If one does not hold the body returns without
-      // throwing, which `it.fails` reports as a failure of this test.
-      if ("value" in source) return;
-      if (record(source).updates.length !== 0) return;
+      // Preconditions: the source itself does not report the member, and a
+      // consumer bound to it directly gets no initial value either.
+      expect("value" in source).toBe(false);
+      expect(record(source).updates).toEqual([]);
 
       // § 5: N in shell MUST reflect that the source member is not present.
       expect("s.value" in el).toBe(false);
+      expect(el["s.value"]).toBeUndefined();
       // …so core's initial sync delivers nothing for it.
-      expect(record(el).updates).toEqual([]);
+      const early = record(el);
+      expect(early.updates).toEqual([]);
+
+      source.arrive("here");
+
+      // After it: present, readable, delivered exactly once, and delivered
+      // at bind time to a consumer that binds now.
+      expect("s.value" in el).toBe(true);
+      expect(el["s.value"]).toBe("here");
+      expect(early.updates).toEqual([["s.value", "here"]]);
+      expect(record(el).updates).toEqual([["s.value", "here"]]);
     } finally {
       el.remove();
     }
+  });
+
+  it("declarative element shell: a listener for the first value already finds the property present", async () => {
+    const tagName = nextTag("arriving-shell");
+    await defineComposite({ tagName, sources: [{ id: "s", tag: "cft1-arriving" }], logger: silentLogger });
+    const el = document.createElement(tagName) as ShellElement;
+    document.body.appendChild(el);
+    const source = el.shadowRoot!.querySelector("cft1-arriving") as ArrivingElement;
+    const seen: Array<{ present: boolean; read: unknown }> = [];
+    el.addEventListener(eventOf(el, "s.value"), () => seen.push({ present: "s.value" in el, read: el["s.value"] }));
+
+    source.arrive("first");
+    source.arrive("second");
+
+    expect(seen).toEqual([
+      { present: true, read: "first" },
+      { present: true, read: "second" },
+    ]);
+    el.remove();
+  });
+
+  it("declarative element shell: a property whose source member is present is there from the first connection, next to one that is not", async () => {
+    const tagName = nextTag("mixed-shell");
+    await defineComposite({
+      tagName,
+      sources: [{ id: "c", tag: "cft1-counter" }, { id: "s", tag: "cft1-arriving" }],
+      logger: silentLogger,
+    });
+    const el = document.createElement(tagName) as ShellElement;
+    document.body.appendChild(el);
+
+    expect("c.count" in el).toBe(true);
+    expect("s.value" in el).toBe(false);
+    expect(record(el).updates).toEqual([["c.count", 0]]);
+
+    // A value for the present one does not materialize the absent one.
+    (el.shadowRoot!.querySelector("cft1-counter") as CounterElement).setCount(3);
+    expect("s.value" in el).toBe(false);
+    (el.shadowRoot!.querySelector("cft1-arriving") as ArrivingElement).arrive("now");
+    expect("s.value" in el).toBe(true);
+    expect(record(el).updates).toEqual([["c.count", 3], ["s.value", "now"]]);
+    el.remove();
   });
 });
 
@@ -1964,16 +2019,71 @@ describe("C29 (producer side): the tier claim is readable from shell[Symbol.for(
     t2.el.remove();
   });
 
-  it.fails("C29 divergence (declarative element shell): the claim is readable on an instance that has not been connected yet", async () => {
-    const { el, tagName } = await mountCounterShell();
-    el.remove();
-    const fresh = document.createElement(tagName) as ShellElement;
-    // Precondition: the unconnected instance is already an observable
-    // wc-bindable target with the composed declaration. If not, return
-    // without throwing, which `it.fails` reports as a failure.
-    if (!isWcBindable(fresh) || names(getWcBindableDeclaration(fresh)!.inputs).length === 0) return;
+  // An unconnected instance is already an observable wc-bindable target
+  // with the composed declaration, so a tool can meet it in that state.
+  it("C29 (declarative element shell): the claim is readable on an instance that has not been connected yet", async () => {
+    const t2 = await mountCounterShell();
+    const t1 = await mountCounterShell({ localFacade: false });
+    t2.el.remove();
+    t1.el.remove();
+    const freshT2 = document.createElement(t2.tagName) as ShellElement;
+    const freshT1 = document.createElement(t1.tagName) as ShellElement;
+    expect(isWcBindable(freshT2)).toBe(true);
+    expect(names(getWcBindableDeclaration(freshT2)!.inputs).length).toBeGreaterThan(0);
 
-    expectWellFormed(claimOf(fresh), { localFacade: true });
+    expectWellFormed(claimOf(freshT2), { localFacade: true });
+    expectWellFormed(claimOf(freshT1), { localFacade: false });
+  });
+
+  it("class authoring: an unconnected instance of a defineCompositeClass() / CompositeLitElement() subclass carries the claim", async () => {
+    const options = { sources: [{ id: "c", tag: "cft1-counter" }], logger: silentLogger };
+    const plainTag = nextTag("authored-shell");
+    customElements.define(plainTag, class extends (await defineCompositeClass(options)) {});
+    const litTag = nextTag("authored-lit-shell");
+    customElements.define(litTag, class extends (await CompositeLitElement(options)) {});
+
+    for (const tag of [plainTag, litTag]) {
+      const fresh = document.createElement(tag);
+      expect(fresh.isConnected).toBe(false);
+      expectWellFormed(claimOf(fresh), { localFacade: true });
+    }
+  });
+
+  // `localFacade: true` says the declared commands are callable, so the
+  // members exist as soon as the claim does. Before the first connection
+  // there are no sources yet, and a call says so.
+  it("declarative element shell: a T2 instance carries its command members before it is connected; a call then fails with a clear error", async () => {
+    const { el: first, tagName } = await mountCounterShell();
+    first.remove();
+    const fresh = document.createElement(tagName) as ShellElement;
+
+    const early = fresh["c.reset"] as () => unknown;
+    expect(typeof early).toBe("function");
+    expect(() => early()).toThrow(/c\.reset called before the element was first connected/);
+
+    // Once connected, the reference taken early delegates like the member.
+    document.body.appendChild(fresh);
+    const source = fresh.shadowRoot!.querySelector("cft1-counter") as CounterElement;
+    source.setCount(5);
+    expect(early()).toBe("reset");
+    expect(source.count).toBe(0);
+    expect((fresh["c.reset"] as () => unknown)()).toBe("reset");
+
+    // …and after dispose() it fails the way the member does.
+    fresh.dispose();
+    expect(() => early()).toThrow(/called after dispose\(\)/);
+    fresh.remove();
+  });
+
+  it("declarative element shell: a T1 instance has no command members, before or after it is connected", async () => {
+    const { el: first, tagName } = await mountCounterShell({ localFacade: false });
+    first.remove();
+    const fresh = document.createElement(tagName) as ShellElement;
+
+    expect(typeof fresh["c.reset"]).not.toBe("function");
+    document.body.appendChild(fresh);
+    expect(typeof fresh["c.reset"]).not.toBe("function");
+    fresh.remove();
   });
 });
 
@@ -2297,22 +2407,41 @@ describe("C35 (producer side): `remoteCompatible: true` sits only on an object t
     el.remove();
   });
 
-  it.fails("C35 divergence: a non-T2 shell that declares inputs / commands does not carry `remoteCompatible: true`", () => {
-    let shell: CompositeShell;
-    try {
-      shell = compose({ sources: { st: new Station() }, localFacade: false, remoteCompatible: true });
-    } catch (error) {
-      // Refusing the configuration is conformant, so the divergence is gone:
-      // return without throwing, which `it.fails` reports as a failure.
-      void error;
-      return;
-    }
-    // Precondition: this is the forbidden case — not T2, yet un-drivable
-    // names in the declaration RemoteShellProxy would read verbatim.
-    const decl = getWcBindableDeclaration(shell)!;
-    if (claimOf(shell)!.localFacade !== false || names(decl.inputs).length === 0) return;
+  // The forbidden case: not T2, yet names in the declaration that
+  // RemoteShellProxy would read verbatim and could not drive. No object with
+  // that claim comes into existence: the configuration is refused.
+  describe("a non-T2 shell that declares inputs / commands never carries `remoteCompatible: true`", () => {
+    const refusal = /remoteCompatible: true.*cannot be combined with.*localFacade: false/;
 
-    expect(claimOf(shell)!.remoteCompatible).not.toBe(true);
+    it("headless: the configuration is refused at construction", () => {
+      // Precondition: without the flag the same configuration is the non-T2
+      // shell in question, and its declaration lists inputs.
+      const t1 = compose({ sources: { st: new Station() }, localFacade: false });
+      expect(claimOf(t1)!.localFacade).toBe(false);
+      expect(names(getWcBindableDeclaration(t1)!.inputs).length).toBeGreaterThan(0);
+
+      expect(() => compose({ sources: { st: new Station() }, localFacade: false, remoteCompatible: true })).toThrow(refusal);
+    });
+
+    it("declarative element shell: defineComposite() rejects, and the tag is not registered", async () => {
+      const tagName = nextTag("refused-shell");
+
+      await expect(defineComposite({
+        tagName,
+        sources: [{ id: "c", tag: "cft1-counter" }],
+        localFacade: false,
+        remoteCompatible: true,
+        logger: silentLogger,
+      })).rejects.toThrow(refusal);
+      expect(customElements.get(tagName)).toBeUndefined();
+    });
+
+    it("class authoring: defineCompositeClass() and CompositeLitElement() hand out no class", async () => {
+      const options = { sources: [{ id: "c", tag: "cft1-counter" }], localFacade: false, remoteCompatible: true, logger: silentLogger };
+
+      await expect(defineCompositeClass(options)).rejects.toThrow(refusal);
+      await expect(CompositeLitElement(options)).rejects.toThrow(refusal);
+    });
   });
 });
 
@@ -2585,19 +2714,23 @@ describe("C43: the tier-claim symbol resolves as an own property, every read yie
     el.remove();
   });
 
-  it.fails("C43 divergence (declarative element shell): a read before the element's first connection and a read after it yield the same logical claim", async () => {
+  it("C43 (declarative element shell): a read before the element's first connection and a read after it yield the same logical claim", async () => {
     const { el: other, tagName } = await mountCounterShell();
     other.remove();
     const el = document.createElement(tagName) as ShellElement;
     const before = snapshot(el);
+    const objectBefore = claimOf(el);
+    expect(Object.prototype.hasOwnProperty.call(el, TIERS)).toBe(true);
     document.body.appendChild(el);
     const after = snapshot(el);
     el.remove();
-    // Precondition: the connected instance has a claim. If not, return
-    // without throwing, which `it.fails` reports as a failure.
-    if (after === undefined) return;
 
+    expect(after).toBeDefined();
     expect(before).toBe(after);
+    // The same frozen object, on a property nothing can redefine.
+    expect(claimOf(el)).toBe(objectBefore);
+    expect(Object.isFrozen(objectBefore)).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(el, TIERS)).toMatchObject({ writable: false, configurable: false, enumerable: false });
   });
 });
 

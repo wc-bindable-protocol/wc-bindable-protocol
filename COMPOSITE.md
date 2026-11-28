@@ -1871,7 +1871,9 @@ the object it sits on, not of the implementation. So:
   **remote-facing projection** (the wrapper whose declaration omits the
   un-drivable `inputs` / `commands`), which is the object actually safe to hand to
   `RemoteShellProxy`. A T2 shell that *is* itself directly exposable MAY set it on
-  its own object.
+  its own object. So MAY a non-T2 shell whose declaration lists no `inputs` and no
+  `commands`: that declaration is already observation-only, and there is nothing to
+  dead-write.
 - "This implementation can *produce* a remote-facing projection" is a **different,
   weaker** statement and MUST NOT be conflated with `remoteCompatible`. If an
   implementation wants to advertise that capability, it does so out-of-band

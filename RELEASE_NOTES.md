@@ -3,12 +3,32 @@
 Changes since v0.11.0. The release commit sets the version and the package
 table.
 
+## Breaking: a remote property that becomes `undefined` reaches `bind()` as `undefined`
+
+`bind()` on a `RemoteCoreProxy`, and every framework adapter on top of it,
+used to receive `null` when the producer drove a property to `undefined`,
+while `proxy.<name>` read `undefined`. Both now agree on `undefined`
+(CONFORMANCE.md vector 6, the divergence the documents have listed since
+0.7). It applies to an `update` without a `value` key, to a name listed in
+`undefinedProperties`, and to the legacy revert of a name a `sync` omits.
+
+| What to check | Why |
+|---|---|
+| Code that tests a bound value with `=== null` to detect "the producer has no value". | It now receives `undefined`. `value == null` covers both. A `null` the producer sends is still `null`. |
+| Code that read `proxy.<name>` to work around the `null`. | It keeps working; the workaround is no longer needed. |
+| Code that inspects `proxy.constructor.wcBindable`. | Each property descriptor now carries a `getter`. It is the same function for every property and does nothing but restore the `undefined`. |
+| Code that listens to the synthetic `@wc-bindable/remote:<name>` events directly. | `event.detail` is still `null` for an undefined transition, as for any `CustomEvent`. Apply the descriptor's `getter` to the event to get `undefined`. |
+
+A composite shell with a `RemoteCoreProxy` source reads its sources through
+their getters, so it delivers `undefined` for these transitions as well.
+
 ## Behavior changes in `@wc-bindable/remote`
 
-Five places where the package did not do what SPEC-extensions.md requires.
+Places where the package did not do what SPEC-extensions.md requires.
 They were found by giving every conformance vector a test
 ([#53](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/53));
-none of them is reachable with a well-behaved peer on the bundled transports.
+none of them is reachable with a current, well-behaved peer on the bundled
+transports.
 
 | Change | Before |
 |---|---|
@@ -17,20 +37,64 @@ none of them is reachable with a well-behaved peer on the bundled transports.
 | The proxy drops an `update` whose `name` is not a string or whose value is not a `JsonValue`, with a warning that names the field (vector 32). | A non-`JsonValue` value was cached and delivered to `bind()`. |
 | The proxy decides whether an `update` carries a value by the presence of the `value` key (vector 25). | It read `msg.value`. |
 | The proxy rejects a call whose `return` carries a value that is not a `JsonValue`, with `WC_BINDABLE_PROTOCOL_ERROR` and a warning. Only that call is affected: the channel stays usable (vector 24, the `return` half). A `return` is read by the presence of its `value` key too. | An `invoke` resolved with the value as it arrived. A `setWithAck` resolved. |
+| The proxy rejects a call whose `throw` is malformed — `error` missing, not an object, or without a string `name` and `message` — with a `WC_BINDABLE_PROTOCOL_ERROR` it builds itself. The payload is neither the rejection nor its `cause`; what was well-formed is quoted in the message (vector 24, the `throw` half). | The payload was turned into an `Error` named `NonErrorThrow` with no `code`, and attached as its `cause`. |
 
 A custom transport that passes objects by reference is affected by the third
 and fifth rows if a producer on the other side sends values that are not
 `JsonValue`s. The shell has refused to send those since 0.10.
 
-The fifth row is the one case where `WC_BINDABLE_PROTOCOL_ERROR` does not mean
-the channel has ended. Code that rebuilds the proxy on that code still works;
-it rebuilds one that was usable.
+The fifth and sixth rows are the cases where `WC_BINDABLE_PROTOCOL_ERROR` does
+not mean the channel has ended. Code that rebuilds the proxy on that code still
+works; it rebuilds one that was usable.
+
+**The sixth row ends compatibility with producers older than 0.10 for one
+case.** Those producers sent a thrown non-`Error` value as it was
+(`error: "boom"`), and the proxy presented it as a `NonErrorThrow`. That
+envelope is malformed by the spec, and the proxy now rejects it as a protocol
+error, with the value quoted in the message. A producer on 0.10 or later sends
+`{ name: "NonErrorThrow", message }`, which is well-formed and arrives as
+before.
+
+Two more changes concern what the proxy does with a `sync` response that
+arrives after `reconnect()`:
+
+| Change | Before |
+|---|---|
+| A property the new `sync` leaves out of `values`, `undefinedProperties` and `getterFailures` is removed from the cache: it reads `undefined` and is no longer `in` the proxy. No event is dispatched (vector 29). This applies when the producer advertises the `undefinedProperties` capability. | The property kept the value the previous producer had sent. |
+| Every property a `sync` reports is notified to `bind()` again, a property listed in `undefinedProperties` included, whether or not the value changed. | A property that was `undefined` before and after was not notified. |
+
+The bundled shell lists every declared property in one of the three places, so
+the first row is reached only when the producer's declaration lacks a property
+the consumer declares — in practice, after reconnecting to a different version
+of the producer.
+
+## Behavior changes in `@wc-bindable/composite`
+
+| Change | Before |
+|---|---|
+| `remoteCompatible: true` is refused, with an `Error` at construction, on a shell that has no local facade and still declares inputs or commands (vector C35). `createCompositeTarget`, `defineComposite`, `defineCompositeClass`, `CompositeLitElement` and `CompositeController` all refuse it. | The flag was copied onto the tier claim, although `RemoteShellProxy` could not drive the names the shell declared. |
+| An element shell carries its tier claim from construction, as an own property nothing can redefine. A read before the first connection and a read after it return the same object (vectors C29, C43). | The claim was installed on first connection; an unconnected instance had none. |
+| A T2 element shell carries its command members from construction. A call before the first connection throws `command <name> called before the element was first connected`; a reference taken early delegates once the element is connected. | The members did not exist until the first connection, so a call was a `TypeError`. |
+| An element shell defines a property's getter when the value is known: on connection if the source reports the member present, otherwise at the source's first value. Until then `name in element` is `false`, and `bind()` delivers no initial value for it (vector C11). | Every declared property was `in` the element from the first connection, and `bind()` delivered a premature `undefined` for one whose source member was not there yet. |
+
+The last row changes nothing for a source that is an ordinary custom element
+with class accessors or fields: its members are present from the start.
 
 ## Spec & conformance
 
-- CONFORMANCE.md § Known divergences in the reference implementation: vectors
-  21, 23, 25 and 32 are removed. Seven remain (6, 24, 29, C11, C29, C35, C43).
-  Vector 24 stays for its `throw` half only.
+- CONFORMANCE.md § Known divergences in the reference implementation is empty.
+  The eleven vectors the conformance suite found to diverge are all satisfied:
+  6, 21, 23, 24, 25, 29, 32 and C11, C29, C35, C43. No test is declared as an
+  expected failure.
+- CONFORMANCE.md vector 29 gets a variant: a new `sync` that changes nothing
+  re-notifies every property it reports.
+- SPEC-extensions.md: the reference pseudocode for `sync` handling gains the
+  step that removes a cached property the producer no longer reports. The rule
+  on a consumer-side `getter` names the out-of-band form next to the sentinel
+  form. § Discovering remote compatibility says that a non-T2 shell with no
+  inputs and no commands may carry `remoteCompatible: true`. The notes on the
+  reference implementation's `null` divergence are replaced by a description of
+  what it does now.
 - SPEC-extensions.md § Return envelope value field says how its rule for a
   `setWithAck` reply ("ignore the value and resolve") meets the malformed-`return`
   row: the rule is about a well-formed envelope, and a value that is not a

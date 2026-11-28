@@ -80,19 +80,12 @@ Compound shorthand: `{1O, 2}` means "Level 1 observer facet + Level 2"; `{3-cons
 
 ## Known divergences in the reference implementation
 
-The reference implementation does not satisfy the vectors below. Each has tests declared as expected failures, and `scripts/check-conformance.mjs` fails when this table and those tests disagree, so a vector cannot start failing, or stop failing, without this table changing. Where the spec and the reference implementation differ, the spec is authoritative.
+None at present: the table below is empty, and the reference implementation satisfies every vector that applies to it (the vectors that do not apply are listed, with the reason, in [conformance-exceptions.json](conformance-exceptions.json)).
+
+A vector the reference implementation does not satisfy gets a row here and tests declared as expected failures. `scripts/check-conformance.mjs` fails when this table and those tests disagree, so a vector cannot start failing, or stop failing, without this table changing. Where the spec and the reference implementation differ, the spec is authoritative.
 
 | Vector | Package | What the reference implementation does | Tracked in |
 |---|---|---|---|
-| vector 6 | remote, proxy | A property that becomes `undefined` reaches `bind()` callbacks as `null`; `proxy.<name>` reads `undefined`. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| vector 24 | remote, proxy | A malformed `throw` rejects with a `NonErrorThrow` error that carries no `code`. The `return` half of the vector holds. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| vector 29 | remote, proxy | A property that a new `sync` omits from `values`, `undefinedProperties` and `getterFailures` keeps its cached value and stays present. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| C11 | composite, element shell | `N in shell` is `true`, and `bind()` delivers `undefined`, for a source member that is not present. Headless shells are correct. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| C29 | composite, element shell | An element instance has no tier claim until it is first connected. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| C35 | composite | `remoteCompatible: true` is accepted on a non-T2 shell that declares inputs or commands. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| C43 | composite, element shell | Same cause as C29: a read of the tier claim before the first connect differs from a read after it. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-
-The vector 24 divergence can only be reached through a peer that sends a malformed `throw`.
 
 ---
 
@@ -232,8 +225,6 @@ A naive JS-`Proxy`-based implementation that lets `has` fall through to the unde
 ---
 
 ### 6. Remote undefined — absent `update.value` delivers `undefined`, not `null`
-
-> **⚠ Known divergence in the reference implementation.** `@wc-bindable/remote` does NOT pass this vector as written — its `update`-handling path dispatches `new CustomEvent(eventName, { detail: undefined })`, which WebIDL coerces to `detail: null`, so `bind()` callbacks observe `null` while `proxy.value` correctly reads `undefined`. The full list of divergences is the table in [§ Known divergences in the reference implementation](#known-divergences-in-the-reference-implementation). The divergence is also documented at [SPEC-extensions.md § CustomEvent `detail` and undefined preservation → "Reference implementation status (informative)"](SPEC-extensions.md#customevent-detail-and-undefined-preservation), [SPEC-extensions.md § Implementation-defined behavior](SPEC-extensions.md#implementation-defined-behavior-interop-variability-flag) (the "current implementation, not a complete conformance oracle" paragraph), and the README's remote-path callouts. Third-party implementers writing against the spec contract should treat the spec rule as authoritative and expect a future `@wc-bindable/remote` release to close the gap; consumers running it today can read the cached `proxy.<name>` as the producer-intended-`undefined` recovery.
 
 **Setup.** Establish a remote proxy + producer pair through Step 5; let `sync` complete with `value: 1` for `"value"`. Then have the producer send a post-sync transition into `undefined`:
 
@@ -1148,8 +1139,8 @@ transport.emitInbound({ type: "update", name: "v" });
 
 **Expected.**
 - After envelope 1: `observed` ends with `["v", 42]`; `proxy.v === 42`.
-- After envelope 2: `observed` ends with `["v", undefined]` (or `["v", null]` on the documented `CustomEvent.detail` divergence — see vector 6); the proxy's `value`-key-present envelope is treated as carrying the value, even when that value is `undefined`. The cache reflects `undefined`.
-- After envelope 3: `observed` ends with `["v", undefined]` (or `["v", null]` per vector 6's divergence); the proxy's missing-`value`-key envelope is treated as the "current value is `undefined`" wire signal per the out-of-band-undefined rule. The cache reflects `undefined`.
+- After envelope 2: `observed` ends with `["v", undefined]`; the proxy's `value`-key-present envelope is treated as carrying the value, even when that value is `undefined`. The cache reflects `undefined`.
+- After envelope 3: `observed` ends with `["v", undefined]`; the proxy's missing-`value`-key envelope is treated as the "current value is `undefined`" wire signal per the out-of-band-undefined rule. The cache reflects `undefined`.
 - The conformant detection MUST use `Object.hasOwn(msg, "value")` (or an equivalent own-key check) — **not** `msg.value === undefined`. Implementations that conflate the two are non-conformant against any non-`JSON.parse` boundary (in-process test harnesses, hand-rolled envelopes, structured-clone-capable transports that bypass JSON serialization).
 
 **Conformance interpretation.** Post-`JSON.parse` the two cases (`value: undefined` and no `value` key) are equivalent — JSON drops own-properties whose value is `undefined` during stringify. But the spec contract is key-presence, not value comparison, because the proxy's deserializer MAY not be `JSON.parse` (a transport adapter could `JSON.parse` once and forward the parsed object, or a test could hand the proxy a synthesized envelope directly). Using `=== undefined` on the consumer side makes the proxy non-conformant on those boundaries even though it would pass against a pure WebSocket+JSON setup.
@@ -1367,6 +1358,8 @@ const labelInAfterResync = "label" in proxy;
 - After the new sync: `labelAfterResync === undefined` and `labelInAfterResync === false` — the producer dropped `label` from both `values` and `undefinedProperties`, so the cache entry MUST be removed and `has` MUST flip to `false`. NO synthetic removal event is dispatched (the protocol does not surface property removal as a `bind()` event — adapters that need to detect this should compare against their own snapshot, per the [§ Cache validity across transport lifecycle](SPEC-extensions.md#cache-validity-across-transport-lifecycle) diff rules).
 
 **Variant — TransientFailure.** Same posture: simulate a transient outage (transport's own backoff layer is masking a network blip, the proxy has NOT been told the transport is terminal). The cache MUST behave identically to the TerminalFailure case above — preserved as-is, no entries cleared, no events re-fired on entering TransientFailure.
+
+**Variant — a new sync that changes nothing.** Bring the proxy to Active with `values: { value: 42 }`, `undefinedProperties: ["label"]` and `capabilities: { setAck: true, undefinedProperties: true }`, call `bind()`, then drive it through TerminalFailure and `reconnect()` as above and deliver the *same* `sync` response on the new transport. `onUpdate` MUST fire once for `"value"` (with `42`) and once for `"label"` (with `undefined`, per vector 6), although neither differs from the cache: a sync delivers the current state, not a delta, and the proxy MUST NOT suppress the unchanged values on the consumer's behalf.
 
 **Spec reference.** [SPEC-extensions.md § Cache validity across transport lifecycle](SPEC-extensions.md#cache-validity-across-transport-lifecycle) (the per-state behavior table and the diff rule on new `sync` arrival).
 

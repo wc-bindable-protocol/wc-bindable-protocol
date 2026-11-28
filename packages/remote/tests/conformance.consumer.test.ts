@@ -12,11 +12,11 @@ import { MockBrowserWebSocket } from "./_helpers.js";
 // (Vector 44 lives in syncTimeout.test.ts.)
 //
 // Each `describe` is one vector, written from the vector's Setup / Action /
-// Expected. A test declared with `it.fails` is an expectation the vector
-// states and the reference implementation does not meet; its title repeats
-// the vector id because scripts/check-conformance.mjs reads the id from the
-// title of the call that carries the modifier, and a comment next to it says
-// what the implementation does instead.
+// Expected. None is declared with `it.fails` at present. One that is, is an
+// expectation the vector states and the reference implementation does not
+// meet; its title repeats the vector id because scripts/check-conformance.mjs
+// reads the id from the title of the call that carries the modifier, and a
+// comment next to it says what the implementation does instead.
 //
 // Two harnesses stand in for the vectors' `RecordingTransport`:
 //
@@ -307,13 +307,12 @@ describe("vector 6: an `update` with no `value` key delivers undefined, not null
     expect("value" in proxy).toBe(true);
   });
 
-  // Known divergence (documented in CONFORMANCE.md): the proxy dispatches
-  // `new CustomEvent(name, { detail: undefined })`, WebIDL turns that detail
-  // into null, and bind() delivers null.
-  it.fails("vector 6: bind() receives undefined — strictly, not null — for the update with no `value` key", async () => {
+  // `new CustomEvent(name, { detail: undefined }).detail` is null (WebIDL),
+  // so the proxy's declaration carries a getter that restores the undefined.
+  it("vector 6: bind() receives undefined — strictly, not null — for the update with no `value` key", async () => {
     const { calls } = await absentValueUpdate();
 
-    expect(calls[calls.length - 1][1]).toBe(undefined); // observed: null
+    expect(calls[calls.length - 1][1]).toBe(undefined);
   });
 
   it("initial-sync path: a property listed in `undefinedProperties` is delivered once, and the cache reads undefined", async () => {
@@ -325,11 +324,59 @@ describe("vector 6: an `update` with no `value` key delivers undefined, not null
     expect("value" in proxy).toBe(true);
   });
 
-  // The same divergence on the sync path.
-  it.fails("vector 6: initial-sync path — bind() receives undefined, not null, for a property listed in `undefinedProperties`", async () => {
+  it("vector 6: initial-sync path — bind() receives undefined, not null, for a property listed in `undefinedProperties`", async () => {
     const { calls } = await undefinedOnInitialSync();
 
-    expect(calls[calls.length - 1][1]).toBe(undefined); // observed: null
+    expect(calls[calls.length - 1][1]).toBe(undefined);
+  });
+
+  // The third place the proxy turns a property into undefined: a producer
+  // without the `undefinedProperties` capability omits it from `values`.
+  it("legacy path — bind() receives undefined for a cached property a capability-less sync omits", async () => {
+    const { proxy, transport } = open(declaration);
+    transport.emitInbound({ type: "sync", values: { value: 1 } });
+    await flush();
+    const { calls } = observe(proxy);
+    calls.length = 0;
+
+    transport.emitInbound({ type: "sync", values: {} });
+    await flush();
+
+    expect(calls).toStrictEqual([["value", undefined]]);
+    expect(read(proxy, "value")).toBe(undefined);
+  });
+
+  it("a null value stays null: only undefined is restored", async () => {
+    const { proxy, transport } = open(declaration);
+    transport.emitInbound({ type: "sync", values: { value: 1 }, capabilities: { setAck: true, undefinedProperties: true } });
+    await flush();
+    const { calls } = observe(proxy);
+    calls.length = 0;
+
+    transport.emitInbound({ type: "update", name: "value", value: null });
+    await flush();
+
+    expect(calls).toStrictEqual([["value", null]]);
+    expect(read(proxy, "value")).toBe(null);
+  });
+
+  // The declaration says so to any consumer of the protocol, not only to
+  // core's bind(): a listener that applies the declared getter to the event
+  // gets the same value.
+  it("the declared getter, applied to the dispatched event, returns undefined; the event's own detail stays null", async () => {
+    const { proxy, transport } = open(declaration);
+    transport.emitInbound({ type: "sync", values: { value: 1 }, capabilities: { setAck: true, undefinedProperties: true } });
+    await flush();
+    const [descriptor] = (proxy.constructor as unknown as { wcBindable: WcBindableDeclaration }).wcBindable.properties;
+    const seen: Array<{ detail: unknown; extracted: unknown }> = [];
+    proxy.addEventListener(descriptor.event, (event) => {
+      seen.push({ detail: (event as CustomEvent).detail, extracted: descriptor.getter!(event) });
+    });
+
+    transport.emitInbound({ type: "update", name: "value" });
+    await flush();
+
+    expect(seen).toStrictEqual([{ detail: null, extracted: undefined }]);
   });
 
   it("a bind() made after that sync reads undefined from the proxy on its own initial sync", async () => {
@@ -920,17 +967,14 @@ describe("vector 24: a malformed `return` / `throw` is dropped or rejects only i
       expect(pending.value).toBe(expected);
     });
 
-    // Divergence, at both layers (the bundled validator checks only that a
-    // `throw` has a string id): the proxy maps a malformed `error` to the
-    // non-Error canonical form — an Error named "NonErrorThrow" whose message
-    // is String(error) and whose `cause` is the inbound `error` — and that
-    // Error carries no `code`.
+    // The bundled validator checks only that a `throw` has a string id, so
+    // these reach the proxy on both harnesses.
     for (const [harnessLabel, makeHarness] of [
       ["in-process transport", recordingTransport],
       ["bundled WebSocketClientTransport", webSocketTransport],
     ] as Array<[string, () => Harness]>) {
       for (const [label, body] of malformedThrowBodies) {
-        it.fails(`vector 24: a malformed \`throw\` rejects its pending entry with a locally built WC_BINDABLE_PROTOCOL_ERROR — ${label} (${harnessLabel})`, async () => {
+        it(`vector 24: a malformed \`throw\` rejects its pending entry with a locally built WC_BINDABLE_PROTOCOL_ERROR — ${label} (${harnessLabel})`, async () => {
           const { proxy, transport } = await active(makeHarness());
           const pending = watch(proxy.invoke("fetch"));
           const id = cmds(transport).at(-1)!.id;
@@ -940,12 +984,85 @@ describe("vector 24: a malformed `return` / `throw` is dropped or rejects only i
 
           expect(pending.state).toBe("rejected");
           expect(pending.error).toBeInstanceOf(Error);
-          // Built by the proxy, not the inbound `error` passed through.
+          // Built by the proxy, not the inbound `error` passed through —
+          // neither as the rejection nor as its cause.
           expect(pending.error).not.toBe(body.error);
-          expect(pending.error).toMatchObject({ code: PROTOCOL_ERROR }); // observed: no `code`, name "NonErrorThrow"
+          expect((pending.error as Error & { cause?: unknown }).cause).toBeUndefined();
+          expect(pending.error).toMatchObject({ code: PROTOCOL_ERROR, name: "Error" });
+          await expectStillActive(proxy, transport);
         });
       }
     }
+
+    // SHOULD: the parts of `name` / `message` / `code` that were strings are
+    // carried as diagnostics — in the message, since `code` itself is the
+    // protocol error's.
+    it.each([
+      ["a string `code` and nothing else", { code: "X" }, ['code: "X"']],
+      ["a string `name` without a `message`", { name: "RangeError", message: 7 }, ['name: "RangeError"']],
+      ["a string `message` without a `name`", { message: "out of range", code: "E_RANGE" }, ['message: "out of range"', 'code: "E_RANGE"']],
+      ["a raw string, as a producer older than 0.10 sent", "boom", ['received "boom"']],
+      ["a raw number", 503, ["received 503"]],
+      ["null", null, ["received null"]],
+    ] as Array<[string, unknown, string[]]>)("the rejection for a malformed `throw` names what was well-formed — %s", async (_label, error, expected) => {
+      const { proxy, transport, log } = await active();
+      const pending = watch(proxy.invoke("fetch"));
+      const before = log.warns.length;
+
+      transport.emitInbound({ type: "throw", id: cmds(transport).at(-1)!.id, error });
+      await flush();
+
+      expect(pending.error).toMatchObject({ code: PROTOCOL_ERROR });
+      const message = (pending.error as Error).message;
+      for (const part of expected) expect(message).toContain(part);
+      // One warning, with the payload attached for the log and not for the caller.
+      expect(log.warns.length - before).toBe(1);
+      expect(log.warns.at(-1)![1]).toBe(error);
+    });
+
+    it("a long string in a malformed `throw` is cut in the message", async () => {
+      const { proxy, transport } = await active();
+      const pending = watch(proxy.invoke("fetch"));
+
+      transport.emitInbound({ type: "throw", id: cmds(transport).at(-1)!.id, error: "x".repeat(5000) });
+      await flush();
+
+      const message = (pending.error as Error).message;
+      expect(message.length).toBeLessThan(400);
+      expect(message).toContain("…");
+    });
+
+    it("an `error` that cannot be inspected rejects the call the same way (in-process transport)", async () => {
+      const { proxy, transport } = await active();
+      const pending = watch(proxy.invoke("fetch"));
+      const hostile = new Proxy({}, { get() { throw new Error("trap"); } });
+
+      expect(thrownBy(() => transport.emitInbound({ type: "throw", id: cmds(transport).at(-1)!.id, error: hostile }))).toBeUndefined();
+      await flush();
+
+      expect(pending.error).toMatchObject({ code: PROTOCOL_ERROR });
+      await expectStillActive(proxy, transport);
+    });
+
+    // Optional fields of the wrong type do not make a `throw` malformed.
+    it("a `throw` whose `name` and `message` are strings is well-formed whatever its `stack` and `code` are", async () => {
+      const { proxy, transport, log } = await active();
+      const pending = watch(proxy.invoke("fetch"));
+      const before = log.warns.length;
+
+      transport.emitInbound({
+        type: "throw",
+        id: cmds(transport).at(-1)!.id,
+        error: { name: "RangeError", message: "out of range", stack: 5, code: 7 },
+      });
+      await flush();
+
+      expect(pending.state).toBe("rejected");
+      expect(pending.error).toBeInstanceOf(Error);
+      expect(pending.error).toMatchObject({ name: "RangeError", message: "out of range" });
+      expect((pending.error as Coded).code).toBeUndefined();
+      expect(log.warns.length - before).toBe(0);
+    });
   });
 
   describe("(b) no usable id", () => {
@@ -1032,11 +1149,6 @@ describe("vector 25: an absent `update.value` is detected by key presence", () =
     return { ...opened, observed };
   }
 
-  // `undefined` is what the spec requires bind() to receive; `null` is the
-  // reference implementation's documented CustomEvent.detail divergence,
-  // which this vector's Expected allows explicitly.
-  const undefinedOrDocumentedNull = [undefined, null];
-
   it("handles the three hand-rolled envelopes: defined value, `value: undefined`, no `value` key", async () => {
     const { proxy, transport, observed } = await active();
 
@@ -1049,16 +1161,14 @@ describe("vector 25: an absent `update.value` is detected by key presence", () =
     // 2. `value` key present, holds `undefined` (reachable in-process only).
     transport.emitInbound({ type: "update", name: "v", value: undefined });
     expect(observed).toHaveLength(2);
-    expect(observed.at(-1)![0]).toBe("v");
-    expect(undefinedOrDocumentedNull).toContain(observed.at(-1)![1]);
+    expect(observed.at(-1)).toStrictEqual(["v", undefined]);
     expect(read(proxy, "v")).toBe(undefined);
     expect("v" in proxy).toBe(true);
 
     // 3. `value` key entirely absent.
     transport.emitInbound({ type: "update", name: "v" });
     expect(observed).toHaveLength(3);
-    expect(observed.at(-1)![0]).toBe("v");
-    expect(undefinedOrDocumentedNull).toContain(observed.at(-1)![1]);
+    expect(observed.at(-1)).toStrictEqual(["v", undefined]);
     expect(read(proxy, "v")).toBe(undefined);
     expect("v" in proxy).toBe(true);
   });
@@ -1079,7 +1189,7 @@ describe("vector 25: an absent `update.value` is detected by key presence", () =
     expect(read(proxy, "v")).toBe(undefined);
     expect("v" in proxy).toBe(true);
     expect(observed).toHaveLength(2);
-    expect(undefinedOrDocumentedNull).toContain(observed.at(-1)![1]);
+    expect(observed.at(-1)![1]).toBe(undefined);
   });
 
   // The vector's last Expected bullet — "MUST use Object.hasOwn(msg, "value")
@@ -1390,20 +1500,61 @@ describe("vector 29: the property cache is last-known-value across TerminalFailu
     expect(afterResync.newCalls).toContainEqual(["value", 99]);
   });
 
-  // Divergence: the proxy only ever writes cache entries. A property the new
-  // sync omits from both lists (the producer advertises `undefinedProperties`,
-  // so the legacy revert-to-undefined heuristic does not run) keeps its
-  // pre-reconnect value and stays `in` the proxy.
-  it.fails("vector 29: a property the new sync omits from `values` and `undefinedProperties` is removed from the cache — it reads undefined", async () => {
+  // The producer advertises `undefinedProperties`, so the legacy
+  // revert-to-undefined heuristic does not run: a name in neither list is one
+  // the producer no longer has, and its cache entry goes.
+  it("vector 29: a property the new sync omits from `values` and `undefinedProperties` is removed from the cache — it reads undefined", async () => {
     const { afterResync } = await scenario();
 
-    expect(afterResync.label).toBe(undefined); // observed: "hello"
+    expect(afterResync.label).toBe(undefined);
   });
 
-  it.fails("vector 29: a property the new sync omits from `values` and `undefinedProperties` is removed from the cache — `in` flips back to false", async () => {
+  it("vector 29: a property the new sync omits from `values` and `undefinedProperties` is removed from the cache — `in` flips back to false", async () => {
     const { afterResync } = await scenario();
 
-    expect(afterResync.labelIn).toBe(false); // observed: true
+    expect(afterResync.labelIn).toBe(false);
+  });
+
+  it("a property the new sync lists in `getterFailures` keeps its entry: only a name in none of the three lists is removed", async () => {
+    const transport1 = recordingTransport();
+    const proxy = createRemoteCoreProxy(declaration, transport1.client, { logger: recordingLogger().logger });
+    transport1.emitInbound(syncResponse({ value: 42, label: "hello" }));
+    await flush();
+    transport1.simulateTerminalFailure();
+    const transport2 = recordingTransport();
+    proxy.reconnect(transport2.client);
+
+    transport2.emitInbound({
+      type: "sync",
+      values: { value: 99 },
+      getterFailures: ["label"],
+      capabilities: { setAck: true, undefinedProperties: true, getterFailures: true },
+    });
+    await flush();
+
+    expect(read(proxy, "label")).toBe("hello");
+    expect("label" in proxy).toBe(true);
+  });
+
+  it("a removed property comes back when a later `update` carries it", async () => {
+    const transport1 = recordingTransport();
+    const proxy = createRemoteCoreProxy(declaration, transport1.client, { logger: recordingLogger().logger });
+    transport1.emitInbound(syncResponse({ value: 42, label: "hello" }));
+    await flush();
+    transport1.simulateTerminalFailure();
+    const transport2 = recordingTransport();
+    proxy.reconnect(transport2.client);
+    transport2.emitInbound({ type: "sync", values: { value: 99 }, capabilities: { setAck: true, undefinedProperties: true } });
+    await flush();
+    const { calls } = observe(proxy);
+    calls.length = 0;
+
+    transport2.emitInbound({ type: "update", name: "label", value: "back" });
+    await flush();
+
+    expect(read(proxy, "label")).toBe("back");
+    expect("label" in proxy).toBe(true);
+    expect(calls).toEqual([["label", "back"]]);
   });
 
   it("dispatches no synthetic removal event for the dropped property", async () => {
@@ -1427,6 +1578,30 @@ describe("vector 29: the property cache is last-known-value across TerminalFailu
     expect("value" in proxy).toBe(true);
     expect("label" in proxy).toBe(true);
     expect(calls).toEqual(callsAfterBind);
+  });
+
+  // A sync delivers the current state, not a delta: the proxy does not
+  // suppress a value that equals what the cache already held.
+  it("vector 29: variant — a new sync that changes nothing re-notifies every property it reports, an `undefined` one included", async () => {
+    const transport1 = recordingTransport();
+    const proxy = createRemoteCoreProxy(declaration, transport1.client, { logger: recordingLogger().logger });
+    const capabilities = { setAck: true, undefinedProperties: true };
+    transport1.emitInbound({ type: "sync", values: { value: 42 }, undefinedProperties: ["label"], capabilities });
+    await flush();
+    const { calls } = observe(proxy);
+    calls.length = 0;
+
+    transport1.simulateTerminalFailure();
+    const transport2 = recordingTransport();
+    proxy.reconnect(transport2.client);
+    transport2.emitInbound({ type: "sync", values: { value: 42 }, undefinedProperties: ["label"], capabilities });
+    await flush();
+
+    // One notification per reported name, each with the value it has.
+    expect(calls).toStrictEqual([["value", 42], ["label", undefined]]);
+    expect(read(proxy, "value")).toBe(42);
+    expect(read(proxy, "label")).toBe(undefined);
+    expect("label" in proxy).toBe(true);
   });
 });
 

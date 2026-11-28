@@ -15,6 +15,7 @@ import { LitElement, type ReactiveController, type ReactiveControllerHost } from
 import { ref as litRef } from "lit/directives/ref.js";
 import { bind, isWcBindable, type WcBindableDeclaration } from "@wc-bindable/core";
 import {
+  installConstructionSurface,
   synthesizeComposite,
   setupCompositeInstance,
   type DefineCompositeClassOptions,
@@ -90,6 +91,11 @@ export async function CompositeLitElement(
     #engine: CompositeEngine | undefined;
     #unbind: (() => void) | undefined;
     #setup = false;
+
+    constructor() {
+      super();
+      installConstructionSurface(this, synth, () => this.#engine);
+    }
 
     connectedCallback(): void {
       this.#setupComposite();

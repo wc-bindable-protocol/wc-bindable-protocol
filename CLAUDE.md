@@ -30,7 +30,7 @@ npm run build                                            # required first
 npm run test:integration --workspace @wc-bindable/remote  # real WebSocket round-trip
 npm run test:integration --workspace @wc-bindable/core    # real custom element upgrade
 npm run test:integration --workspace @wc-bindable/alpine  # real upgrade, through Alpine's scope tree
-npm run test:integration --workspace @wc-bindable/composite  # real upgrade of a composite element with inputs written beforehand
+npm run test:integration --workspace @wc-bindable/composite  # real upgrade of a composite element: inputs written beforehand, and what it carries before it connects
 npm run test:integration --workspaces --if-present       # every suite, as CI runs them
 ```
 

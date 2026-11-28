@@ -1,6 +1,7 @@
 import type { WcBindableDeclaration } from "@wc-bindable/core";
 import {
   CompositeEngine,
+  assertRemoteCompatibleClaim,
   declarationsFromSources,
   planComposition,
 } from "./engine.js";
@@ -54,6 +55,7 @@ export function createCompositeTarget(config: CreateCompositeTargetConfig): Comp
     localFacade = probe.inputs.length > 0 || probe.commands.length > 0;
   }
   const plan = planComposition(sourceDecls, expose, { localFacade });
+  if (config.remoteCompatible) assertRemoteCompatibleClaim(plan);
 
   const declaration: WcBindableDeclaration = plan.declaration;
 

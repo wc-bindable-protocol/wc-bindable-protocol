@@ -32,18 +32,28 @@ describe("RemoteCoreProxy", () => {
     expect(isWcBindable(proxy)).toBe(true);
   });
 
-  it("strips getters from the proxy declaration", () => {
+  it("does not carry the Core's getters into the proxy declaration", () => {
+    const coreGetter = (e: Event) => (e as CustomEvent).detail.v;
     const declWithGetter: WcBindableDeclaration = {
       protocol: "wc-bindable",
       version: 1,
       properties: [
-        { name: "value", event: "t:v", getter: (e) => (e as CustomEvent).detail.v },
+        { name: "value", event: "t:v", getter: coreGetter },
+        { name: "other", event: "t:o" },
       ],
     };
     const { client } = createSyncTransportPair();
     const proxy = createRemoteCoreProxy(declWithGetter, client);
     const proxyDecl = (proxy.constructor as { wcBindable: WcBindableDeclaration }).wcBindable;
-    expect(proxyDecl.properties[0].getter).toBeUndefined();
+
+    // The producer applies the Core's getter; the wire value is already
+    // extracted. The proxy's own getter only restores an `undefined` that an
+    // event's `detail` cannot hold, and it is the same for every property.
+    expect(proxyDecl.properties[0].getter).not.toBe(coreGetter);
+    expect(proxyDecl.properties[0].getter).toBe(proxyDecl.properties[1].getter);
+    const getter = proxyDecl.properties[0].getter!;
+    expect(getter(new CustomEvent("x", { detail: { v: 1 } }))).toEqual({ v: 1 });
+    expect(getter(new CustomEvent("x", { detail: null }))).toBe(null);
   });
 
   it("isolates wcBindable per proxy — multiple proxies with different declarations coexist", () => {
@@ -541,7 +551,7 @@ describe("RemoteCoreProxy", () => {
     }
   });
 
-  it("rejects invoke() with an Error when a throw envelope carries a non-Error value", async () => {
+  it("rejects invoke() with a protocol error when a throw envelope carries a raw value instead of an error object", async () => {
     let handler: ((msg: ServerMessage) => void) | null = null;
     const client: ClientTransport = {
       send: (msg) => {
@@ -554,12 +564,17 @@ describe("RemoteCoreProxy", () => {
 
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
     deliverSync(handler);
-    // SPEC-extensions.md § Error envelope: the proxy MUST reject with an
-    // Error instance whatever the producer sent (older producers forwarded raw
-    // non-Error throws); the canonical non-Error mapping applies.
-    const error = await proxy.invoke("doFetch").catch((e: unknown) => e);
+    // A producer older than 0.10 forwarded a thrown non-Error as it was.
+    // That is a malformed `throw` (SPEC-extensions.md § Consumer-side
+    // malformed message handling): the proxy rejects with an Error it builds
+    // itself, coded as a protocol error, and names what arrived.
+    const error = await proxy.invoke("doFetch").catch((e: unknown) => e) as Error & { code?: string; cause?: unknown };
     expect(error).toBeInstanceOf(Error);
-    expect(error).toMatchObject({ name: "NonErrorThrow", message: "boom", cause: "boom" });
+    expect(error.code).toBe("WC_BINDABLE_PROTOCOL_ERROR");
+    expect(error.name).toBe("Error");
+    expect(error.message).toContain("malformed throw");
+    expect(error.message).toContain('received "boom"');
+    expect(error.cause).toBeUndefined();
   });
 
   it("revives serialized remote errors into Error instances", async () => {
@@ -1480,13 +1495,12 @@ describe("RemoteCoreProxy", () => {
     onUpdate.mockClear();
 
     // Server reverts `value` to undefined and omits it from the next sync
-    // (per protocol). Cached value must be cleared and subscribers notified.
-    // Note: CustomEvent normalizes `detail: undefined` to `null`, so the
-    // bind() callback observes null while the cache reads back as undefined.
+    // (per protocol). Cached value must be cleared and subscribers notified
+    // with `undefined`, the value the cache reads back.
     handler!({ type: "sync", values: { loading: false } });
     expect((proxy as unknown as Record<string, unknown>).value).toBeUndefined();
     expect((proxy as unknown as Record<string, unknown>).loading).toBe(false);
-    expect(onUpdate).toHaveBeenCalledWith("value", null);
+    expect(onUpdate).toHaveBeenCalledWith("value", undefined);
     expect(onUpdate).toHaveBeenCalledWith("loading", false);
   });
 
@@ -1515,7 +1529,7 @@ describe("RemoteCoreProxy", () => {
 
     expect((proxy as unknown as Record<string, unknown>).value).toBe("hello");
     expect((proxy as unknown as Record<string, unknown>).loading).toBe(false);
-    expect(onUpdate).not.toHaveBeenCalledWith("value", null);
+    expect(onUpdate.mock.calls.map(([name]) => name)).not.toContain("value");
     expect(onUpdate).toHaveBeenCalledWith("loading", false);
   });
 
@@ -1831,16 +1845,18 @@ describe("RemoteCoreProxy", () => {
         undefinedProperties: ["loading"],
       });
 
-      // value initialized normally; loading surfaces via bind() even though
-      // no concrete value was on the wire. CustomEvent normalizes
-      // `detail: undefined` to null, so the callback observes null while the
-      // cache reads back as undefined.
+      // value initialized normally; loading surfaces via bind() as
+      // `undefined` even though no concrete value was on the wire.
       expect(events).toContainEqual({ name: "value", value: "hello" });
-      expect(events).toContainEqual({ name: "loading", value: null });
+      expect(events.find((event) => event.name === "loading")).toStrictEqual({ name: "loading", value: undefined });
       expect((proxy as unknown as Record<string, unknown>).loading).toBeUndefined();
     });
 
-    it("does not double-dispatch when a property was already undefined in the client cache", () => {
+    // SPEC-extensions.md § Cache validity across transport lifecycle →
+    // "Re-sync re-notification": a sync delivers the current state, not a
+    // delta, so every reported name is notified again. The proxy does not
+    // suppress an unchanged value on the consumer's behalf.
+    it("re-notifies a property that is still undefined when another sync lists it again", () => {
       let handler: ((msg: ServerMessage) => void) | null = null;
       const client: ClientTransport = {
         send: () => {},
@@ -1861,7 +1877,7 @@ describe("RemoteCoreProxy", () => {
       bind(proxy, (name, value) => events.push({ name, value }));
       const initialEventCount = events.length;
 
-      // Re-sync with the same undefined state: no re-dispatch.
+      // Re-sync with the same undefined state: one notification per name.
       handler!({
         type: "sync",
         values: {},
@@ -1869,7 +1885,7 @@ describe("RemoteCoreProxy", () => {
         undefinedProperties: ["value", "loading"],
       });
 
-      expect(events.length).toBe(initialEventCount);
+      expect(events.slice(initialEventCount).map((event) => event.name)).toEqual(["value", "loading"]);
     });
 
     it("falls back to the omitted-key convention when the server does not send undefinedProperties", () => {
@@ -1899,7 +1915,7 @@ describe("RemoteCoreProxy", () => {
         capabilities: { setAck: true },
       });
 
-      expect(events).toContainEqual({ name: "value", value: null });
+      expect(events.filter((event) => event.name === "value").at(-1)).toStrictEqual({ name: "value", value: undefined });
       expect((proxy as unknown as Record<string, unknown>).value).toBeUndefined();
     });
 
