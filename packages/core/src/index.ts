@@ -30,9 +30,13 @@ export interface WcBindableDeclaration {
    * contract require a new `protocol` identifier rather than a version bump.
    */
   version: number;
-  properties: WcBindableProperty[];
-  inputs?: WcBindableInput[];
-  commands?: WcBindableCommand[];
+  // The lists are `readonly`: a declaration is shared by every instance of
+  // its class, and nothing that receives one writes to it. A mutable array is
+  // still assignable, and so is a declaration written `as const` or typed
+  // with readonly lists — which a mutable list type would reject.
+  properties: readonly WcBindableProperty[];
+  inputs?: readonly WcBindableInput[];
+  commands?: readonly WcBindableCommand[];
 }
 
 export type WcBindableConstructor = (new (...args: unknown[]) => EventTarget) & {

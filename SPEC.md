@@ -420,9 +420,12 @@ interface WcBindableDeclaration {
   protocol: "wc-bindable";
   /** Integer >= 1. See SPEC.md § Versioning. */
   version: number;
-  properties: WcBindableProperty[];
-  inputs?: WcBindableInput[];
-  commands?: WcBindableCommand[];
+  // The lists are `readonly`: a declaration is shared by every instance of
+  // its class, and nothing that receives one writes to it. A mutable array
+  // remains assignable, as does a declaration written `as const`.
+  properties: readonly WcBindableProperty[];
+  inputs?: readonly WcBindableInput[];
+  commands?: readonly WcBindableCommand[];
 }
 
 interface WcBindableProperty {
