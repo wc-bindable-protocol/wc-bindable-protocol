@@ -1396,18 +1396,39 @@ export class RemoteCoreProxy extends EventTarget {
       }
       case "return": {
         const pending = this._pending.get(msg.id);
-        if (pending) {
-          if (pending.kind === "set-ack" && msg.value !== undefined) {
+        if (!pending) {
+          this._logger.warn(`RemoteCoreProxy: received return for unknown request id "${msg.id}"`);
+          break;
+        }
+        this._pending.delete(msg.id);
+        pending.cleanup();
+
+        // Same key-presence rule as `update`: an absent `value` key is a
+        // return of `undefined` (§ Return envelope value field).
+        const value = Object.prototype.hasOwnProperty.call(msg, "value") ? msg.value : undefined;
+        if (value !== undefined) {
+          // A `return` whose value is not a JsonValue is malformed, whichever
+          // call it answers. It settles this one entry and nothing else: the
+          // channel stays usable (§ Consumer-side malformed message handling;
+          // CONFORMANCE.md vector 24).
+          const reason = describeNonJsonValue(value, "value");
+          if (reason !== null) {
+            this._logger.warn(
+              `RemoteCoreProxy: malformed return for request id "${msg.id}": \`value\` is not a JsonValue (${reason}); rejecting the call`,
+            );
+            pending.reject(createCodedError(
+              "WC_BINDABLE_PROTOCOL_ERROR",
+              `RemoteCoreProxy: the producer answered with a malformed return: \`value\` is not a JsonValue (${reason})`,
+            ));
+            break;
+          }
+          if (pending.kind === "set-ack") {
             this._logger.warn(
               `RemoteCoreProxy: received return payload for setWithAck request id "${msg.id}"; ignoring unexpected value`,
             );
           }
-          this._pending.delete(msg.id);
-          pending.cleanup();
-          pending.resolve(pending.kind === "set-ack" ? undefined : msg.value);
-        } else {
-          this._logger.warn(`RemoteCoreProxy: received return for unknown request id "${msg.id}"`);
         }
+        pending.resolve(pending.kind === "set-ack" ? undefined : value);
         break;
       }
       case "throw": {

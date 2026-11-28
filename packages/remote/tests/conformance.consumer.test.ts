@@ -814,17 +814,13 @@ describe("vector 24: a malformed `return` / `throw` is dropped or rejects only i
 
   describe("(a) well-formed id that matches a pending entry, malformed body", () => {
     // A `return` whose value is not a JsonValue cannot arrive as a JSON text
-    // frame, so the two `return` cases use the in-process transport only.
+    // frame, so the `return` cases use the in-process transport only.
     //
-    // The vector's payload reads `value: { /* non-JsonValue */ NaN: true }`,
-    // which is a valid JsonValue (an object with a key named "NaN"); the
-    // comment states the intent, so a value holding the number NaN is used.
-    //
-    // Divergence: the proxy does not validate `return.value`. For a pending
-    // setWithAck it warn-logs "ignoring unexpected value" and RESOLVES the
-    // call (the rule SPEC-extensions.md § Return envelope value field gives
-    // for a well-formed value on a setWithAck return).
-    it.fails("vector 24: as written — the pending setWithAck rejects with WC_BINDABLE_PROTOCOL_ERROR on a `return` whose value is not a JsonValue, and a following id-less `throw` leaves it alone", async () => {
+    // The envelope is checked before it is interpreted. A value that is not a
+    // JsonValue makes the `return` malformed whichever call it answers, so
+    // the rule that a setWithAck `return` ignores its value (SPEC-extensions.md
+    // § Return envelope value field) is not reached.
+    it("vector 24: as written — the pending setWithAck rejects with WC_BINDABLE_PROTOCOL_ERROR on a `return` whose value is not a JsonValue, and a following id-less `throw` leaves it alone", async () => {
       const { proxy, transport } = await active();
       const order: string[] = [];
       const pending = watch(proxy.setWithAck("name", "value"), order, "pending");
@@ -836,26 +832,92 @@ describe("vector 24: a malformed `return` / `throw` is dropped or rejects only i
       transport.emitInbound({ type: "throw", id: 42, error: { code: "X" } });
       await flush();
 
-      expect(pending.state).toBe("rejected"); // observed: "resolved"
+      expect(pending.state).toBe("rejected");
       expect(pending.error).toBeInstanceOf(Error);
       expect(pending.error).toMatchObject({ code: PROTOCOL_ERROR });
       expect(order).toEqual(["pending:rejected"]);
       await expectStillActive(proxy, transport);
     });
 
-    // Divergence: for a pending invoke the value is handed to the caller as
-    // it arrived.
-    it.fails("vector 24: a pending invoke rejects with WC_BINDABLE_PROTOCOL_ERROR on a `return` whose value is not a JsonValue", async () => {
+    it("vector 24: a pending invoke rejects with WC_BINDABLE_PROTOCOL_ERROR on a `return` whose value is not a JsonValue", async () => {
       const { proxy, transport } = await active();
       const pending = watch(proxy.invoke("fetch"));
       const id = cmds(transport).at(-1)!.id;
+      const value = { when: new Date(0) };
 
-      transport.emitInbound({ type: "return", id, value: { when: new Date(0) } });
+      transport.emitInbound({ type: "return", id, value });
       await flush();
 
-      expect(pending.state).toBe("rejected"); // observed: "resolved", with the Date-holding object
+      expect(pending.state).toBe("rejected");
       expect(pending.error).toBeInstanceOf(Error);
       expect(pending.error).toMatchObject({ code: PROTOCOL_ERROR });
+      // Built by the proxy: the value that failed is not handed to the caller.
+      expect(pending.error).not.toBe(value);
+      expect((pending.error as Error & { cause?: unknown }).cause).toBeUndefined();
+      await expectStillActive(proxy, transport);
+    });
+
+    it("warn-logs the rejection of a malformed `return`, naming the field and the path", async () => {
+      const { proxy, transport, log } = await active();
+      const pending = watch(proxy.invoke("fetch"));
+      const before = log.warns.length;
+
+      transport.emitInbound({ type: "return", id: cmds(transport).at(-1)!.id, value: { list: [1, Number.NaN] } });
+      await flush();
+
+      expect(pending.state).toBe("rejected");
+      expect(log.warns.length - before).toBe(1);
+      expect(String(log.warns.at(-1))).toContain("`value` is not a JsonValue");
+      expect(String(log.warns.at(-1))).toContain("value.list[1]");
+    });
+
+    it("the entry is settled once: a second `return` for the same id is dropped as a late envelope", async () => {
+      const { proxy, transport, log } = await active();
+      const order: string[] = [];
+      const pending = watch(proxy.invoke("fetch"), order, "pending");
+      const id = cmds(transport).at(-1)!.id;
+
+      transport.emitInbound({ type: "return", id, value: new Map() });
+      const before = log.warns.length;
+      transport.emitInbound({ type: "return", id, value: "late" });
+      await flush();
+
+      expect(order).toEqual(["pending:rejected"]);
+      expect(pending.error).toMatchObject({ code: PROTOCOL_ERROR });
+      expect(log.warns.length - before).toBe(1); // "unknown request id"
+    });
+
+    // A JsonValue on a setWithAck `return` is a well-formed envelope: the
+    // value is ignored and the call resolves (§ Return envelope value field).
+    it("a setWithAck `return` that carries a JsonValue still resolves with undefined", async () => {
+      const { proxy, transport, log } = await active();
+      const pending = watch(proxy.setWithAck("name", "value"));
+      const before = log.warns.length;
+
+      transport.emitInbound({ type: "return", id: ackSets(transport).at(-1)!.id, value: { unexpected: true } });
+      await flush();
+
+      expect(pending).toMatchObject({ state: "resolved", value: undefined });
+      expect(log.warns.length - before).toBe(1);
+    });
+
+    // § Return envelope value field: whether a `return` carries a value is
+    // decided by the presence of the `value` key, as for `update` (vector 25).
+    it.each([
+      ["no `value` key", () => ({}), undefined],
+      ["an own `value` key holding undefined", () => ({ value: undefined }), undefined],
+      ["an own `value` key holding null", () => ({ value: null }), null],
+      ["a `value` that is only inherited", () => Object.create({ value: 7 }) as Record<string, unknown>, undefined],
+    ] as Array<[string, () => Record<string, unknown>, unknown]>)("an invoke `return` with %s resolves accordingly", async (_label, body, expected) => {
+      const { proxy, transport } = await active();
+      const pending = watch(proxy.invoke("fetch"));
+      const envelope = Object.assign(body(), { type: "return", id: cmds(transport).at(-1)!.id });
+
+      transport.emitInbound(envelope);
+      await flush();
+
+      expect(pending.state).toBe("resolved");
+      expect(pending.value).toBe(expected);
     });
 
     // Divergence, at both layers (the bundled validator checks only that a

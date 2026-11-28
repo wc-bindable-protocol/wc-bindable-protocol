@@ -85,14 +85,14 @@ The reference implementation does not satisfy the vectors below. Each has tests 
 | Vector | Package | What the reference implementation does | Tracked in |
 |---|---|---|---|
 | vector 6 | remote, proxy | A property that becomes `undefined` reaches `bind()` callbacks as `null`; `proxy.<name>` reads `undefined`. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| vector 24 | remote, proxy | A `return` whose value is not a `JsonValue` resolves the call. A malformed `throw` rejects with a `NonErrorThrow` error that carries no `code`. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
+| vector 24 | remote, proxy | A malformed `throw` rejects with a `NonErrorThrow` error that carries no `code`. The `return` half of the vector holds. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | vector 29 | remote, proxy | A property that a new `sync` omits from `values`, `undefinedProperties` and `getterFailures` keeps its cached value and stays present. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | C11 | composite, element shell | `N in shell` is `true`, and `bind()` delivers `undefined`, for a source member that is not present. Headless shells are correct. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | C29 | composite, element shell | An element instance has no tier claim until it is first connected. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | C35 | composite | `remoteCompatible: true` is accepted on a non-T2 shell that declares inputs or commands. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | C43 | composite, element shell | Same cause as C29: a read of the tier claim before the first connect differs from a read after it. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 
-Vector 24 can only be reached through a transport that hands the proxy a value `JSON.parse` could not have produced, or through a peer that sends a malformed `throw`.
+The vector 24 divergence can only be reached through a peer that sends a malformed `throw`.
 
 ---
 
@@ -1104,7 +1104,7 @@ const pending = proxy.setWithAck("name", "value");
 const id = transport.lastSentId();  // the `id` the proxy allocated
 
 // (a) malformed envelope whose id matches the pending entry
-transport.emitInbound({ type: "return", id, value: { /* non-JsonValue */ NaN: true } });
+transport.emitInbound({ type: "return", id, value: { /* non-JsonValue */ n: NaN } });
 
 // (b) malformed envelope with no usable id
 transport.emitInbound({ type: "throw", id: 42, error: { code: "X" } });
