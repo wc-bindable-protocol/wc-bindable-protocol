@@ -74,6 +74,7 @@ Compound shorthand: `{1O, 2}` means "Level 1 observer facet + Level 2"; `{3-cons
 | 42 | Producer-side applier: commands | `{3-producer}` and `{3-both}` (the `cmd.args` wire check is `{3-consumer}`) | The producer-side shell calls `core[name](...args)` with `this === core` and exactly the arguments carried in `cmd.args` — count and order kept, no wrapping, padding or truncation — whatever the method's declared parameter count. A thenable return value is adopted and any other value resolves; `undefined` and `null` returns stay distinct; the `async` hint changes nothing. A `Date` / `1n` / cyclic return value (directly, or as a thenable's resolution) produces a `throw` coded `WC_BINDABLE_INVALID_RETURN_VALUE`, never a timeout. A declared command the Core does not implement produces a `throw` coded `WC_BINDABLE_REMOTE_THROW` | [SPEC-extensions.md § Applier profile](SPEC-extensions.md#applier-profile) A3 + [§ `invoke` end-to-end](SPEC-extensions.md#invoke-end-to-end) + [§ Return envelope value field](SPEC-extensions.md#return-envelope-value-field) |
 | 43 | Non-`JsonValue` property values | `{3-producer}` and `{3-both}` | A property value that fails `JsonValue` validation is dropped, never converted: on a change event no `update` is sent and a warn-log names the property; in a `sync` response the name is absent from `values` and `undefinedProperties` and listed in `getterFailures`. End to end, the consumer keeps its cached value, `name in proxy` does not change, and no `onUpdate` fires | [SPEC-extensions.md § Design invariants](SPEC-extensions.md#design-invariants) invariant 3 (producer-side server → client traffic) + [§ `getterFailures` semantics](SPEC-extensions.md#getterfailures-semantics) |
 | 44 | Consumer-side `sync` response timeout | `{3-consumer}` and `{3-both}` | A proxy whose producer never answers the `sync` request MUST, once `syncTimeoutMs` (default 30 000 ms) elapses, reject every call made since the transport was attached — in caller order, and including calls issued with `timeoutMs: 0` — with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`, transition to TerminalFailure (subsequent `set` throws and `setWithAck` / `invoke` reject with `WC_BINDABLE_TERMINAL_FAILURE`), and signal the transport to dispose. A `sync` response that arrives in time cancels the deadline, and attaching a new transport starts a new one | [SPEC-extensions.md § Message types — client → server](SPEC-extensions.md#message-types--client--server) (Consumer-side `sync` response timeout) + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_PROTOCOL_ERROR` row) |
+| 45 | `requires` hint | `{1O, 2}` (and `{3-consumer}` / `{3-both}` for the proxy's local bindable declaration, as for vectors 1 and 2) | A `commands[].requires` that is an array of non-empty strings is accepted, an empty array included, and a name that is declared in neither `properties` nor `inputs` does **not** invalidate the declaration. A `requires` of any other type — a string, an array holding a non-string or an empty string, a sparse array — invalidates it. `bind()` behaves identically with and without the hint and never reads a member because the hint names it | [SPEC.md § Command Descriptor](SPEC.md#command-descriptor) + [SPEC-extensions.md § The `requires` hint](SPEC-extensions.md#the-requires-hint) |
 
 ---
 
@@ -2405,6 +2406,39 @@ const p3 = settled("p3", proxy.setWithAckOptions("url", "/api", { timeoutMs: 0 }
 
 ---
 
+### 45. `requires` hint — type-checked by discovery, never interpreted
+
+**Setup.** Targets that differ only in one command's `requires`:
+
+```javascript
+const declare = (requires) => class extends EventTarget {
+  static wcBindable = {
+    protocol: "wc-bindable",
+    version: 1,
+    properties: [{ name: "connected", event: "t:connected-changed" }],
+    inputs:     [{ name: "url" }],
+    commands:   [{ name: "send", requires }],
+  };
+  connected = false;
+};
+
+const valid   = [["connected"], ["url"], ["connected", "url"], [], ["not-declared-anywhere"]];
+const invalid = ["connected", [42], [""], ["connected", null], [, "connected"], { 0: "connected", length: 1 }];
+```
+
+**Action.** `isWcBindable(new (declare(r))())` for every `r`; then, for `["connected"]` and for a declaration without the field, `bind()` the target with a recording `onUpdate` and dispatch `t:connected-changed`.
+
+**Expected.**
+- `true` for every entry of `valid` — including `["not-declared-anywhere"]`. A name that resolves to no declared member is a declaration error for tooling to report, not a reason for discovery to fail.
+- `false` for every entry of `invalid`. The field is Schema-typed, so a wrong type invalidates the whole declaration, exactly as a non-boolean `async` does (vector 2).
+- The two `bind()` runs are indistinguishable: the same `onUpdate` calls, in the same order, and the same listeners installed. `bind()` reads `connected` once for the initial sync because it is a declared property — not because `requires` names it — and a target whose `requires` names only an input has that input read zero times.
+
+**Conformance interpretation.** The vector pins both halves of "declaration only": core checks the type, so a consumer that does interpret the hint can trust its shape, and core does nothing else with it. An implementation that rejects the dangling name, or that reads the named members, fails this vector.
+
+**Spec reference.** [SPEC.md § Command Descriptor](SPEC.md#command-descriptor) + [§ Discovery API](SPEC.md#discovery-api) + [SPEC-extensions.md § The `requires` hint](SPEC-extensions.md#the-requires-hint).
+
+---
+
 ## Extension 1 applier profile vectors
 
 These vectors test the **applier profile** ([SPEC-extensions.md § Applier profile](SPEC-extensions.md#applier-profile)), claim shorthand `{applier}`. They are written as **procedures**, not as code against one API, because an applier can be a producer-side shell (driven by inbound `set` / `cmd` envelopes), an Extension 4 shell (driven by `shell[N] = v` / `shell[N](...)` or by `set` / `invoke`), an Extension-1 surface without a wire, or a binding applier (driven by changing the value of a bound source expression). "Apply `v`" below means "cause the applier, through its own surface, to apply `v` to the target's input"; "invoke with `a, b`" means the same for a command. Each claimant maps these steps onto its surface.
@@ -2545,7 +2579,7 @@ Across Extension 2, object identity and `undefined` arguments do not apply: argu
 
 ## Extension 4 — Composition vectors
 
-These vectors test the **Composition profile** ([SPEC-extensions.md § Extension 4 — Composition](SPEC-extensions.md#extension-4--composition)). C1–C50 map 1:1 to the draft vectors in [COMPOSITE.md § Draft conformance vectors](COMPOSITE.md); C51–C53b were added with the Extension 1 applier profile and have no draft counterpart. All are normative against Extension 4 (which is authoritative; where a vector below disagrees with Extension 4, the spec section wins).
+These vectors test the **Composition profile** ([SPEC-extensions.md § Extension 4 — Composition](SPEC-extensions.md#extension-4--composition)). C1–C50 map 1:1 to the draft vectors in [COMPOSITE.md § Draft conformance vectors](COMPOSITE.md); C51–C53b were added with the Extension 1 applier profile, and C54 with the `requires` hint, and have no draft counterpart. All are normative against Extension 4 (which is authoritative; where a vector below disagrees with Extension 4, the spec section wins).
 
 **Composite-tier scoping.** The "Applies to" column uses the **composite profile tiers** (distinct from the SPEC.md `{1O/1P/2/3}` facets above), as read from the tier-claim object `Symbol.for("wc-bindable.composite.tiers")`:
 
@@ -2613,6 +2647,7 @@ A shell claiming "T1 + T3 only" runs the `[T1]` and `[T3]` vectors and MAY skip 
 | C52 | `[T1]` | The synthesized declaration carries no `attribute` hint on a composed input unless the shell itself maps that attribute, on its own element, to the composed input: a source input declared `{ name: "open", attribute: "open" }` and exposed without such a mapping appears in the shell's `inputs` without `attribute` | [§ 2](SPEC-extensions.md#2-declaration-shape) + [§ The `attribute` hint](SPEC-extensions.md#the-attribute-hint) |
 | C53a | `[T2]` | Command pass-through on the facade: `shell["s.run"](a, b)` calls the source method with `this === source` and the same arguments — same count, same order, the same objects, no padding or truncation — and `shell["s.run"]()` passes none; the completion shape is preserved (MUST: a synchronous throw stays synchronous, a rejected `Promise` stays a rejection); returning the very value the source returned (the same `Promise` object) is SHOULD and is recorded informationally | [§ 9](SPEC-extensions.md#9-commands) + [§ 12](SPEC-extensions.md#12-delegation-and-error-propagation) + [§ Applier profile](SPEC-extensions.md#applier-profile) A3 |
 | C53b | `[T3]` *(conditional — only for a command kind classified plain-local)* | `shell.invoke("s.run", a, b)` calls `source.run(a, b)` with `this === source` and the arguments unchanged; the returned `Promise` settles with the method's outcome — a thenable return value is adopted, any other value resolves — and a synchronous throw from the source method becomes a rejection, never a synchronous throw from `invoke` | [§ 9](SPEC-extensions.md#9-commands) + [§ 12](SPEC-extensions.md#12-delegation-and-error-propagation) + [§ Applier profile](SPEC-extensions.md#applier-profile) A3 |
+| C54 | `[T1]` | A source command's `requires` hint is rewritten, never copied: each name becomes the composed name under which the shell exposes that same source member (the composed property when there is one, otherwise the composed input), a name whose member the shell does not expose is left out, and a hint left with no names is omitted. No source-member name appears in the synthesized hint unless it is also the composed name of that member, and a same-named member of a **different** source is never substituted | [§ 9](SPEC-extensions.md#9-commands) + [§ The `requires` hint](SPEC-extensions.md#the-requires-hint) |
 
 ---
 

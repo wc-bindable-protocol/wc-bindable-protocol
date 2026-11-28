@@ -367,7 +367,7 @@ interface WcBindableDeclaration {
   version: number;
   properties: { name: string; event: string; getter?: (event: Event) => unknown }[];
   inputs?: { name: string; attribute?: string }[];
-  commands?: { name: string; async?: boolean }[];
+  commands?: { name: string; async?: boolean; requires?: string[] }[];
 }
 ```
 
@@ -1173,6 +1173,12 @@ If the source declaration marks the command with `async: true`, the shell MUST
 preserve that hint in the synthesized command descriptor (the hint is read
 straight from the source descriptor; the shell never infers asynchrony — see the
 synthesized-declaration example below).
+
+A source command's `requires` hint is **rewritten, not copied**: its names are
+source-member names. For each name the shell emits the composed name under which
+it exposes that same source member (the composed property if there is one,
+otherwise the composed input), or leaves the name out; a hint left with no names
+is omitted (SPEC-extensions.md Extension 4 § 9).
 
 In the first profile version a composed command MUST map to exactly one source
 command — command fan-out is out of scope. Fan-out and aggregation can be added

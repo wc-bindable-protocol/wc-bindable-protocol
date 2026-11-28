@@ -2,7 +2,7 @@
 
 > **Authoritative scope of this document.** SPEC-extensions.md is the **authoritative source for the optional contracts layered on top of core**: Extension 1 (input/command invocation — `set` / `setWithAck` / `invoke` and their lifecycle surface), Extension 2 (the remote wire format — message shapes, JsonValue validation, capability bits, transport adapter contract, the consumer-side `has`-trap rule, `CustomEvent.detail` undefined preservation), and Extension 3 (informational `syncOn` guidance). Core rules (`bind()`, discovery, teardown, conformance levels, versioning) live in [SPEC.md](SPEC.md); runnable test vectors live in [CONFORMANCE.md](CONFORMANCE.md). Where README, packages-level docs, or CONFORMANCE vectors disagree with the rules below, this document is authoritative.
 
-This document describes optional contracts that build on the core [SPEC.md](SPEC.md). The core protocol intentionally interprets only `properties` — the `inputs` and `commands` declarations, along with the `attribute` and `async` hints, are purely declarative at the core level. Their *behavioral* meaning is layered on top by the extensions below.
+This document describes optional contracts that build on the core [SPEC.md](SPEC.md). The core protocol intentionally interprets only `properties` — the `inputs` and `commands` declarations, along with the `attribute`, `async` and `requires` hints, are purely declarative at the core level. Their *behavioral* meaning is layered on top by the extensions below.
 
 > The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, **MAY**, **REQUIRED**, **RECOMMENDED**, and **OPTIONAL** carry the [BCP 14](https://www.rfc-editor.org/info/bcp14) / [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) / [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174) meanings when they appear in all capitals. See [SPEC.md § Requirements language](SPEC.md#requirements-language).
 
@@ -139,7 +139,7 @@ An applier MUST propagate the method's completion to the caller and MUST NOT dis
 - A direct method-call applier (an Extension 4 T2 shell) returns the method's return value and preserves its completion shape — a synchronous throw stays synchronous, a rejected Promise stays a rejection ([Extension 4 § 12](#12-delegation-and-error-propagation)). It SHOULD return the very value the method returned (a returned Promise as the same object) rather than a wrapper.
 - A Promise-returning surface (`invoke` / `invokeWithOptions`, including an Extension 4 T3 shell, and the producer-side shell's `return` / `throw` envelope) settles with it: a thenable return value is adopted and the call settles with its outcome; any other return value resolves the call.
 
-The `async` hint changes none of the above: an applier MUST NOT decide from `commands[].async` whether to await, propagate or discard a result.
+The `async` hint changes none of the above: an applier MUST NOT decide from `commands[].async` whether to await, propagate or discard a result. Neither does the `requires` hint: an applier MUST NOT skip or drop a call because a member it names is falsy ([§ The `requires` hint](#the-requires-hint)).
 
 > **Why A2 decides from the previous evaluation (non-normative).** An `undefined` with no previous evaluation, or following one that also yielded `undefined`, means "no value yet". Applying it would overwrite the target's own initial state — its default, or a value the author wrote in markup — which is the failure A2 exists to prevent. An `undefined` that follows another value means "the value was removed"; applying it lets the target restore its initial state. React 19 makes exactly this decision for custom elements from the previously rendered props (it does not assign during hydration, but treats the hydrated value as the previous one), and Lit's `nothing` produces the same result. Because the decision depends only on the history of evaluations, binding appliers that claim the profile agree on which `undefined` evaluations they apply and which they skip.
 
@@ -159,6 +159,46 @@ These recommendations do not give a core-only producer Extension 1 semantics ([S
 The optional `async: boolean` field on a command descriptor is a **declaration**: it tells tooling that the underlying method returns a `Promise` and the value-carrying frame is the eventual resolution, not the synchronous return. Implementations of this extension SHOULD treat `invoke` as always asynchronous (returning a `Promise`) regardless of `async`; the hint exists for documentation, code generation, and devtools rendering.
 
 The core protocol does NOT inspect this field.
+
+### The `requires` hint
+
+The optional `requires: string[]` field on a command descriptor names members of the same declaration — entries of `properties`, of `inputs`, or of both — that the command depends on. It is a **declaration** for tooling, documentation and diagnostics. What it records is a pairing that otherwise exists only in a target's prose: *which* member gates *which* command — a socket can `send` only while it is `connected`, a store can `save` only once it has a `key`.
+
+```javascript
+static wcBindable = {
+  protocol: "wc-bindable",
+  version: 1,
+  properties: [
+    { name: "connected", event: "my-socket:connected-changed" },
+    { name: "message", event: "my-socket:message" },
+  ],
+  inputs: [{ name: "url" }],
+  commands: [
+    { name: "connect", requires: ["url"] },
+    { name: "send", requires: ["connected"] },
+    { name: "close" },
+  ],
+};
+```
+
+**Meaning.** Each name states a *necessary* condition: the target cannot carry the command out while that member's value is falsy. The names are a conjunction. They are not a guarantee — a command whose named members are all truthy can still fail for reasons the declaration does not model. An absent field and an empty list declare nothing.
+
+- **Truthiness is the whole predicate.** `requires` cannot say "has been assigned" for a member whose legitimate values include a falsy one (`0`, `""`, `false`). A target MUST NOT list such a member: the declaration would be false whenever that value is current.
+- **A name declared in `properties`** refers to the property's current value — `target[name]`, or the last value `bind()` delivered for it.
+- **A name declared only in `inputs`** refers to the value last assigned to that input. Nothing in this specification makes an input readable, and across [Extension 2](#extension-2--wire-format-remote-proxying) it is not: a consumer-side proxy holds values for `properties` only, so the input reads as `undefined` there whatever the producer holds. A reader MUST NOT conclude that an input is unset from failing to read it back. It evaluates the condition from what it knows was assigned — statically, whether anything supplies the input at all — and otherwise treats it as unknown. A target that names an input in `requires` SHOULD make that input readable, returning the value last assigned, or declare the same name in `properties` as well so that its state is observable through `bind()`.
+- A name declared in both lists is one member, `target[name]`, and the `properties` reading applies.
+
+**What the hint does not do.** It does not change what the target does when the command is called while a named member is falsy: the target settles that call as it documents — refuses it, ignores it, waits. It is also a point-in-time statement. A member can change between a reader's check and the call, so a reader that found every condition met has not been promised success.
+
+**Validation.** The core protocol does NOT interpret this field: discovery and `bind()` never read the members it names. Core does validate the field's *type*, as it does for `async` and `attribute`: a `requires` that is not an array of non-empty strings makes the declaration invalid ([SPEC.md § Command Descriptor](SPEC.md#command-descriptor)).
+
+A name declared in neither `properties` nor `inputs` is a **declaration error** that core deliberately does not check. The declaration stays valid and the target stays bindable, because turning a documentation defect into a silent failure to bind would be the worse outcome. Reporting it is the job of tooling — linters, devtools, documentation generators. A reader that evaluates the hint MUST treat a name it cannot resolve as unknown, never as a falsy member.
+
+A reader that does not know the field ignores it, as [SPEC.md § Command Descriptor](SPEC.md#command-descriptor) requires for any unknown descriptor field. Adding the hint to a declaration therefore needs no `version` change.
+
+**Appliers.** The hint defines no applier behavior. An applier that claims the [applier profile](#applier-profile) MUST NOT skip or drop a call because a named member is falsy: A3 obliges it to make the call and to propagate however the target settles it. Whether a binding applier may *hold* a call until the named members are truthy is left open by this revision. Holding needs answers this specification does not give yet — how long to wait, what a held call does when the target is disconnected or disposed, a bound on held calls and how exceeding it fails. An applier that holds calls does so as its own documented behavior, not as an effect of this hint.
+
+**Across the other extensions.** Under Extension 2 the hint travels in the declaration each side holds. It is not part of the [declaration fingerprint](#declaration-fingerprint), which compares names only, so the two sides may differ in it without a mismatch; names resolve unchanged on the consumer side, subject to the input rule above. Under Extension 4 a composed shell rewrites the names or leaves them out ([Extension 4 § 9](#9-commands)).
 
 ### The `attribute` hint
 
@@ -1286,7 +1326,7 @@ A composed shell MUST expose its synthesized declaration through `target.constru
 
 The synthesized declaration MUST satisfy the core `WcBindableDeclaration` schema ([SPEC.md § Schema](SPEC.md#schema)). The profile SHOULD NOT add required composition-specific fields to the declaration object itself — core consumers MUST be able to ignore composition entirely and still bind to the shell.
 
-A composed shell MUST NOT carry a source input's `attribute` hint into its synthesized declaration unless the shell itself maps that attribute, on its own element, to the composed input. (The source's hint names an attribute of the source element, not of the shell; see [§ The `attribute` hint](#the-attribute-hint).)
+A composed shell MUST NOT carry a source input's `attribute` hint into its synthesized declaration unless the shell itself maps that attribute, on its own element, to the composed input. (The source's hint names an attribute of the source element, not of the shell; see [§ The `attribute` hint](#the-attribute-hint).) A source command's `requires` hint is likewise rewritten rather than copied — see [§ 9](#9-commands).
 
 ### 3. Name mapping
 
@@ -1436,6 +1476,8 @@ The profile does not require a shell to expose every source input; it MAY expose
 - **Plain local source** (no `invoke`): the shell wraps the method call — `invoke()` calls `source[M](...args)`, resolves with the return value (awaiting it if thenable), or rejects with the thrown error / rejection, honoring inherited `AckOptions`. A pre-aborted signal and invalid options are checked before the call. Unlike the synchronous-setter case in § 8, `timeoutMs` **is** meaningful when the method returns a thenable: the shell races the awaited thenable against the timeout and rejects with `WC_BINDABLE_TIMEOUT` if it elapses first (the source method keeps running — the timeout is local, no cancellation is sent). For a synchronous return there is nothing to await, so `timeoutMs` does not apply.
 
 If the source declaration marks a command `async: true`, the shell MUST preserve that hint in the synthesized command descriptor (read straight from the source descriptor; the shell never infers asynchrony). In the first profile version a composed command MUST map to exactly one source command — **command fan-out is out of scope**.
+
+If the source declaration gives the command a `requires` hint ([§ The `requires` hint](#the-requires-hint)), the shell MUST NOT copy it unchanged: its names are source-member names, which in the synthesized declaration either do not exist or name a different member. For each name the shell either emits the composed name under which it exposes **that same source member** — the composed property if it exposes one, otherwise the composed input — or leaves the name out. A hint left with no names is omitted. Leaving a name out keeps the synthesized declaration true, since each name is a necessary condition on its own, but it under-declares: a shell SHOULD expose the members that its exposed commands require.
 
 ### 10. Lifecycle and teardown
 

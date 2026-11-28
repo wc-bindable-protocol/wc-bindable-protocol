@@ -18,6 +18,12 @@ export interface WcBindableCommand {
   // `async` is a declarative hint consumed by extension specs (remote
   // proxying, docs). The core protocol ignores it. See SPEC-extensions.md.
   async?: boolean;
+  // `requires` is a declarative hint naming the declared members —
+  // properties or inputs — whose value must be truthy for the command to be
+  // carried out. It is for tooling, documentation and diagnostics; the core
+  // protocol checks its type and nothing else (SPEC-extensions.md § The
+  // `requires` hint).
+  requires?: readonly string[];
 }
 
 export interface WcBindableDeclaration {
@@ -99,7 +105,9 @@ const DEFAULT_GETTER = (e: Event): unknown => (e as CustomEvent).detail;
  *   - `version` is an integer `>= MIN_COMPATIBLE_VERSION`
  *   - `properties` is an array; every entry has a string `name` and string
  *     `event`; `getter` (if present) is a function
- *   - `inputs` / `commands` (if present) are arrays of objects with string `name`s
+ *   - `inputs` / `commands` (if present) are arrays of objects with string `name`s;
+ *     the optional hints have their declared types (`attribute` a string,
+ *     `async` a boolean, `requires` an array of non-empty strings)
  *   - `name`s are unique within `properties`, within `inputs`, and within `commands`
  *
  * Because the validation is *complete*, the helper doubles as the single
@@ -191,6 +199,21 @@ function isValidCommandDescriptor(p: unknown): p is WcBindableCommand {
   // Same rationale as `attribute` above: `async` is a Schema-typed
   // optional boolean. Type-validate it even though core never reads it.
   if (pp.async !== undefined && typeof pp.async !== "boolean") return false;
+  // `requires` is a Schema-typed optional list of non-empty strings. Only
+  // the type is checked: whether each name is declared in `properties` or
+  // `inputs` is for tooling to report, not a reason to refuse to bind
+  // (SPEC-extensions.md § The `requires` hint).
+  if (pp.requires !== undefined && !isNonEmptyStringList(pp.requires)) return false;
+  return true;
+}
+
+function isNonEmptyStringList(value: unknown): value is readonly string[] {
+  if (!Array.isArray(value)) return false;
+  // Index loop, so a hole in a sparse array is seen (as `undefined`).
+  for (let i = 0; i < value.length; i++) {
+    const entry: unknown = value[i];
+    if (typeof entry !== "string" || entry.length === 0) return false;
+  }
   return true;
 }
 
