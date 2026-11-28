@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bind } from "@wc-bindable/core";
 import { createRemoteCoreProxy } from "../src/RemoteCoreProxy.js";
 import type { RemoteCoreProxyOptions } from "../src/RemoteCoreProxy.js";
 import type { ClientMessage, ClientTransport, ServerMessage } from "../src/types.js";
@@ -52,7 +53,7 @@ const thrownBy = (fn: () => unknown): Coded | undefined => {
   return undefined;
 };
 
-describe("consumer-side sync response timeout", () => {
+describe("vector 44: consumer-side sync response timeout", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -92,6 +93,13 @@ describe("consumer-side sync response timeout", () => {
       expect(thrownBy(() => proxy.set("url", "/api"))).toMatchObject({ code: "WC_BINDABLE_TERMINAL_FAILURE" });
       await expect(proxy.setWithAck("url", "/api")).rejects.toMatchObject({ code: "WC_BINDABLE_TERMINAL_FAILURE" });
       await expect(proxy.invoke("doFetch")).rejects.toMatchObject({ code: "WC_BINDABLE_TERMINAL_FAILURE" });
+      // "Already-rejected": each rejection is observable one microtask after
+      // the call returned.
+      const settled: string[] = [];
+      proxy.setWithAck("url", "/api").catch(() => { settled.push("setWithAck"); });
+      proxy.invoke("doFetch").catch(() => { settled.push("invoke"); });
+      await Promise.resolve();
+      expect(settled).toEqual(["setWithAck", "invoke"]);
       expect(sent.length).toBe(sentBefore);
     });
   });
@@ -153,10 +161,14 @@ describe("consumer-side sync response timeout", () => {
 
   it("ignores a sync response that arrives after the deadline", async () => {
     const { proxy, sync } = setup();
+    const onUpdate = vi.fn();
+    bind(proxy, onUpdate);
     await vi.advanceTimersByTimeAsync(30_000);
 
     sync({ values: { value: "too late" } });
 
+    // No property event is dispatched for the late snapshot.
+    expect(onUpdate).not.toHaveBeenCalled();
     expect((proxy as unknown as { value?: unknown }).value).toBeUndefined();
     await expect(proxy.invoke("doFetch")).rejects.toMatchObject({ code: "WC_BINDABLE_TERMINAL_FAILURE" });
   });
