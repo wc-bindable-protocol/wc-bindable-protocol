@@ -36,14 +36,23 @@ none of them is reachable with a well-behaved peer on the bundled transports.
 | The proxy drops an `update` whose `name` is not a string or whose value is not a `JsonValue`, with a warning that names the field (vector 32). | A non-`JsonValue` value was cached and delivered to `bind()`. |
 | The proxy decides whether an `update` carries a value by the presence of the `value` key (vector 25). | It read `msg.value`. |
 | The proxy rejects a call whose `return` carries a value that is not a `JsonValue`, with `WC_BINDABLE_PROTOCOL_ERROR` and a warning. Only that call is affected: the channel stays usable (vector 24, the `return` half). A `return` is read by the presence of its `value` key too. | An `invoke` resolved with the value as it arrived. A `setWithAck` resolved. |
+| The proxy rejects a call whose `throw` is malformed — `error` missing, not an object, or without a string `name` and `message` — with a `WC_BINDABLE_PROTOCOL_ERROR` it builds itself. The payload is neither the rejection nor its `cause`; what was well-formed is quoted in the message (vector 24, the `throw` half). | The payload was turned into an `Error` named `NonErrorThrow` with no `code`, and attached as its `cause`. |
 
 A custom transport that passes objects by reference is affected by the third
 and fifth rows if a producer on the other side sends values that are not
 `JsonValue`s. The shell has refused to send those since 0.10.
 
-The fifth row is the one case where `WC_BINDABLE_PROTOCOL_ERROR` does not mean
-the channel has ended. Code that rebuilds the proxy on that code still works;
-it rebuilds one that was usable.
+The fifth and sixth rows are the cases where `WC_BINDABLE_PROTOCOL_ERROR` does
+not mean the channel has ended. Code that rebuilds the proxy on that code still
+works; it rebuilds one that was usable.
+
+**The sixth row ends compatibility with producers older than 0.10 for one
+case.** Those producers sent a thrown non-`Error` value as it was
+(`error: "boom"`), and the proxy presented it as a `NonErrorThrow`. That
+envelope is malformed by the spec, and the proxy now rejects it as a protocol
+error, with the value quoted in the message. A producer on 0.10 or later sends
+`{ name: "NonErrorThrow", message }`, which is well-formed and arrives as
+before.
 
 Two more changes concern what the proxy does with a `sync` response that
 arrives after `reconnect()`:
@@ -72,9 +81,18 @@ with class accessors or fields: its members are present from the start.
 
 ## Spec & conformance
 
-- CONFORMANCE.md § Known divergences in the reference implementation: vectors
-  21, 23, 25 and 32 are removed. Seven remain (6, 24, 29, C11, C29, C35, C43).
-  Vector 24 stays for its `throw` half only.
+- CONFORMANCE.md § Known divergences in the reference implementation is empty.
+  All eleven vectors it listed at 0.11 are satisfied: 6, 21, 23, 24, 25, 29, 32
+  and C11, C29, C35, C43. No test is declared as an expected failure.
+- CONFORMANCE.md vector 29 gets a variant: a new `sync` that changes nothing
+  re-notifies every property it reports.
+- SPEC-extensions.md: the reference pseudocode for `sync` handling gains the
+  step that removes a cached property the producer no longer reports. The rule
+  on a consumer-side `getter` names the out-of-band form next to the sentinel
+  form. § Discovering remote compatibility says that a non-T2 shell with no
+  inputs and no commands may carry `remoteCompatible: true`. The notes on the
+  reference implementation's `null` divergence are replaced by a description of
+  what it does now.
 - SPEC-extensions.md § Return envelope value field says how its rule for a
   `setWithAck` reply ("ignore the value and resolve") meets the malformed-`return`
   row: the rule is about a well-formed envelope, and a value that is not a

@@ -95,7 +95,7 @@
 ### ベクタと仕様・既存テストの食い違い（判断が要るもの）
 
 - [x] **vector 24 と § Return envelope value field**: ベクタは `setWithAck` の `return` に不正な値があれば拒否と読めるが、仕様は「`setWithAck` の `return` の値は無視して解決」と定めている。→ ベクタの読みを採用。「無視して解決」は整形式の封筒についての規則で、`JsonValue` でない値は封筒そのものを malformed にする、と § Return envelope value field に明記した。
-- [ ] **vector 24 と旧 producer 互換**: `error: "boom"` を `NonErrorThrow` として復元する動作は、既存テストが旧 producer との互換として固定している。仕様の表はこの封筒を malformed としている（ゲート A6 / #51 の論点）。
+- [x] **vector 24 と旧 producer 互換**: `error: "boom"` を `NonErrorThrow` として復元する動作は、既存テストが旧 producer との互換として固定している。仕様の表はこの封筒を malformed としている（ゲート A6 / #51 の論点）。→ 仕様どおりにした。0.9 以前の producer が送る生の throw は互換の対象外とし、`WC_BINDABLE_PROTOCOL_ERROR` で拒否する。
 - [ ] **vector 34 と vector 40**: 「値の検証は terminal の判定より先」とする vector 34 の cross-profile invariant と、vector 40（その順序は informational）および既存テスト（terminal が先）が食い違う。
 - [ ] **vector 25 と vector 32 (c)**: `value: undefined` を受け入れる vector 25 と、`JsonValue` でない値は捨てる vector 32 (c) の境界（`undefined` は `JsonValue` ではない）。
 - [ ] **vector 14**: 「登録順から失敗した 1 つを除いた順」とクリーンアップの順序まで固定しているが、SPEC § Teardown Contract は順序を定めていない。

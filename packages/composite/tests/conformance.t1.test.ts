@@ -13,7 +13,7 @@
  *
  * A `describe` title carries the id of the vector its tests implement. A test
  * declared with `it.fails` is a divergence of the implementation from the
- * vector; its own title carries the id as well.
+ * vector; its own title carries the id as well. There is none at present.
  *
  * Not tested here, because the vector does not apply to this package:
  *   - T3-only vectors (C17, C21–C25, C27, C30, C31, C36, C41, C42, C44, C50,

@@ -12,11 +12,11 @@ import { MockBrowserWebSocket } from "./_helpers.js";
 // (Vector 44 lives in syncTimeout.test.ts.)
 //
 // Each `describe` is one vector, written from the vector's Setup / Action /
-// Expected. A test declared with `it.fails` is an expectation the vector
-// states and the reference implementation does not meet; its title repeats
-// the vector id because scripts/check-conformance.mjs reads the id from the
-// title of the call that carries the modifier, and a comment next to it says
-// what the implementation does instead.
+// Expected. None is declared with `it.fails` at present. One that is, is an
+// expectation the vector states and the reference implementation does not
+// meet; its title repeats the vector id because scripts/check-conformance.mjs
+// reads the id from the title of the call that carries the modifier, and a
+// comment next to it says what the implementation does instead.
 //
 // Two harnesses stand in for the vectors' `RecordingTransport`:
 //
@@ -967,17 +967,14 @@ describe("vector 24: a malformed `return` / `throw` is dropped or rejects only i
       expect(pending.value).toBe(expected);
     });
 
-    // Divergence, at both layers (the bundled validator checks only that a
-    // `throw` has a string id): the proxy maps a malformed `error` to the
-    // non-Error canonical form — an Error named "NonErrorThrow" whose message
-    // is String(error) and whose `cause` is the inbound `error` — and that
-    // Error carries no `code`.
+    // The bundled validator checks only that a `throw` has a string id, so
+    // these reach the proxy on both harnesses.
     for (const [harnessLabel, makeHarness] of [
       ["in-process transport", recordingTransport],
       ["bundled WebSocketClientTransport", webSocketTransport],
     ] as Array<[string, () => Harness]>) {
       for (const [label, body] of malformedThrowBodies) {
-        it.fails(`vector 24: a malformed \`throw\` rejects its pending entry with a locally built WC_BINDABLE_PROTOCOL_ERROR — ${label} (${harnessLabel})`, async () => {
+        it(`vector 24: a malformed \`throw\` rejects its pending entry with a locally built WC_BINDABLE_PROTOCOL_ERROR — ${label} (${harnessLabel})`, async () => {
           const { proxy, transport } = await active(makeHarness());
           const pending = watch(proxy.invoke("fetch"));
           const id = cmds(transport).at(-1)!.id;
@@ -987,12 +984,85 @@ describe("vector 24: a malformed `return` / `throw` is dropped or rejects only i
 
           expect(pending.state).toBe("rejected");
           expect(pending.error).toBeInstanceOf(Error);
-          // Built by the proxy, not the inbound `error` passed through.
+          // Built by the proxy, not the inbound `error` passed through —
+          // neither as the rejection nor as its cause.
           expect(pending.error).not.toBe(body.error);
-          expect(pending.error).toMatchObject({ code: PROTOCOL_ERROR }); // observed: no `code`, name "NonErrorThrow"
+          expect((pending.error as Error & { cause?: unknown }).cause).toBeUndefined();
+          expect(pending.error).toMatchObject({ code: PROTOCOL_ERROR, name: "Error" });
+          await expectStillActive(proxy, transport);
         });
       }
     }
+
+    // SHOULD: the parts of `name` / `message` / `code` that were strings are
+    // carried as diagnostics — in the message, since `code` itself is the
+    // protocol error's.
+    it.each([
+      ["a string `code` and nothing else", { code: "X" }, ['code: "X"']],
+      ["a string `name` without a `message`", { name: "RangeError", message: 7 }, ['name: "RangeError"']],
+      ["a string `message` without a `name`", { message: "out of range", code: "E_RANGE" }, ['message: "out of range"', 'code: "E_RANGE"']],
+      ["a raw string, as a producer older than 0.10 sent", "boom", ['received "boom"']],
+      ["a raw number", 503, ["received 503"]],
+      ["null", null, ["received null"]],
+    ] as Array<[string, unknown, string[]]>)("the rejection for a malformed `throw` names what was well-formed — %s", async (_label, error, expected) => {
+      const { proxy, transport, log } = await active();
+      const pending = watch(proxy.invoke("fetch"));
+      const before = log.warns.length;
+
+      transport.emitInbound({ type: "throw", id: cmds(transport).at(-1)!.id, error });
+      await flush();
+
+      expect(pending.error).toMatchObject({ code: PROTOCOL_ERROR });
+      const message = (pending.error as Error).message;
+      for (const part of expected) expect(message).toContain(part);
+      // One warning, with the payload attached for the log and not for the caller.
+      expect(log.warns.length - before).toBe(1);
+      expect(log.warns.at(-1)![1]).toBe(error);
+    });
+
+    it("a long string in a malformed `throw` is cut in the message", async () => {
+      const { proxy, transport } = await active();
+      const pending = watch(proxy.invoke("fetch"));
+
+      transport.emitInbound({ type: "throw", id: cmds(transport).at(-1)!.id, error: "x".repeat(5000) });
+      await flush();
+
+      const message = (pending.error as Error).message;
+      expect(message.length).toBeLessThan(400);
+      expect(message).toContain("…");
+    });
+
+    it("an `error` that cannot be inspected rejects the call the same way (in-process transport)", async () => {
+      const { proxy, transport } = await active();
+      const pending = watch(proxy.invoke("fetch"));
+      const hostile = new Proxy({}, { get() { throw new Error("trap"); } });
+
+      expect(thrownBy(() => transport.emitInbound({ type: "throw", id: cmds(transport).at(-1)!.id, error: hostile }))).toBeUndefined();
+      await flush();
+
+      expect(pending.error).toMatchObject({ code: PROTOCOL_ERROR });
+      await expectStillActive(proxy, transport);
+    });
+
+    // Optional fields of the wrong type do not make a `throw` malformed.
+    it("a `throw` whose `name` and `message` are strings is well-formed whatever its `stack` and `code` are", async () => {
+      const { proxy, transport, log } = await active();
+      const pending = watch(proxy.invoke("fetch"));
+      const before = log.warns.length;
+
+      transport.emitInbound({
+        type: "throw",
+        id: cmds(transport).at(-1)!.id,
+        error: { name: "RangeError", message: "out of range", stack: 5, code: 7 },
+      });
+      await flush();
+
+      expect(pending.state).toBe("rejected");
+      expect(pending.error).toBeInstanceOf(Error);
+      expect(pending.error).toMatchObject({ name: "RangeError", message: "out of range" });
+      expect((pending.error as Coded).code).toBeUndefined();
+      expect(log.warns.length - before).toBe(0);
+    });
   });
 
   describe("(b) no usable id", () => {

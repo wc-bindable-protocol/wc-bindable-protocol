@@ -318,16 +318,66 @@ function createCommandId(getFallbackId: () => number): string {
   return String(getFallbackId());
 }
 
-function isRemoteSerializedError(value: unknown): value is RemoteSerializedError {
-  if (!value || typeof value !== "object") {
-    return false;
+/**
+ * Why the `error` of a `throw` envelope is not the shape the wire schema
+ * requires — an object whose `name` and `message` are strings — or `null`
+ * when it is (SPEC-extensions.md § Consumer-side malformed message handling,
+ * the malformed-`throw` row). Optional fields of the wrong type (`stack`,
+ * `code`) do not make it malformed; they are ignored when the error is
+ * rebuilt.
+ */
+function describeMalformedThrownError(value: unknown): string | null {
+  if (value === undefined) return "`error` is missing";
+  if (value === null || typeof value !== "object") return "`error` is not an object";
+  try {
+    const candidate = value as Record<string, unknown>;
+    if (typeof candidate.name !== "string") return "`error.name` is not a string";
+    if (typeof candidate.message !== "string") return "`error.message` is not a string";
+    return null;
+  } catch {
+    // Only reachable through a transport that hands over live objects.
+    return "`error` could not be inspected";
   }
+}
 
-  const candidate = value as Record<string, unknown>;
-  return (
-    typeof candidate.name === "string" &&
-    typeof candidate.message === "string" &&
-    (candidate.stack === undefined || typeof candidate.stack === "string")
+const MALFORMED_THROW_PREVIEW_LENGTH = 200;
+
+function previewString(value: string): string {
+  const shown = value.length > MALFORMED_THROW_PREVIEW_LENGTH
+    ? `${value.slice(0, MALFORMED_THROW_PREVIEW_LENGTH)}…`
+    : value;
+  return JSON.stringify(shown);
+}
+
+/**
+ * The rejection for a pending call whose `throw` envelope is malformed.
+ *
+ * Built here, from nothing but strings: the inbound `error` has no shape the
+ * proxy can rely on, so it is neither surfaced as the rejection nor attached
+ * as `cause`. Whatever of `name` / `message` / `code` was a string — or the
+ * value itself when it is a primitive, which is what a producer older than
+ * 0.10 sent for `throw "boom"` — goes into the message as a diagnostic.
+ */
+function createMalformedThrowError(problem: string, value: unknown): Error {
+  const details: string[] = [];
+  if (typeof value === "string") {
+    details.push(`received ${previewString(value)}`);
+  } else if (typeof value === "number" || typeof value === "boolean" || value === null) {
+    details.push(`received ${String(value)}`);
+  } else if (typeof value === "object") {
+    for (const key of ["name", "message", "code"]) {
+      try {
+        const part = (value as Record<string, unknown>)[key];
+        if (typeof part === "string") details.push(`${key}: ${previewString(part)}`);
+      } catch {
+        /* a diagnostic only: skip what cannot be read */
+      }
+    }
+  }
+  return createCodedError(
+    "WC_BINDABLE_PROTOCOL_ERROR",
+    `RemoteCoreProxy: the producer answered with a malformed throw: ${problem}` +
+      (details.length > 0 ? ` (${details.join(", ")})` : ""),
   );
 }
 
@@ -395,17 +445,11 @@ function defineCause(error: Error & { cause?: unknown }, cause: unknown): void {
   }
 }
 
-function reviveThrownError(value: unknown): Error {
-  // SPEC-extensions.md § Error envelope: the proxy MUST reject with an Error
-  // instance whatever arrived. A producer that forwarded a raw non-Error
-  // throw (older producers did) gets the canonical non-Error mapping here.
-  if (!isRemoteSerializedError(value)) {
-    const error = new Error(safeStringFrom(() => value, "<unstringifiable thrown value>"));
-    error.name = "NonErrorThrow";
-    defineCause(error, value);
-    return error;
-  }
-
+/**
+ * Rebuild the `Error` a well-formed `throw` envelope describes. The caller
+ * has checked the shape with {@link describeMalformedThrownError}.
+ */
+function reviveThrownError(value: RemoteSerializedError): Error {
   const error = new Error(value.message) as Error & { cause?: unknown; code?: string };
   error.name = value.name;
   // Emission site B, pass-through row: surface the producer's `code` — except
@@ -1479,13 +1523,29 @@ export class RemoteCoreProxy extends EventTarget {
       }
       case "throw": {
         const pending = this._pending.get(msg.id);
-        if (pending) {
-          this._pending.delete(msg.id);
-          pending.cleanup();
-          pending.reject(reviveThrownError(msg.error));
-        } else {
+        if (!pending) {
           this._logger.warn(`RemoteCoreProxy: received throw for unknown request id "${msg.id}"`);
+          break;
         }
+        this._pending.delete(msg.id);
+        pending.cleanup();
+
+        // A `throw` whose `error` is not an object with a string `name` and
+        // `message` is malformed. Like a malformed `return` it settles this
+        // one entry, with an error built here, and leaves the channel alone
+        // (§ Consumer-side malformed message handling; CONFORMANCE.md
+        // vector 24). The payload goes to the log, not to the caller.
+        const inbound: unknown = msg.error;
+        const problem = describeMalformedThrownError(inbound);
+        if (problem !== null) {
+          this._logger.warn(
+            `RemoteCoreProxy: malformed throw for request id "${msg.id}": ${problem}; rejecting the call`,
+            inbound,
+          );
+          pending.reject(createMalformedThrowError(problem, inbound));
+          break;
+        }
+        pending.reject(reviveThrownError(inbound as RemoteSerializedError));
         break;
       }
     }

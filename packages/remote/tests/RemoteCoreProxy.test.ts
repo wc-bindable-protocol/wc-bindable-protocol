@@ -551,7 +551,7 @@ describe("RemoteCoreProxy", () => {
     }
   });
 
-  it("rejects invoke() with an Error when a throw envelope carries a non-Error value", async () => {
+  it("rejects invoke() with a protocol error when a throw envelope carries a raw value instead of an error object", async () => {
     let handler: ((msg: ServerMessage) => void) | null = null;
     const client: ClientTransport = {
       send: (msg) => {
@@ -564,12 +564,17 @@ describe("RemoteCoreProxy", () => {
 
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
     deliverSync(handler);
-    // SPEC-extensions.md § Error envelope: the proxy MUST reject with an
-    // Error instance whatever the producer sent (older producers forwarded raw
-    // non-Error throws); the canonical non-Error mapping applies.
-    const error = await proxy.invoke("doFetch").catch((e: unknown) => e);
+    // A producer older than 0.10 forwarded a thrown non-Error as it was.
+    // That is a malformed `throw` (SPEC-extensions.md § Consumer-side
+    // malformed message handling): the proxy rejects with an Error it builds
+    // itself, coded as a protocol error, and names what arrived.
+    const error = await proxy.invoke("doFetch").catch((e: unknown) => e) as Error & { code?: string; cause?: unknown };
     expect(error).toBeInstanceOf(Error);
-    expect(error).toMatchObject({ name: "NonErrorThrow", message: "boom", cause: "boom" });
+    expect(error.code).toBe("WC_BINDABLE_PROTOCOL_ERROR");
+    expect(error.name).toBe("Error");
+    expect(error.message).toContain("malformed throw");
+    expect(error.message).toContain('received "boom"');
+    expect(error.cause).toBeUndefined();
   });
 
   it("revives serialized remote errors into Error instances", async () => {

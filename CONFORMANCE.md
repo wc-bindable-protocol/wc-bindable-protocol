@@ -80,13 +80,12 @@ Compound shorthand: `{1O, 2}` means "Level 1 observer facet + Level 2"; `{3-cons
 
 ## Known divergences in the reference implementation
 
-The reference implementation does not satisfy the vectors below. Each has tests declared as expected failures, and `scripts/check-conformance.mjs` fails when this table and those tests disagree, so a vector cannot start failing, or stop failing, without this table changing. Where the spec and the reference implementation differ, the spec is authoritative.
+None at present: the table below is empty, and the reference implementation satisfies every vector that applies to it (the vectors that do not apply are listed, with the reason, in [conformance-exceptions.json](conformance-exceptions.json)).
+
+A vector the reference implementation does not satisfy gets a row here and tests declared as expected failures. `scripts/check-conformance.mjs` fails when this table and those tests disagree, so a vector cannot start failing, or stop failing, without this table changing. Where the spec and the reference implementation differ, the spec is authoritative.
 
 | Vector | Package | What the reference implementation does | Tracked in |
 |---|---|---|---|
-| vector 24 | remote, proxy | A malformed `throw` rejects with a `NonErrorThrow` error that carries no `code`. The `return` half of the vector holds. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-
-The vector 24 divergence can only be reached through a peer that sends a malformed `throw`.
 
 ---
 
