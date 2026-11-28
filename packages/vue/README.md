@@ -14,14 +14,16 @@ npm install @wc-bindable/vue vue
 <script setup lang="ts">
 import { useWcBindable } from "@wc-bindable/vue";
 
-const { ref, values } = useWcBindable<HTMLElement>({ value: "" });
+const { ref: input, values } = useWcBindable<HTMLElement>({ value: "" });
 </script>
 
 <template>
-  <my-input :ref="ref" />
+  <my-input ref="input" />
   <p>Current value: {{ values.value }}</p>
 </template>
 ```
+
+Attach the ref with the **static** `ref="input"` attribute, naming the variable the composable's `ref` was assigned to. Do not write `:ref="input"`: in `<script setup>` a top-level ref is unwrapped inside a template expression, so the binding evaluates to the ref's current value — `null` — and Vue attaches nothing. The element is then never bound, `values` keeps its initial values, and nothing warns.
 
 ## API
 
@@ -38,7 +40,7 @@ const { ref, values } = useWcBindable<HTMLElement>({ value: "" });
 
 | Return | Type | Description |
 |---|---|---|
-| `ref` | `Ref<T \| null>` | Template ref to attach to the target element |
+| `ref` | `Ref<T \| null>` | Template ref to attach to the target element with a static `ref="name"` attribute. After mount, `ref.value` is the element |
 | `values` | `V` | Reactive object containing the latest property values |
 
 - Binds on `onMounted` and cleans up on `onUnmounted`.
@@ -59,11 +61,11 @@ nothing ever noticed. Opt back into that behavior with `syncOn: "call"`.
 const { ref, values } = useWcBindable<HTMLElement>({ value: "" }, { syncOn: "call" });
 ```
 
-See [SPEC.md § Deferring Discovery Until Definition](../../SPEC.md#deferring-discovery-until-definition).
+See [SPEC.md § Deferring Discovery Until Definition](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC.md#deferring-discovery-until-definition).
 
 ## Specification
 
-The protocol contract this adapter implements lives in [SPEC.md](../../SPEC.md); the optional input/command invocation surface and the remote wire format live in [SPEC-extensions.md](../../SPEC-extensions.md). Runnable conformance vectors are in [CONFORMANCE.md](../../CONFORMANCE.md).
+The protocol contract this adapter implements lives in [SPEC.md](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC.md); the optional input/command invocation surface and the remote wire format live in [SPEC-extensions.md](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC-extensions.md). Runnable conformance vectors are in [CONFORMANCE.md](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/CONFORMANCE.md).
 
 ## License
 

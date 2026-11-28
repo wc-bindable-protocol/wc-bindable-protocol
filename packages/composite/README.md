@@ -1,8 +1,8 @@
 # @wc-bindable/composite
 
 Reference implementation of the wc-bindable **Composition profile**
-([SPEC-extensions.md § Extension 4](../../SPEC-extensions.md) /
-[COMPOSITE.md](../../COMPOSITE.md)).
+([SPEC-extensions.md § Extension 4](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC-extensions.md) /
+[COMPOSITE.md](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/COMPOSITE.md)).
 
 Expose **many** wc-bindable source targets as **one** wc-bindable shell target.
 The composed shell is an ordinary wc-bindable target, so every existing consumer
@@ -56,7 +56,7 @@ options are:
 2. If you specifically need the Extension-1 *method* surface on the composed
    shell, wrap this shell in your own thin Extension-1 layer that resolves the
    composed name and delegates to the source (the routing rules are specified in
-   [COMPOSITE.md § 8 / § 9](../../COMPOSITE.md)). Do not advertise it as "T3"
+   [COMPOSITE.md § 8 / § 9](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/COMPOSITE.md)). Do not advertise it as "T3"
    unless it implements the **full** surface (see COMPOSITE.md § Profile tiers).
 
 A T3 implementation will set `extension1: true` on the tier claim; tools should
