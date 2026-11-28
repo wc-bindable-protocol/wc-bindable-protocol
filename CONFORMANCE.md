@@ -86,10 +86,8 @@ The reference implementation does not satisfy the vectors below. Each has tests 
 |---|---|---|---|
 | vector 6 | remote, proxy | A property that becomes `undefined` reaches `bind()` callbacks as `null`; `proxy.<name>` reads `undefined`. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | vector 24 | remote, proxy | A malformed `throw` rejects with a `NonErrorThrow` error that carries no `code`. The `return` half of the vector holds. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| vector 29 | remote, proxy | A property that a new `sync` omits from `values`, `undefinedProperties` and `getterFailures` keeps its cached value and stays present. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | C11 | composite, element shell | `N in shell` is `true`, and `bind()` delivers `undefined`, for a source member that is not present. Headless shells are correct. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | C29 | composite, element shell | An element instance has no tier claim until it is first connected. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| C35 | composite | `remoteCompatible: true` is accepted on a non-T2 shell that declares inputs or commands. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | C43 | composite, element shell | Same cause as C29: a read of the tier claim before the first connect differs from a read after it. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 
 The vector 24 divergence can only be reached through a peer that sends a malformed `throw`.
@@ -1367,6 +1365,8 @@ const labelInAfterResync = "label" in proxy;
 - After the new sync: `labelAfterResync === undefined` and `labelInAfterResync === false` — the producer dropped `label` from both `values` and `undefinedProperties`, so the cache entry MUST be removed and `has` MUST flip to `false`. NO synthetic removal event is dispatched (the protocol does not surface property removal as a `bind()` event — adapters that need to detect this should compare against their own snapshot, per the [§ Cache validity across transport lifecycle](SPEC-extensions.md#cache-validity-across-transport-lifecycle) diff rules).
 
 **Variant — TransientFailure.** Same posture: simulate a transient outage (transport's own backoff layer is masking a network blip, the proxy has NOT been told the transport is terminal). The cache MUST behave identically to the TerminalFailure case above — preserved as-is, no entries cleared, no events re-fired on entering TransientFailure.
+
+**Variant — a new sync that changes nothing.** Bring the proxy to Active with `values: { value: 42 }`, `undefinedProperties: ["label"]` and `capabilities: { setAck: true, undefinedProperties: true }`, call `bind()`, then drive it through TerminalFailure and `reconnect()` as above and deliver the *same* `sync` response on the new transport. `onUpdate` MUST fire once for `"value"` (with `42`) and once for `"label"` (with `undefined`, per vector 6), although neither differs from the cache: a sync delivers the current state, not a delta, and the proxy MUST NOT suppress the unchanged values on the consumer's behalf.
 
 **Spec reference.** [SPEC-extensions.md § Cache validity across transport lifecycle](SPEC-extensions.md#cache-validity-across-transport-lifecycle) (the per-state behavior table and the diff rule on new `sync` arrival).
 

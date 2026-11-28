@@ -1,5 +1,5 @@
 import type { WcBindableDeclaration } from "@wc-bindable/core";
-import { CompositeEngine, planComposition, type CompositionPlan } from "./engine.js";
+import { CompositeEngine, assertRemoteCompatibleClaim, planComposition, type CompositionPlan } from "./engine.js";
 import { consoleLogger, reportComposite, type Logger } from "./logger.js";
 import {
   COMPOSITE_PROFILE_VERSION,
@@ -334,6 +334,7 @@ export async function synthesizeComposite(
     localFacade = probe.inputs.length > 0 || probe.commands.length > 0;
   }
   const plan = planComposition(sourceDecls, options.expose ?? "all-prefixed", { localFacade });
+  if (options.remoteCompatible) assertRemoteCompatibleClaim(plan);
 
   const claimTemplate: CompositeTierClaim = {
     protocol: "wc-bindable.composite",

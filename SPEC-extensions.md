@@ -927,6 +927,16 @@ function processSync(msg, prev, capabilities, logger) {
       cache.set(name, undefined);
       dispatchInitialSyncUndefined(name);         // sentinel-or-bypass path
     }
+    // A previously-cached name in none of the three lists is one the
+    // producer no longer has. Remove the entry (the `has` trap flips back
+    // to `false`) and dispatch nothing — see § Cache validity across
+    // transport lifecycle, the diff rule.
+    for (const name of declaredNames) {
+      if (!prev.has(name)) continue;
+      if (Object.hasOwn(values, name)) continue;
+      if (undefinedProps.includes(name) || getterFailures.includes(name)) continue;
+      cache.delete(name);                         // intentionally: no dispatch
+    }
   } else {
     // Legacy producer — capability absent. Fall back to the revert-to-
     // undefined heuristic for previously-cached names that vanished from
@@ -1554,7 +1564,7 @@ Two remote patterns are supported: (1) a composite shell can include remote prox
 
 Remote compatibility is a **conditional** requirement: a shell claiming it must reject the full reserved-name set (§ 4) and keep every wire payload `JsonValue`-serializable, but a local-only shell need not. The profile reserves the optional `remoteCompatible: boolean` field on the tier-claim object so a tool knows *whether to apply those checks* without implementation-specific knowledge.
 
-> **Exact meaning.** `remoteCompatible: true` ≡ "this object's *current declaration* can be handed directly to `RemoteShellProxy`" — a **responsibility claim, not a static payload guarantee**. It is the green light for `new RemoteShellProxy(thatObject, transport)`; a tool MUST NOT pass an object lacking the flag. A **non-T2 shell's original object MUST NOT set `remoteCompatible: true`** (passing it directly is the forbidden dead-write / method-not-found path); the flag belongs on the **remote-facing projection**. A T2 shell that is itself directly exposable MAY set it on its own object. "This implementation can *produce* a projection" is a different, weaker statement advertised out-of-band, never by setting `remoteCompatible` on a non-exposable object. A conformance runner treats absent/`false` as "no claim" and skips the remote-only vectors (hence MUST, not SHOULD).
+> **Exact meaning.** `remoteCompatible: true` ≡ "this object's *current declaration* can be handed directly to `RemoteShellProxy`" — a **responsibility claim, not a static payload guarantee**. It is the green light for `new RemoteShellProxy(thatObject, transport)`; a tool MUST NOT pass an object lacking the flag. A **non-T2 shell's original object MUST NOT set `remoteCompatible: true`** (passing it directly is the forbidden dead-write / method-not-found path); the flag belongs on the **remote-facing projection**. A T2 shell that is itself directly exposable MAY set it on its own object. So MAY a non-T2 shell whose declaration lists no `inputs` and no `commands`: its declaration is already the observation-only one § Remote interop asks for, and there is nothing to dead-write. "This implementation can *produce* a projection" is a different, weaker statement advertised out-of-band, never by setting `remoteCompatible` on a non-exposable object. A conformance runner treats absent/`false` as "no claim" and skips the remote-only vectors (hence MUST, not SHOULD).
 
 `JsonValue`-serializability cannot be fully checked at construction (a property may later update to a function / symbol / cyclic object, a command may return one). So `remoteCompatible: true` is a claim that the shell **defers enforcement to the existing wire profile's validation gates** rather than inventing its own. The profile pins *which* failure modes apply:
 

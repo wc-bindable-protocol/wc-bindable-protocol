@@ -383,6 +383,11 @@ A non-T2 (observation-only) shell exposed remotely must use an observation-only
 wire projection — see COMPOSITE.md § Remote interop. Set `remoteCompatible: true`
 on the config to advertise the claim; reserved names are rejected regardless.
 
+`remoteCompatible: true` is refused, with an `Error` at construction, on a shell
+that has no local facade (`localFacade: false`) and still declares inputs or
+commands: `RemoteShellProxy` would advertise names it cannot drive. A shell that
+exposes properties only may carry the flag without the facade.
+
 ## License
 
 MIT

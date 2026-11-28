@@ -95,7 +95,7 @@ The reference `WebSocketClientTransport` and `WebSocketServerTransport` enforce 
 
 ## Known conformance divergences
 
-The reference `@wc-bindable/remote` implementation does not satisfy every conformance vector. The list is kept in one place, [CONFORMANCE.md § Known divergences in the reference implementation](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/CONFORMANCE.md#known-divergences-in-the-reference-implementation), and a check in CI fails when that list and the test suite disagree. At the time of writing it names three vectors for this package: 6, 24 and 29.
+The reference `@wc-bindable/remote` implementation does not satisfy every conformance vector. The list is kept in one place, [CONFORMANCE.md § Known divergences in the reference implementation](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/CONFORMANCE.md#known-divergences-in-the-reference-implementation), and a check in CI fails when that list and the test suite disagree. At the time of writing it names two vectors for this package: 6 and 24.
 
 The one most code will meet is the first:
 
@@ -103,7 +103,7 @@ The one most code will meet is the first:
 |---|---|---|---|---|
 | **CustomEvent `detail: undefined` → `null`** | [CONFORMANCE.md vector 6](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/CONFORMANCE.md#6-remote-undefined--absent-updatevalue-delivers-undefined-not-null) — `update` envelope with no `value` key delivers `undefined`, not `null` | `bind()` callbacks observe `null` because WebIDL coerces `CustomEvent.detail = undefined` to `null` during dispatch. The proxy's per-property cache is correct (`undefined`); only the event delivery is coerced. | Read `proxy.<name>` instead of relying on the `bind()` callback for the `undefined` case, OR use the synthetic per-property event listener directly with a sentinel-unwrapping check. | Pending resolution at the event-dispatch layer; tracked against a future release. |
 
-The other two: a malformed `throw` is not rejected the way the spec describes (24) — it rejects with a `NonErrorThrow` that carries no `code` — and after a re-sync the proxy keeps a property the producer no longer reports (29).
+The other one: a malformed `throw` is not rejected the way the spec describes (24) — it rejects with a `NonErrorThrow` that carries no `code`.
 
 One further divergence exists only if you ask for it:
 

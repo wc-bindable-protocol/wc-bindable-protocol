@@ -1840,7 +1840,11 @@ describe("RemoteCoreProxy", () => {
       expect((proxy as unknown as Record<string, unknown>).loading).toBeUndefined();
     });
 
-    it("does not double-dispatch when a property was already undefined in the client cache", () => {
+    // SPEC-extensions.md § Cache validity across transport lifecycle →
+    // "Re-sync re-notification": a sync delivers the current state, not a
+    // delta, so every reported name is notified again. The proxy does not
+    // suppress an unchanged value on the consumer's behalf.
+    it("re-notifies a property that is still undefined when another sync lists it again", () => {
       let handler: ((msg: ServerMessage) => void) | null = null;
       const client: ClientTransport = {
         send: () => {},
@@ -1861,7 +1865,7 @@ describe("RemoteCoreProxy", () => {
       bind(proxy, (name, value) => events.push({ name, value }));
       const initialEventCount = events.length;
 
-      // Re-sync with the same undefined state: no re-dispatch.
+      // Re-sync with the same undefined state: one notification per name.
       handler!({
         type: "sync",
         values: {},
@@ -1869,7 +1873,7 @@ describe("RemoteCoreProxy", () => {
         undefinedProperties: ["value", "loading"],
       });
 
-      expect(events.length).toBe(initialEventCount);
+      expect(events.slice(initialEventCount).map((event) => event.name)).toEqual(["value", "loading"]);
     });
 
     it("falls back to the omitted-key convention when the server does not send undefinedProperties", () => {

@@ -1310,19 +1310,15 @@ export class RemoteCoreProxy extends EventTarget {
           this.dispatchEvent(new CustomEvent(eventName, { detail: value }));
         }
         // Emit explicit `undefined` events for properties the server marked
-        // as currently undefined. Doing this unconditionally (rather than
-        // only "when the cache was non-undefined") lets bind() subscribers
-        // observe the initial undefined value on the very first sync, which
-        // the omitted-key convention alone cannot disambiguate.
+        // as currently undefined. Every listed name is notified on every
+        // sync, whatever the cache held: a sync delivers the current state,
+        // not a delta, and the proxy does not suppress an unchanged value on
+        // the consumer's behalf (§ Cache validity across transport lifecycle
+        // → "Re-sync re-notification").
         for (const name of undefinedProperties) {
           const eventName = this._eventsByName.get(name);
           if (!eventName) {
             this._logger.warn(`RemoteCoreProxy: ignored sync undefinedProperties entry for undeclared property "${name}"`);
-            continue;
-          }
-          if (this._values[name] === undefined && Object.prototype.hasOwnProperty.call(this._values, name)) {
-            // Already cached as undefined and the client has already seen
-            // an event for it; skip to avoid redundant dispatch.
             continue;
           }
           this._values[name] = undefined;
@@ -1337,7 +1333,22 @@ export class RemoteCoreProxy extends EventTarget {
         // the field's presence) is the disambiguator — modern producers
         // MAY omit the empty array even with the capability set.
         const supportsUndefinedProperties = msg.capabilities?.undefinedProperties === true;
-        if (!supportsUndefinedProperties) {
+        if (supportsUndefinedProperties) {
+          // A producer that advertises the capability accounts for every
+          // property it has: in `values`, in `undefinedProperties` or in
+          // `getterFailures`. A cached name in none of them is one the
+          // producer no longer has. Its entry is removed, so the name reads
+          // `undefined` and is no longer `in` the proxy, and no event is
+          // dispatched: an `undefined` event here could not be told apart
+          // from a real transition (§ Cache validity across transport
+          // lifecycle, the diff rule; CONFORMANCE.md vector 29).
+          for (const name of this._eventsByName.keys()) {
+            if (!Object.prototype.hasOwnProperty.call(this._values, name)) continue;
+            if (Object.prototype.hasOwnProperty.call(msg.values, name)) continue;
+            if (undefinedProperties.has(name) || getterFailures.has(name)) continue;
+            delete this._values[name];
+          }
+        } else {
           for (const name of this._eventsByName.keys()) {
             if (Object.prototype.hasOwnProperty.call(msg.values, name)) continue;
             /* v8 ignore next -- getterFailures only appears when an omitted property failed during sync */

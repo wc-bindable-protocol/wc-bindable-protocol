@@ -5,7 +5,7 @@ table.
 
 ## Behavior changes in `@wc-bindable/remote`
 
-Five places where the package did not do what SPEC-extensions.md requires.
+Places where the package did not do what SPEC-extensions.md requires.
 They were found by giving every conformance vector a test
 ([#53](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/53));
 none of them is reachable with a well-behaved peer on the bundled transports.
@@ -25,6 +25,25 @@ and fifth rows if a producer on the other side sends values that are not
 The fifth row is the one case where `WC_BINDABLE_PROTOCOL_ERROR` does not mean
 the channel has ended. Code that rebuilds the proxy on that code still works;
 it rebuilds one that was usable.
+
+Two more changes concern what the proxy does with a `sync` response that
+arrives after `reconnect()`:
+
+| Change | Before |
+|---|---|
+| A property the new `sync` leaves out of `values`, `undefinedProperties` and `getterFailures` is removed from the cache: it reads `undefined` and is no longer `in` the proxy. No event is dispatched (vector 29). This applies when the producer advertises the `undefinedProperties` capability. | The property kept the value the previous producer had sent. |
+| Every property a `sync` reports is notified to `bind()` again, a property listed in `undefinedProperties` included, whether or not the value changed. | A property that was `undefined` before and after was not notified. |
+
+The bundled shell lists every declared property in one of the three places, so
+the first row is reached only when the producer's declaration lacks a property
+the consumer declares — in practice, after reconnecting to a different version
+of the producer.
+
+## Behavior changes in `@wc-bindable/composite`
+
+| Change | Before |
+|---|---|
+| `remoteCompatible: true` is refused, with an `Error` at construction, on a shell that has no local facade and still declares inputs or commands (vector C35). `createCompositeTarget`, `defineComposite`, `defineCompositeClass`, `CompositeLitElement` and `CompositeController` all refuse it. | The flag was copied onto the tier claim, although `RemoteShellProxy` could not drive the names the shell declared. |
 
 ## Spec & conformance
 

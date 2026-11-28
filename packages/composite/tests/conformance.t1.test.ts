@@ -2297,22 +2297,41 @@ describe("C35 (producer side): `remoteCompatible: true` sits only on an object t
     el.remove();
   });
 
-  it.fails("C35 divergence: a non-T2 shell that declares inputs / commands does not carry `remoteCompatible: true`", () => {
-    let shell: CompositeShell;
-    try {
-      shell = compose({ sources: { st: new Station() }, localFacade: false, remoteCompatible: true });
-    } catch (error) {
-      // Refusing the configuration is conformant, so the divergence is gone:
-      // return without throwing, which `it.fails` reports as a failure.
-      void error;
-      return;
-    }
-    // Precondition: this is the forbidden case — not T2, yet un-drivable
-    // names in the declaration RemoteShellProxy would read verbatim.
-    const decl = getWcBindableDeclaration(shell)!;
-    if (claimOf(shell)!.localFacade !== false || names(decl.inputs).length === 0) return;
+  // The forbidden case: not T2, yet names in the declaration that
+  // RemoteShellProxy would read verbatim and could not drive. No object with
+  // that claim comes into existence: the configuration is refused.
+  describe("a non-T2 shell that declares inputs / commands never carries `remoteCompatible: true`", () => {
+    const refusal = /remoteCompatible: true.*cannot be combined with.*localFacade: false/;
 
-    expect(claimOf(shell)!.remoteCompatible).not.toBe(true);
+    it("headless: the configuration is refused at construction", () => {
+      // Precondition: without the flag the same configuration is the non-T2
+      // shell in question, and its declaration lists inputs.
+      const t1 = compose({ sources: { st: new Station() }, localFacade: false });
+      expect(claimOf(t1)!.localFacade).toBe(false);
+      expect(names(getWcBindableDeclaration(t1)!.inputs).length).toBeGreaterThan(0);
+
+      expect(() => compose({ sources: { st: new Station() }, localFacade: false, remoteCompatible: true })).toThrow(refusal);
+    });
+
+    it("declarative element shell: defineComposite() rejects, and the tag is not registered", async () => {
+      const tagName = nextTag("refused-shell");
+
+      await expect(defineComposite({
+        tagName,
+        sources: [{ id: "c", tag: "cft1-counter" }],
+        localFacade: false,
+        remoteCompatible: true,
+        logger: silentLogger,
+      })).rejects.toThrow(refusal);
+      expect(customElements.get(tagName)).toBeUndefined();
+    });
+
+    it("class authoring: defineCompositeClass() and CompositeLitElement() hand out no class", async () => {
+      const options = { sources: [{ id: "c", tag: "cft1-counter" }], localFacade: false, remoteCompatible: true, logger: silentLogger };
+
+      await expect(defineCompositeClass(options)).rejects.toThrow(refusal);
+      await expect(CompositeLitElement(options)).rejects.toThrow(refusal);
+    });
   });
 });
 

@@ -1390,20 +1390,61 @@ describe("vector 29: the property cache is last-known-value across TerminalFailu
     expect(afterResync.newCalls).toContainEqual(["value", 99]);
   });
 
-  // Divergence: the proxy only ever writes cache entries. A property the new
-  // sync omits from both lists (the producer advertises `undefinedProperties`,
-  // so the legacy revert-to-undefined heuristic does not run) keeps its
-  // pre-reconnect value and stays `in` the proxy.
-  it.fails("vector 29: a property the new sync omits from `values` and `undefinedProperties` is removed from the cache — it reads undefined", async () => {
+  // The producer advertises `undefinedProperties`, so the legacy
+  // revert-to-undefined heuristic does not run: a name in neither list is one
+  // the producer no longer has, and its cache entry goes.
+  it("vector 29: a property the new sync omits from `values` and `undefinedProperties` is removed from the cache — it reads undefined", async () => {
     const { afterResync } = await scenario();
 
-    expect(afterResync.label).toBe(undefined); // observed: "hello"
+    expect(afterResync.label).toBe(undefined);
   });
 
-  it.fails("vector 29: a property the new sync omits from `values` and `undefinedProperties` is removed from the cache — `in` flips back to false", async () => {
+  it("vector 29: a property the new sync omits from `values` and `undefinedProperties` is removed from the cache — `in` flips back to false", async () => {
     const { afterResync } = await scenario();
 
-    expect(afterResync.labelIn).toBe(false); // observed: true
+    expect(afterResync.labelIn).toBe(false);
+  });
+
+  it("a property the new sync lists in `getterFailures` keeps its entry: only a name in none of the three lists is removed", async () => {
+    const transport1 = recordingTransport();
+    const proxy = createRemoteCoreProxy(declaration, transport1.client, { logger: recordingLogger().logger });
+    transport1.emitInbound(syncResponse({ value: 42, label: "hello" }));
+    await flush();
+    transport1.simulateTerminalFailure();
+    const transport2 = recordingTransport();
+    proxy.reconnect(transport2.client);
+
+    transport2.emitInbound({
+      type: "sync",
+      values: { value: 99 },
+      getterFailures: ["label"],
+      capabilities: { setAck: true, undefinedProperties: true, getterFailures: true },
+    });
+    await flush();
+
+    expect(read(proxy, "label")).toBe("hello");
+    expect("label" in proxy).toBe(true);
+  });
+
+  it("a removed property comes back when a later `update` carries it", async () => {
+    const transport1 = recordingTransport();
+    const proxy = createRemoteCoreProxy(declaration, transport1.client, { logger: recordingLogger().logger });
+    transport1.emitInbound(syncResponse({ value: 42, label: "hello" }));
+    await flush();
+    transport1.simulateTerminalFailure();
+    const transport2 = recordingTransport();
+    proxy.reconnect(transport2.client);
+    transport2.emitInbound({ type: "sync", values: { value: 99 }, capabilities: { setAck: true, undefinedProperties: true } });
+    await flush();
+    const { calls } = observe(proxy);
+    calls.length = 0;
+
+    transport2.emitInbound({ type: "update", name: "label", value: "back" });
+    await flush();
+
+    expect(read(proxy, "label")).toBe("back");
+    expect("label" in proxy).toBe(true);
+    expect(calls).toEqual([["label", "back"]]);
   });
 
   it("dispatches no synthetic removal event for the dropped property", async () => {
@@ -1427,6 +1468,32 @@ describe("vector 29: the property cache is last-known-value across TerminalFailu
     expect("value" in proxy).toBe(true);
     expect("label" in proxy).toBe(true);
     expect(calls).toEqual(callsAfterBind);
+  });
+
+  // A sync delivers the current state, not a delta: the proxy does not
+  // suppress a value that equals what the cache already held.
+  it("vector 29: variant — a new sync that changes nothing re-notifies every property it reports, an `undefined` one included", async () => {
+    const transport1 = recordingTransport();
+    const proxy = createRemoteCoreProxy(declaration, transport1.client, { logger: recordingLogger().logger });
+    const capabilities = { setAck: true, undefinedProperties: true };
+    transport1.emitInbound({ type: "sync", values: { value: 42 }, undefinedProperties: ["label"], capabilities });
+    await flush();
+    const { calls } = observe(proxy);
+    calls.length = 0;
+
+    transport1.simulateTerminalFailure();
+    const transport2 = recordingTransport();
+    proxy.reconnect(transport2.client);
+    transport2.emitInbound({ type: "sync", values: { value: 42 }, undefinedProperties: ["label"], capabilities });
+    await flush();
+
+    // One notification per reported name. The value an `undefined` property
+    // is delivered with is the subject of vector 6.
+    expect(calls.map(([name]) => name)).toEqual(["value", "label"]);
+    expect(calls[0]).toEqual(["value", 42]);
+    expect(read(proxy, "value")).toBe(42);
+    expect(read(proxy, "label")).toBe(undefined);
+    expect("label" in proxy).toBe(true);
   });
 });
 
