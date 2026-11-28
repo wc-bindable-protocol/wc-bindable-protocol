@@ -1,3 +1,121 @@
+# Unreleased
+
+Draft for the next pre-1.0 minor; the release commit sets the version and the
+package table. Closes
+[#37](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/37)–[#43](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/43).
+
+**`@wc-bindable/remote` changes behavior in several places — review the table
+below before upgrading.** Each change brings the package in line with a rule
+SPEC-extensions.md already stated; the wire format itself is unchanged.
+
+`core` types the declaration lists as `readonly` and gains an optional
+`requires` hint on command descriptors. The React, Preact and Vue adapters
+gain an `onUpdate` option, and the React and Preact hooks return the element.
+
+## Breaking changes in `@wc-bindable/remote` — review before upgrading
+
+| Change | Migration |
+|---|---|
+| Calls made before the `sync` response are **queued** (`preSyncBehavior` now defaults to `"queue"`). Nothing but `sync` is sent until the server answers, and fire-and-forget `set()` waits on the same queue, so the wire order is the caller's order. | Usually none. Code that reads a request id off the transport right after `invoke()`, or needs a `set()` on the wire before the handshake completes, waits for the handshake or passes `preSyncBehavior: "eager"`. |
+| The `sync` request has a **deadline** (`syncTimeoutMs`, default 30 s). If the server has not answered by then, pending calls reject with `WC_BINDABLE_PROTOCOL_ERROR`, the proxy enters TerminalFailure, and the transport is disposed. Previously the proxy waited forever. | Raise `syncTimeoutMs` for a server that is slow to build its first snapshot. No value disables it. |
+| `throw` envelopes **no longer carry `stack` or `cause`**. | On a link both ends of which you trust: `new RemoteShellProxy(core, transport, { includeStack: true, includeCause: true })`. A thrown non-`Error` value is its own cause, so without `includeCause` only its stringified message arrives. |
+| An **abort** rejects with a new `AbortError` carrying `code: "WC_BINDABLE_ABORTED"`. The signal's `reason` is its `cause`; it used to be the rejection value itself. | Replace `err === signal.reason` and `err instanceof DOMException` with `err.code === "WC_BINDABLE_ABORTED"`; read `err.cause` for the reason. `err.name === "AbortError"` keeps working. |
+| A `send()` that throws surfaces as `WC_BINDABLE_TERMINAL_FAILURE`, with the transport's error as `cause`. It used to be the transport's raw error, for the failed call, the calls it drained and every later call. | Match on `code`. The transport's message is still part of `err.message`, and the error itself is `err.cause`. |
+| A declared name that starts with `@wc-bindable/` (in any letter case) is rejected at construction, on both sides. | Rename the member. |
+
+**Mixed versions.** A new consumer against an older producer works: queueing
+and the deadline are consumer-side. An older consumer against a new producer
+works too; it simply stops receiving `stack` and `cause`.
+
+## Remote
+
+- **Every locally built failure carries a code**
+  ([#39](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/39)).
+  Newly coded: timeouts (`WC_BINDABLE_TIMEOUT`), aborts
+  (`WC_BINDABLE_ABORTED`), invalid `timeoutMs`
+  (`WC_BINDABLE_INVALID_ACK_OPTIONS`), an eagerly sent `setWithAck` against a
+  legacy producer (`WC_BINDABLE_SET_ACK_UNSUPPORTED`), a failed `send()`
+  (`WC_BINDABLE_TERMINAL_FAILURE`), and reserved names rejected at
+  construction (`WC_BINDABLE_RESERVED_NAME`). The `maxPendingInvocations`
+  limit, which has no registry entry, rejects with `WCB_REMOTE_PENDING_LIMIT`
+  (exported as `PENDING_LIMIT_ERROR_CODE`).
+- **`syncTimeoutMs`**
+  ([#37](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/37)).
+  Armed whenever a transport is attached, including by `reconnect()`. A call
+  made with `timeoutMs: 0` before the handshake used to never settle against a
+  server that did not answer.
+- **`preSyncBehavior: "queue"` is the default.** It was announced for 0.8.0 and
+  not shipped. `"eager"` stays as an explicit, non-conformant opt-out, and an
+  unrecognized value now selects `"queue"`.
+- **`includeStack` / `includeCause`** on `RemoteShellProxyOptions`
+  ([#38](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/38)).
+  Both default to `false`, and neither field is read from the thrown error
+  unless it will be sent.
+- **The `@wc-bindable/` name prefix is reserved**, as § Reserved names rule 1
+  requires. Only the three prototype-pollution names were checked.
+- **README**
+  ([#40](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/40)).
+  The divergence table and the error-handling section describe current
+  behavior and no longer name a version for a future fix.
+
+## Core
+
+- **Declaration lists are `readonly`**
+  ([#41](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/41)).
+  A declaration written `as const`, or typed with readonly lists, can be passed
+  to `createRemoteCoreProxy` and the other APIs that only read it. This is a
+  type-level change: code that mutates a declaration it obtained, or assigns
+  one of its lists to a mutable-array type, no longer compiles — copy the list
+  first.
+- **`requires` on command descriptors**
+  ([#43](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/43)).
+  `WcBindableCommand.requires?: readonly string[]`. Discovery checks the type;
+  a value that is not an array of non-empty strings invalidates the
+  declaration, as a malformed `async` does.
+
+## Adapters
+
+- **`onUpdate` option on the React, Preact and Vue adapters**
+  ([#42](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/42)).
+  `values` is state, so several events in one tick, or the same value twice,
+  reached an effect or watcher as one change. `onUpdate(name, value)` is
+  called for every update.
+- **The React and Preact hooks return `[ref, values, el]`.** Two-entry
+  destructuring keeps working. In Vue the element is `ref.value`.
+- **Vue README.** The example attached the ref with `:ref="ref"`, which binds
+  nothing in `<script setup>`. It now uses the static `ref="input"` form.
+- **README links.** All package READMEs linked to `../../SPEC.md` and its
+  siblings, which are not in the published packages. They now link to GitHub.
+- The other adapters are unchanged.
+
+## Composite
+
+- A source command's `requires` hint is rewritten to composed names rather
+  than copied; a name whose member the shell does not expose is left out.
+
+## Spec & conformance
+
+- **Abort and timeout rejections are built by the proxy** (§ AckOptions). The
+  text allowed an abort to reject with the signal's `reason`, which cannot
+  satisfy the code-emission rule: `abort()` without an argument still sets
+  `reason` to a `DOMException`.
+- **`syncTimeoutMs` cannot be configured away**: an implementation that exposes
+  it rejects a value that is not a positive finite number.
+- **The `requires` hint** (§ The `requires` hint; Extension 4 § 9). Declaration
+  only. Whether a binding applier may hold a call until the named members are
+  truthy is left open.
+- **Vectors 44** (`sync` response timeout), **45** (`requires` type
+  validation) and **C54** (composed `requires`).
+- The "0.7.x" label on the `detail: undefined` → `null` divergence is removed;
+  the divergence itself still holds.
+
+## Tests
+
+- 852 unit tests (was 710). New suites cover the error codes, the `sync`
+  deadline, the pre-sync queue including `set()`, throw-envelope disclosure,
+  frozen declarations, the `requires` hint, and the adapters' `onUpdate`.
+- The Vue README example is compiled and mounted by a test.
+
 # v0.10.0
 
 Pre-1.0 minor release with one breaking package: **`@wc-bindable/remote` now
