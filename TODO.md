@@ -75,7 +75,7 @@
 - [ ] README.md:7 の bind target 定義の二重括弧を整理し、SPEC.md § Role model にリンク委譲
 - [ ] SPEC-extensions.md:1058 "§ sync response capabilities" リンクラベルとアンカー名の乖離解消
 - [ ] Conformance Levels facet shorthand の `+` と `,` 使い分けを SPEC 側で 1 文明示
-- [ ] SPEC-extensions の 0.7.x divergence 参照に vector 6 の番号を併記（README と表記揃え）
+- [x] SPEC-extensions の 0.7.x divergence 参照に vector 6 の番号を併記（README と表記揃え）→ vector 6 の修正で、乖離の記述そのものを削除した。
 - [ ] README.md:252-263 "Web Components as invisible service layers" の見出し階層を 1 段深くする（実行手順と概念解説の混在解消）
 
 ## 適合テスト作成（#53）で見つかった指摘

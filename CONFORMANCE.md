@@ -84,7 +84,6 @@ The reference implementation does not satisfy the vectors below. Each has tests 
 
 | Vector | Package | What the reference implementation does | Tracked in |
 |---|---|---|---|
-| vector 6 | remote, proxy | A property that becomes `undefined` reaches `bind()` callbacks as `null`; `proxy.<name>` reads `undefined`. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | vector 24 | remote, proxy | A malformed `throw` rejects with a `NonErrorThrow` error that carries no `code`. The `return` half of the vector holds. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | C11 | composite, element shell | `N in shell` is `true`, and `bind()` delivers `undefined`, for a source member that is not present. Headless shells are correct. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | C29 | composite, element shell | An element instance has no tier claim until it is first connected. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
@@ -230,8 +229,6 @@ A naive JS-`Proxy`-based implementation that lets `has` fall through to the unde
 ---
 
 ### 6. Remote undefined — absent `update.value` delivers `undefined`, not `null`
-
-> **⚠ Known divergence in the reference implementation.** `@wc-bindable/remote` does NOT pass this vector as written — its `update`-handling path dispatches `new CustomEvent(eventName, { detail: undefined })`, which WebIDL coerces to `detail: null`, so `bind()` callbacks observe `null` while `proxy.value` correctly reads `undefined`. The full list of divergences is the table in [§ Known divergences in the reference implementation](#known-divergences-in-the-reference-implementation). The divergence is also documented at [SPEC-extensions.md § CustomEvent `detail` and undefined preservation → "Reference implementation status (informative)"](SPEC-extensions.md#customevent-detail-and-undefined-preservation), [SPEC-extensions.md § Implementation-defined behavior](SPEC-extensions.md#implementation-defined-behavior-interop-variability-flag) (the "current implementation, not a complete conformance oracle" paragraph), and the README's remote-path callouts. Third-party implementers writing against the spec contract should treat the spec rule as authoritative and expect a future `@wc-bindable/remote` release to close the gap; consumers running it today can read the cached `proxy.<name>` as the producer-intended-`undefined` recovery.
 
 **Setup.** Establish a remote proxy + producer pair through Step 5; let `sync` complete with `value: 1` for `"value"`. Then have the producer send a post-sync transition into `undefined`:
 
@@ -1146,8 +1143,8 @@ transport.emitInbound({ type: "update", name: "v" });
 
 **Expected.**
 - After envelope 1: `observed` ends with `["v", 42]`; `proxy.v === 42`.
-- After envelope 2: `observed` ends with `["v", undefined]` (or `["v", null]` on the documented `CustomEvent.detail` divergence — see vector 6); the proxy's `value`-key-present envelope is treated as carrying the value, even when that value is `undefined`. The cache reflects `undefined`.
-- After envelope 3: `observed` ends with `["v", undefined]` (or `["v", null]` per vector 6's divergence); the proxy's missing-`value`-key envelope is treated as the "current value is `undefined`" wire signal per the out-of-band-undefined rule. The cache reflects `undefined`.
+- After envelope 2: `observed` ends with `["v", undefined]`; the proxy's `value`-key-present envelope is treated as carrying the value, even when that value is `undefined`. The cache reflects `undefined`.
+- After envelope 3: `observed` ends with `["v", undefined]`; the proxy's missing-`value`-key envelope is treated as the "current value is `undefined`" wire signal per the out-of-band-undefined rule. The cache reflects `undefined`.
 - The conformant detection MUST use `Object.hasOwn(msg, "value")` (or an equivalent own-key check) — **not** `msg.value === undefined`. Implementations that conflate the two are non-conformant against any non-`JSON.parse` boundary (in-process test harnesses, hand-rolled envelopes, structured-clone-capable transports that bypass JSON serialization).
 
 **Conformance interpretation.** Post-`JSON.parse` the two cases (`value: undefined` and no `value` key) are equivalent — JSON drops own-properties whose value is `undefined` during stringify. But the spec contract is key-presence, not value comparison, because the proxy's deserializer MAY not be `JSON.parse` (a transport adapter could `JSON.parse` once and forward the parsed object, or a test could hand the proxy a synthesized envelope directly). Using `=== undefined` on the consumer side makes the proxy non-conformant on those boundaries even though it would pass against a pure WebSocket+JSON setup.

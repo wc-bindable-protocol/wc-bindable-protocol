@@ -146,6 +146,31 @@ function createCodedError(code: string, message: string): Error {
 }
 
 /**
+ * The events a proxy dispatched for a transition to `undefined`.
+ *
+ * `new CustomEvent(name, { detail: undefined }).detail` is `null`: WebIDL
+ * replaces an `undefined` dictionary member with the member's default. An
+ * event's `detail` therefore cannot carry `undefined`, and `bind()`'s
+ * default getter (`e => e.detail`) would hand its callback `null` while
+ * `proxy.<name>` reads `undefined`. The fact is kept here instead, keyed by
+ * the event object, and {@link readProxyEventValue} reads it back.
+ */
+const UNDEFINED_EVENTS = new WeakSet<Event>();
+
+/**
+ * The `getter` of every property descriptor in a proxy's declaration.
+ *
+ * It is the one use SPEC-extensions.md allows for a getter on the consumer
+ * side (§ CustomEvent `detail` and undefined preservation; CONFORMANCE.md
+ * vector 6): it returns `undefined` for an event recorded in
+ * {@link UNDEFINED_EVENTS} and the event's `detail` otherwise. The wire value
+ * was already extracted by the producer, so there is nothing else to compute.
+ */
+function readProxyEventValue(event: Event): unknown {
+  return UNDEFINED_EVENTS.has(event) ? undefined : (event as CustomEvent).detail;
+}
+
+/**
  * Code for the one locally-synthesized rejection the registry has no entry
  * for: the `maxPendingInvocations` admission limit, which is this
  * implementation's own option. Implementation-namespaced, because the
@@ -1240,6 +1265,17 @@ export class RemoteCoreProxy extends EventTarget {
     this._syncTimer = null;
   }
 
+  /**
+   * Dispatch the per-property event that tells `bind()` about `value`.
+   * A transition to `undefined` is recorded out of band, because the event's
+   * `detail` would read `null` (see {@link UNDEFINED_EVENTS}).
+   */
+  private _dispatchValue(eventName: string, value: unknown): void {
+    const event = new CustomEvent(eventName, { detail: value });
+    if (value === undefined) UNDEFINED_EVENTS.add(event);
+    this.dispatchEvent(event);
+  }
+
   private _handleMessage(msg: ServerMessage): void {
     /* v8 ignore next -- late messages after dispose are intentionally ignored */
     if (this._disposedError) return;
@@ -1307,7 +1343,7 @@ export class RemoteCoreProxy extends EventTarget {
           }
 
           this._values[name] = value;
-          this.dispatchEvent(new CustomEvent(eventName, { detail: value }));
+          this._dispatchValue(eventName, value);
         }
         // Emit explicit `undefined` events for properties the server marked
         // as currently undefined. Every listed name is notified on every
@@ -1322,7 +1358,7 @@ export class RemoteCoreProxy extends EventTarget {
             continue;
           }
           this._values[name] = undefined;
-          this.dispatchEvent(new CustomEvent(eventName, { detail: undefined }));
+          this._dispatchValue(eventName, undefined);
         }
         // Fallback ONLY for legacy servers that do not advertise the
         // `undefinedProperties` capability. A modern producer that
@@ -1356,8 +1392,7 @@ export class RemoteCoreProxy extends EventTarget {
             if (undefinedProperties.has(name)) continue;
             if (this._values[name] === undefined) continue;
             this._values[name] = undefined;
-            const eventName = this._eventsByName.get(name)!;
-            this.dispatchEvent(new CustomEvent(eventName, { detail: undefined }));
+            this._dispatchValue(this._eventsByName.get(name)!, undefined);
           }
         }
         // Replay any pre-sync queued setWithAck / invoke in caller order
@@ -1402,7 +1437,7 @@ export class RemoteCoreProxy extends EventTarget {
         }
 
         this._values[msg.name] = value;
-        this.dispatchEvent(new CustomEvent(eventName, { detail: value }));
+        this._dispatchValue(eventName, value);
         break;
       }
       case "return": {
@@ -1629,9 +1664,14 @@ export function createRemoteCoreProxy(
 
   // Create a unique subclass per declaration so that
   // constructor.wcBindable is isolated per proxy instance.
+  //
+  // Each descriptor carries one `getter`, the same for all of them. It does
+  // not extract anything — the producer applied the Core's getter — it only
+  // restores an `undefined` that an event's `detail` cannot hold.
   const proxyProperties = declaration.properties.map((p) => ({
     name: p.name,
     event: PROXY_EVENT_PREFIX + p.name,
+    getter: readProxyEventValue,
   }));
 
   const proxyDeclaration: WcBindableDeclaration = {

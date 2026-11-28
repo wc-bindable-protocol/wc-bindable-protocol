@@ -3,6 +3,25 @@
 Changes since v0.11.0. The release commit sets the version and the package
 table.
 
+## Breaking: a remote property that becomes `undefined` reaches `bind()` as `undefined`
+
+`bind()` on a `RemoteCoreProxy`, and every framework adapter on top of it,
+used to receive `null` when the producer drove a property to `undefined`,
+while `proxy.<name>` read `undefined`. Both now agree on `undefined`
+(CONFORMANCE.md vector 6, the divergence the documents have listed since
+0.7). It applies to an `update` without a `value` key, to a name listed in
+`undefinedProperties`, and to the legacy revert of a name a `sync` omits.
+
+| What to check | Why |
+|---|---|
+| Code that tests a bound value with `=== null` to detect "the producer has no value". | It now receives `undefined`. `value == null` covers both. A `null` the producer sends is still `null`. |
+| Code that read `proxy.<name>` to work around the `null`. | It keeps working; the workaround is no longer needed. |
+| Code that inspects `proxy.constructor.wcBindable`. | Each property descriptor now carries a `getter`. It is the same function for every property and does nothing but restore the `undefined`. |
+| Code that listens to the synthetic `@wc-bindable/remote:<name>` events directly. | `event.detail` is still `null` for an undefined transition, as for any `CustomEvent`. Apply the descriptor's `getter` to the event to get `undefined`. |
+
+A composite shell with a `RemoteCoreProxy` source reads its sources through
+their getters, so it delivers `undefined` for these transitions as well.
+
 ## Behavior changes in `@wc-bindable/remote`
 
 Places where the package did not do what SPEC-extensions.md requires.

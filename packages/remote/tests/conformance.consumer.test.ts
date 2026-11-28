@@ -307,13 +307,12 @@ describe("vector 6: an `update` with no `value` key delivers undefined, not null
     expect("value" in proxy).toBe(true);
   });
 
-  // Known divergence (documented in CONFORMANCE.md): the proxy dispatches
-  // `new CustomEvent(name, { detail: undefined })`, WebIDL turns that detail
-  // into null, and bind() delivers null.
-  it.fails("vector 6: bind() receives undefined — strictly, not null — for the update with no `value` key", async () => {
+  // `new CustomEvent(name, { detail: undefined }).detail` is null (WebIDL),
+  // so the proxy's declaration carries a getter that restores the undefined.
+  it("vector 6: bind() receives undefined — strictly, not null — for the update with no `value` key", async () => {
     const { calls } = await absentValueUpdate();
 
-    expect(calls[calls.length - 1][1]).toBe(undefined); // observed: null
+    expect(calls[calls.length - 1][1]).toBe(undefined);
   });
 
   it("initial-sync path: a property listed in `undefinedProperties` is delivered once, and the cache reads undefined", async () => {
@@ -325,11 +324,59 @@ describe("vector 6: an `update` with no `value` key delivers undefined, not null
     expect("value" in proxy).toBe(true);
   });
 
-  // The same divergence on the sync path.
-  it.fails("vector 6: initial-sync path — bind() receives undefined, not null, for a property listed in `undefinedProperties`", async () => {
+  it("vector 6: initial-sync path — bind() receives undefined, not null, for a property listed in `undefinedProperties`", async () => {
     const { calls } = await undefinedOnInitialSync();
 
-    expect(calls[calls.length - 1][1]).toBe(undefined); // observed: null
+    expect(calls[calls.length - 1][1]).toBe(undefined);
+  });
+
+  // The third place the proxy turns a property into undefined: a producer
+  // without the `undefinedProperties` capability omits it from `values`.
+  it("legacy path — bind() receives undefined for a cached property a capability-less sync omits", async () => {
+    const { proxy, transport } = open(declaration);
+    transport.emitInbound({ type: "sync", values: { value: 1 } });
+    await flush();
+    const { calls } = observe(proxy);
+    calls.length = 0;
+
+    transport.emitInbound({ type: "sync", values: {} });
+    await flush();
+
+    expect(calls).toStrictEqual([["value", undefined]]);
+    expect(read(proxy, "value")).toBe(undefined);
+  });
+
+  it("a null value stays null: only undefined is restored", async () => {
+    const { proxy, transport } = open(declaration);
+    transport.emitInbound({ type: "sync", values: { value: 1 }, capabilities: { setAck: true, undefinedProperties: true } });
+    await flush();
+    const { calls } = observe(proxy);
+    calls.length = 0;
+
+    transport.emitInbound({ type: "update", name: "value", value: null });
+    await flush();
+
+    expect(calls).toStrictEqual([["value", null]]);
+    expect(read(proxy, "value")).toBe(null);
+  });
+
+  // The declaration says so to any consumer of the protocol, not only to
+  // core's bind(): a listener that applies the declared getter to the event
+  // gets the same value.
+  it("the declared getter, applied to the dispatched event, returns undefined; the event's own detail stays null", async () => {
+    const { proxy, transport } = open(declaration);
+    transport.emitInbound({ type: "sync", values: { value: 1 }, capabilities: { setAck: true, undefinedProperties: true } });
+    await flush();
+    const [descriptor] = (proxy.constructor as unknown as { wcBindable: WcBindableDeclaration }).wcBindable.properties;
+    const seen: Array<{ detail: unknown; extracted: unknown }> = [];
+    proxy.addEventListener(descriptor.event, (event) => {
+      seen.push({ detail: (event as CustomEvent).detail, extracted: descriptor.getter!(event) });
+    });
+
+    transport.emitInbound({ type: "update", name: "value" });
+    await flush();
+
+    expect(seen).toStrictEqual([{ detail: null, extracted: undefined }]);
   });
 
   it("a bind() made after that sync reads undefined from the proxy on its own initial sync", async () => {
@@ -1032,11 +1079,6 @@ describe("vector 25: an absent `update.value` is detected by key presence", () =
     return { ...opened, observed };
   }
 
-  // `undefined` is what the spec requires bind() to receive; `null` is the
-  // reference implementation's documented CustomEvent.detail divergence,
-  // which this vector's Expected allows explicitly.
-  const undefinedOrDocumentedNull = [undefined, null];
-
   it("handles the three hand-rolled envelopes: defined value, `value: undefined`, no `value` key", async () => {
     const { proxy, transport, observed } = await active();
 
@@ -1049,16 +1091,14 @@ describe("vector 25: an absent `update.value` is detected by key presence", () =
     // 2. `value` key present, holds `undefined` (reachable in-process only).
     transport.emitInbound({ type: "update", name: "v", value: undefined });
     expect(observed).toHaveLength(2);
-    expect(observed.at(-1)![0]).toBe("v");
-    expect(undefinedOrDocumentedNull).toContain(observed.at(-1)![1]);
+    expect(observed.at(-1)).toStrictEqual(["v", undefined]);
     expect(read(proxy, "v")).toBe(undefined);
     expect("v" in proxy).toBe(true);
 
     // 3. `value` key entirely absent.
     transport.emitInbound({ type: "update", name: "v" });
     expect(observed).toHaveLength(3);
-    expect(observed.at(-1)![0]).toBe("v");
-    expect(undefinedOrDocumentedNull).toContain(observed.at(-1)![1]);
+    expect(observed.at(-1)).toStrictEqual(["v", undefined]);
     expect(read(proxy, "v")).toBe(undefined);
     expect("v" in proxy).toBe(true);
   });
@@ -1079,7 +1119,7 @@ describe("vector 25: an absent `update.value` is detected by key presence", () =
     expect(read(proxy, "v")).toBe(undefined);
     expect("v" in proxy).toBe(true);
     expect(observed).toHaveLength(2);
-    expect(undefinedOrDocumentedNull).toContain(observed.at(-1)![1]);
+    expect(observed.at(-1)![1]).toBe(undefined);
   });
 
   // The vector's last Expected bullet — "MUST use Object.hasOwn(msg, "value")
@@ -1487,10 +1527,8 @@ describe("vector 29: the property cache is last-known-value across TerminalFailu
     transport2.emitInbound({ type: "sync", values: { value: 42 }, undefinedProperties: ["label"], capabilities });
     await flush();
 
-    // One notification per reported name. The value an `undefined` property
-    // is delivered with is the subject of vector 6.
-    expect(calls.map(([name]) => name)).toEqual(["value", "label"]);
-    expect(calls[0]).toEqual(["value", 42]);
+    // One notification per reported name, each with the value it has.
+    expect(calls).toStrictEqual([["value", 42], ["label", undefined]]);
     expect(read(proxy, "value")).toBe(42);
     expect(read(proxy, "label")).toBe(undefined);
     expect("label" in proxy).toBe(true);
