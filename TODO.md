@@ -84,7 +84,7 @@
 
 ### ベクタ文面の誤り（修正すべきもの）
 
-- [ ] **vector 24**: ペイロード例 `{ NaN: true }` は有効な `JsonValue`。`{ n: NaN }` などに直す。
+- [x] **vector 24**: ペイロード例 `{ NaN: true }` は有効な `JsonValue`。`{ n: NaN }` に修正済み。
 - [ ] **vector 22**: Conformance interpretation が「vector 21 を駆動する」と書いているが、vector 21 は重複 id の話。参照先が誤り（おそらく vector 41）。
 - [ ] **vector 31**: 擬似コードが健全な transport の上で `reconnect()` を呼ぶ。vector 28 はそれを throw と定めている。先に transport を閉じる手順が要る。
 - [ ] **vector 27**: `lateReSettle` の検査が `.catch()` の戻り値に連鎖しており、どの実装でも `true` になる。元の Promise の確定回数を数える形に直す。
@@ -94,7 +94,7 @@
 
 ### ベクタと仕様・既存テストの食い違い（判断が要るもの）
 
-- [ ] **vector 24 と § Return envelope value field**: ベクタは `setWithAck` の `return` に不正な値があれば拒否と読めるが、仕様は「`setWithAck` の `return` の値は無視して解決」と定めている。
+- [x] **vector 24 と § Return envelope value field**: ベクタは `setWithAck` の `return` に不正な値があれば拒否と読めるが、仕様は「`setWithAck` の `return` の値は無視して解決」と定めている。→ ベクタの読みを採用。「無視して解決」は整形式の封筒についての規則で、`JsonValue` でない値は封筒そのものを malformed にする、と § Return envelope value field に明記した。
 - [ ] **vector 24 と旧 producer 互換**: `error: "boom"` を `NonErrorThrow` として復元する動作は、既存テストが旧 producer との互換として固定している。仕様の表はこの封筒を malformed としている（ゲート A6 / #51 の論点）。
 - [ ] **vector 34 と vector 40**: 「値の検証は terminal の判定より先」とする vector 34 の cross-profile invariant と、vector 40（その順序は informational）および既存テスト（terminal が先）が食い違う。
 - [ ] **vector 25 と vector 32 (c)**: `value: undefined` を受け入れる vector 25 と、`JsonValue` でない値は捨てる vector 32 (c) の境界（`undefined` は `JsonValue` ではない）。

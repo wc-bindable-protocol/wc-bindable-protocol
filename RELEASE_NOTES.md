@@ -5,7 +5,7 @@ table.
 
 ## Behavior changes in `@wc-bindable/remote`
 
-Four places where the package did not do what SPEC-extensions.md requires.
+Five places where the package did not do what SPEC-extensions.md requires.
 They were found by giving every conformance vector a test
 ([#53](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/53));
 none of them is reachable with a well-behaved peer on the bundled transports.
@@ -16,15 +16,28 @@ none of them is reachable with a well-behaved peer on the bundled transports.
 | The proxy validates the `sync` response. A malformed one ends the channel: pending and queued calls reject with `WC_BINDABLE_PROTOCOL_ERROR`, and the transport is disposed (vector 23). The WebSocket transport hands a malformed `sync` to the proxy instead of dropping it. | Through the WebSocket transport the frame was dropped and the proxy ended the same way only when `syncTimeoutMs` elapsed. Through a transport that does not validate, a `sync` without `values` threw inside the message handler, and a call made with `timeoutMs: 0` never settled. |
 | The proxy drops an `update` whose `name` is not a string or whose value is not a `JsonValue`, with a warning that names the field (vector 32). | A non-`JsonValue` value was cached and delivered to `bind()`. |
 | The proxy decides whether an `update` carries a value by the presence of the `value` key (vector 25). | It read `msg.value`. |
+| The proxy rejects a call whose `return` carries a value that is not a `JsonValue`, with `WC_BINDABLE_PROTOCOL_ERROR` and a warning. Only that call is affected: the channel stays usable (vector 24, the `return` half). A `return` is read by the presence of its `value` key too. | An `invoke` resolved with the value as it arrived. A `setWithAck` resolved. |
 
 A custom transport that passes objects by reference is affected by the third
-row if a producer on the other side sends values that are not `JsonValue`s.
-The shell has refused to send those since 0.10.
+and fifth rows if a producer on the other side sends values that are not
+`JsonValue`s. The shell has refused to send those since 0.10.
+
+The fifth row is the one case where `WC_BINDABLE_PROTOCOL_ERROR` does not mean
+the channel has ended. Code that rebuilds the proxy on that code still works;
+it rebuilds one that was usable.
 
 ## Spec & conformance
 
 - CONFORMANCE.md § Known divergences in the reference implementation: vectors
   21, 23, 25 and 32 are removed. Seven remain (6, 24, 29, C11, C29, C35, C43).
+  Vector 24 stays for its `throw` half only.
+- SPEC-extensions.md § Return envelope value field says how its rule for a
+  `setWithAck` reply ("ignore the value and resolve") meets the malformed-`return`
+  row: the rule is about a well-formed envelope, and a value that is not a
+  `JsonValue` makes the `return` malformed whichever call it answers. Vector 24
+  already read it that way.
+- CONFORMANCE.md vector 24: the payload in the example was `{ NaN: true }`,
+  which is a `JsonValue`. It is now `{ n: NaN }`.
 
 # v0.11.0
 
