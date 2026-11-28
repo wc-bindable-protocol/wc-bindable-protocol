@@ -309,6 +309,14 @@ export class RemoteShellProxy {
   private _logger: Logger;
   private _maxDepth: number;
   private _throwPolicy: ThrowEnvelopePolicy;
+  /**
+   * Ids of commands this shell has started and not answered yet. A message
+   * that arrives with one of them is not run and not answered
+   * (SPEC-extensions.md § Message types — client → server; CONFORMANCE.md
+   * vector 21): on the wire its reply would be indistinguishable from the
+   * reply the consumer is still waiting for.
+   */
+  private _unansweredIds = new Set<string>();
 
   constructor(
     core: EventTarget,
@@ -548,6 +556,21 @@ export class RemoteShellProxy {
     }
   }
 
+  /**
+   * Log and drop a message whose id this shell has not answered yet — the
+   * path SPEC-extensions.md prefers for a duplicate pending id. The message is
+   * neither applied nor answered, and the pending call it collided with runs
+   * on to its own reply. Returns true when the message was dropped.
+   */
+  private _dropIfIdUnanswered(msg: { id?: unknown }, what: string): boolean {
+    const id = wellFormedId(msg);
+    if (id === null || !this._unansweredIds.has(id)) return false;
+    this._logger.warn(
+      `RemoteShellProxy: dropped ${what}: its id "${id}" belongs to a call that has not been answered yet`,
+    );
+    return true;
+  }
+
   /** Reply with a `throw` to a well-formed id, otherwise warn and drop. */
   private _rejectInbound(
     msg: { id?: unknown },
@@ -571,6 +594,7 @@ export class RemoteShellProxy {
       this._logger.warn(`RemoteShellProxy: ignored set for input "${msg.name}" with a malformed id`);
       return;
     }
+    if (this._dropIfIdUnanswered(msg, `set for input "${msg.name}"`)) return;
     const context = `input "${msg.name}"`;
     if (!this._allowedInputs.has(msg.name)) {
       this._rejectInbound(
@@ -643,6 +667,7 @@ export class RemoteShellProxy {
       this._logger.warn(`RemoteShellProxy: ignored cmd "${msg.name}" with a malformed id`);
       return;
     }
+    if (this._dropIfIdUnanswered(msg, `cmd "${msg.name}"`)) return;
     const id = msg.id;
     const context = `command "${msg.name}"`;
     if (!this._allowedCommands.has(msg.name)) {
@@ -681,6 +706,10 @@ export class RemoteShellProxy {
       }, `throw response for ${context}`);
       return;
     }
+    // The id counts as unanswered from here until its `return` / `throw` is
+    // handed to the transport. Registered before the call, so a message that
+    // arrives while the method is still running synchronously is seen too.
+    this._unansweredIds.add(id);
     try {
       const result = method.call(this._core, ...msg.args);
       // Use thenable detection instead of `instanceof Promise` so
@@ -690,10 +719,12 @@ export class RemoteShellProxy {
       if (isThenable(result)) {
         Promise.resolve(result)
           .then((value) => {
+            this._unansweredIds.delete(id);
             if (this._disposed) return;
             this._sendReturn(id, msg.name, value);
           })
           .catch((err) => {
+            this._unansweredIds.delete(id);
             if (this._disposed) return;
             this._safeSend({
               type: "throw",
@@ -702,9 +733,11 @@ export class RemoteShellProxy {
             }, `throw response for ${context}`);
           });
       } else {
+        this._unansweredIds.delete(id);
         this._sendReturn(id, msg.name, result);
       }
     } catch (err) {
+      this._unansweredIds.delete(id);
       this._safeSend({
         type: "throw",
         id,
@@ -747,6 +780,7 @@ export class RemoteShellProxy {
   dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
+    this._unansweredIds.clear();
     this._unbind();
     this._transport.dispose?.();
   }

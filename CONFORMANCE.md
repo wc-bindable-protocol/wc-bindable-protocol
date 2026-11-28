@@ -85,7 +85,6 @@ The reference implementation does not satisfy the vectors below. Each has tests 
 | Vector | Package | What the reference implementation does | Tracked in |
 |---|---|---|---|
 | vector 6 | remote, proxy | A property that becomes `undefined` reaches `bind()` callbacks as `null`; `proxy.<name>` reads `undefined`. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| vector 21 | remote, shell | A `cmd` or id-bearing `set` that reuses a pending `id` is executed and answered. The shell keeps no table of the ids it has not answered. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | vector 23 | remote, proxy | The proxy does not validate a `sync` response. Through the bundled WebSocket transport a malformed one is dropped, and the proxy reaches the required end state only when `syncTimeoutMs` elapses. Through a transport that does not validate, it is processed as if it were valid, or throws. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | vector 24 | remote, proxy | A `return` whose value is not a `JsonValue` resolves the call. A malformed `throw` rejects with a `NonErrorThrow` error that carries no `code`. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | vector 25 | remote, proxy | An `update`'s value is read as `msg.value`, without an own-key check. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
