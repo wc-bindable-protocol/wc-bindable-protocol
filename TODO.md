@@ -77,3 +77,47 @@
 - [ ] Conformance Levels facet shorthand の `+` と `,` 使い分けを SPEC 側で 1 文明示
 - [ ] SPEC-extensions の 0.7.x divergence 参照に vector 6 の番号を併記（README と表記揃え）
 - [ ] README.md:252-263 "Web Components as invisible service layers" の見出し階層を 1 段深くする（実行手順と概念解説の混在解消）
+
+## 適合テスト作成（#53）で見つかった指摘
+
+全ベクタに対応するテストを書いた際に見つかったもの。実装との差そのものは CONFORMANCE.md § Known divergences in the reference implementation と #47 で追跡する。ここにはベクタ文面の誤り・曖昧さと、ベクタのない実装上の気づきを置く。
+
+### ベクタ文面の誤り（修正すべきもの）
+
+- [ ] **vector 24**: ペイロード例 `{ NaN: true }` は有効な `JsonValue`。`{ n: NaN }` などに直す。
+- [ ] **vector 22**: Conformance interpretation が「vector 21 を駆動する」と書いているが、vector 21 は重複 id の話。参照先が誤り（おそらく vector 41）。
+- [ ] **vector 31**: 擬似コードが健全な transport の上で `reconnect()` を呼ぶ。vector 28 はそれを throw と定めている。先に transport を閉じる手順が要る。
+- [ ] **vector 27**: `lateReSettle` の検査が `.catch()` の戻り値に連鎖しており、どの実装でも `true` になる。元の Promise の確定回数を数える形に直す。
+- [ ] **vector 38**: サンプルのクラスは `#value` を使うが、ハーネスの注記はプロトタイプ差し替えを指定している。差し替えではコンストラクタが走らず `#value` が存在しないため、そのままでは動かない。
+- [ ] **vector 33**: ハーネスが `window` の `error` と `unhandledrejection` を 1 つのリストに混ぜている。SPEC が区別を求めている 2 つの経路を区別できない。
+- [ ] **vector 39**: composition のサブケースで使うクラス `T` が未定義。setter がイベントを出すかどうかで配信回数が変わるが、Expected に回数がない。
+
+### ベクタと仕様・既存テストの食い違い（判断が要るもの）
+
+- [ ] **vector 24 と § Return envelope value field**: ベクタは `setWithAck` の `return` に不正な値があれば拒否と読めるが、仕様は「`setWithAck` の `return` の値は無視して解決」と定めている。
+- [ ] **vector 24 と旧 producer 互換**: `error: "boom"` を `NonErrorThrow` として復元する動作は、既存テストが旧 producer との互換として固定している。仕様の表はこの封筒を malformed としている（ゲート A6 / #51 の論点）。
+- [ ] **vector 34 と vector 40**: 「値の検証は terminal の判定より先」とする vector 34 の cross-profile invariant と、vector 40（その順序は informational）および既存テスト（terminal が先）が食い違う。
+- [ ] **vector 25 と vector 32 (c)**: `value: undefined` を受け入れる vector 25 と、`JsonValue` でない値は捨てる vector 32 (c) の境界（`undefined` は `JsonValue` ではない）。
+- [ ] **vector 14**: 「登録順から失敗した 1 つを除いた順」とクリーンアップの順序まで固定しているが、SPEC § Teardown Contract は順序を定めていない。
+- [ ] **vector 2 と SPEC § Discovery API**: ベクタは「型の合わない Schema 型フィールドは全て無効」と書くが、SPEC の列挙は配列でない `properties` しか挙げていない（`inputs` / `commands` が配列でない場合が漏れている）。
+- [ ] **vector 21 / 22**: 「shell が Active 状態」と書くが、仕様は shell のライフサイクルを定義していない。
+- [ ] **vector 23**: いつまでに TerminalFailure になるべきかの記述がない（受信時点か、`syncTimeoutMs` までか）。
+- [ ] **vector 26**: mock がモード A とモード B のどちらに入るかが両方に読める。「inspection」を実行可能なテストにする方法も書かれていない。
+- [ ] **vector 36 / 37**: 「差のあるフィールドを特定する警告」の要求が緩い（参照実装は両方の fingerprint 全体を出力するだけ）。
+- [ ] **AP1 (c)**: producer 側 shell には当てはめられない。shell は構築時に `constructor.wcBindable` を読むので、upgrade 前の要素に「適用する」こと自体ができない。
+- [ ] **AP2 と旧形式の受け入れ**: 適合する consumer は `undefined` を送らない（vector 40）。shell が `undefined` を受け取るのは値なし `set` の旧形式だけで、その受け入れは MAY。受け入れない shell は relay 行を検証できない。
+- [ ] **C8 と § 4**: 行は「拒否される」と書くが、§ 4 は「重複した名前を含んではならない」。参照実装は重複 source id を黙って後勝ちにし、`data-wc-expose` の重複を畳む（宣言に重複は残らない）。行を厳密に読むなら差になる。
+- [ ] **C19 と C37**: 同じ前提（reconnect で listener を付け直す shell）なのに、C37 だけ conditional の印がある。
+- [ ] **C38 / C47**: shell ではなく、claim やフラグを読む側（ツール）への要求。パッケージ内に検証対象がない。
+- [ ] **C48 と § 6**: § 6 は occurrence を「1 つの EventTarget への 1 回の dispatchEvent」と定義しつつダイヤモンド構成にも触れている。中間 shell を挟むダイヤモンドで 1 サイクルが要求されるかが不明（参照実装は 2 サイクル）。
+
+### ベクタのない実装上の気づき
+
+- [ ] **composite § 5**: source の accessor が初回読み取りで throw すると握りつぶされ、`bind(shell)` は `undefined` を配信する。§ 5 は「teardown して伝播」と定めている。ベクタがない。
+- [ ] **composite**: 既定の `all-prefixed` で commands を宣言する `RemoteCoreProxy` を source にすると、shell は `localFacade: true` を名乗るが command メンバーは `TypeError` を投げる。
+- [ ] **composite**: 初回接続前に要素 shell へ bind した consumer は、接続時に初期値を受け取らない。
+- [ ] **composite**: 要素クラスの static `wcBindable` が書き換え可能（headless shell は不可）。
+- [ ] **remote**: 同じ transport 上の 2 回目の `sync` 応答が再処理される（仕様は捨てると読める。コードを読んだだけで未実行）。
+- [ ] **remote**: `WebSocketServerTransport` は `dispose()` 後に `onMessage()` を再登録すると、`off` / `removeEventListener` のないソケットで listener が二重になる（契約外の使い方）。
+- [ ] **remote（SHOULD）**: `dispose()` 後に届いた封筒を警告しない。不正な `update` の警告が失敗したフィールドを名指ししない。
+- [ ] **実ブラウザ未検証**: vector 13 と 33 は happy-dom のテストしかない。deferred `"connect"` の throw が `window.onerror` に届く経路はどこでも未検証（#55）。

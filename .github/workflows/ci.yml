@@ -35,6 +35,19 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  conformance-map:
+    name: Conformance vectors have tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      # No install step: the script only reads CONFORMANCE.md and the test
+      # files. It fails when a vector has no test named for it.
+      - run: node scripts/check-conformance.mjs
+
   integration:
     name: Integration tests (real browser)
     # Pinned: the locked Playwright (1.59.1) has no browser build for Ubuntu

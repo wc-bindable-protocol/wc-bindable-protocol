@@ -78,6 +78,12 @@ All adapters call `bind()` from core and translate updates into their reactivity
 
 Sibling repos (e.g. `csbc-dev`) consume `@wc-bindable/remote` but are intentionally **not referenced** from this repo's docs. Keep wc-bindable neutral about its consumers — relationship docs belong on the consumer side.
 
+### Conformance vectors
+
+Every vector in [CONFORMANCE.md](CONFORMANCE.md) is named in the title of a test: `vector 23` for the numbered vectors, `AP1` for the applier profile, `C12` for the composition profile. A title that carries a vector id is a claim that the test implements that vector's Setup → Action → Expected, so do not put an id on a test that only touches the same area.
+
+`node scripts/check-conformance.mjs` runs in CI (`--list` prints the whole map). It fails when a vector has no test, when a title names a vector that does not exist, or when the "Known divergence" callouts in CONFORMANCE.md differ from the tests declared with `.fails`. Vectors that do not apply to the reference implementation are listed with a reason in [conformance-exceptions.json](conformance-exceptions.json). Add a vector and its test in the same change.
+
 ### Test environment
 
 - Root [vitest.config.ts](vitest.config.ts) aliases `@wc-bindable/core` and `@wc-bindable/remote` to their `src/index.ts`, so tests run against TypeScript source rather than built `dist/`. When adding a new published package whose tests import sibling packages, add the corresponding alias here or tests will resolve against possibly-stale `dist/`.

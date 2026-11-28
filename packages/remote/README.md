@@ -95,11 +95,15 @@ The reference `WebSocketClientTransport` and `WebSocketServerTransport` enforce 
 
 ## Known conformance divergences
 
-The reference `@wc-bindable/remote` implementation has one documented divergence from [SPEC-extensions.md](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC-extensions.md) in its default configuration:
+The reference `@wc-bindable/remote` implementation does not satisfy every conformance vector. The list is kept in one place, [CONFORMANCE.md § Known divergences in the reference implementation](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/CONFORMANCE.md#known-divergences-in-the-reference-implementation), and a check in CI fails when that list and the test suite disagree. At the time of writing it names seven vectors for this package: 6, 21, 23, 24, 25, 29 and 32.
+
+The one most code will meet is the first:
 
 | Divergence | Spec rule | Current behavior | Workaround | Status |
 |---|---|---|---|---|
 | **CustomEvent `detail: undefined` → `null`** | [CONFORMANCE.md vector 6](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/CONFORMANCE.md#6-remote-undefined--absent-updatevalue-delivers-undefined-not-null) — `update` envelope with no `value` key delivers `undefined`, not `null` | `bind()` callbacks observe `null` because WebIDL coerces `CustomEvent.detail = undefined` to `null` during dispatch. The proxy's per-property cache is correct (`undefined`); only the event delivery is coerced. | Read `proxy.<name>` instead of relying on the `bind()` callback for the `undefined` case, OR use the synthetic per-property event listener directly with a sentinel-unwrapping check. | Pending resolution at the event-dispatch layer; tracked against a future release. |
+
+The others concern input a well-behaved peer does not send. The shell runs a message that reuses an `id` it has not answered yet (vector 21). The proxy trusts what it receives: it does not validate a `sync` response itself (23), a malformed `return` / `throw` (24) or an `update` whose value is not a `JsonValue` (25, 32), and after a re-sync it keeps a property the producer no longer reports (29). The bundled WebSocket transports validate message shapes before the proxy sees them, which covers part of 23 and 24; a custom transport gets no such filter.
 
 One further divergence exists only if you ask for it:
 
@@ -107,7 +111,7 @@ One further divergence exists only if you ask for it:
 
 Everything else this section used to list is closed: every rejection the proxy or the shell builds itself carries an `error.code` (see [Error handling](#error-handling)).
 
-CONFORMANCE.md remains the authoritative source for the vector list. To check a build against it, run the vector suite — do not rely on this README to enumerate what passes.
+CONFORMANCE.md remains the authoritative source for the vector list and for the divergences. Every vector is named by a test in this repository; `node scripts/check-conformance.mjs --list` prints the map.
 
 ## Connection lifecycle
 
@@ -375,6 +379,7 @@ try {
 - **`setWithAck()` and legacy servers.** Servers that omit `capabilities.setAck` from the initial `sync` response cause `setWithAck()` to reject with `WC_BINDABLE_SET_ACK_UNSUPPORTED` instead of hanging.
 - **Fire-and-forget setter failures** on plain `set()` are caught and logged via the injected `Logger` on the server so they do not escape the transport's message handler or terminate the connection.
 - **Server send failures** while forwarding `sync`, `update`, `return`, or `throw` messages are caught and logged via the injected `Logger`. The failing message is dropped; the connection is not closed automatically.
+- **At-most-once delivery.** The reference WebSocket transports meet it by construction ([CONFORMANCE.md vector 26](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/CONFORMANCE.md), the non-duplicating-medium mode): each accepted `send()` writes exactly one frame, each frame calls the handler once, and there is no retry, replay or duplicate detection. A transport built on a medium that can duplicate frames has to add its own defense.
 - **Server transport teardown**: if the `ServerTransport` implements `onClose()`, `RemoteShellProxy` disposes itself automatically. If the transport also implements `dispose()`, `RemoteShellProxy.dispose()` calls it so message/close listeners can be released. `WebSocketServerTransport` does both for standard WebSocket and Node `ws` close events.
 
 ### RemoteShellProxy
