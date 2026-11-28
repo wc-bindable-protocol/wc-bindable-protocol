@@ -55,7 +55,7 @@ beforeAll(() => {
 });
 
 describe("defineComposite — programmatic", () => {
-  it("awaits source definitions, then registers a composed element (vector 15)", async () => {
+  it("awaits source definitions, then registers a composed element (C15)", async () => {
     const Ctor = await defineComposite({
       tagName: "composite-workbench-a",
       sources: [

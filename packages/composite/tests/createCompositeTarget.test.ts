@@ -144,7 +144,7 @@ describe("createCompositeTarget — initial sync & observation (T1)", () => {
 });
 
 describe("createCompositeTarget — getter semantics (T1)", () => {
-  it("preserves a top-level undefined value end-to-end (§ 7 / vector 12)", () => {
+  it("preserves a top-level undefined value end-to-end (§ 7 / C12)", () => {
     class UndefSource extends EventTarget {
       static wcBindable = {
         protocol: "wc-bindable" as const,
@@ -165,7 +165,7 @@ describe("createCompositeTarget — getter semantics (T1)", () => {
     expect(seen.value).toBeUndefined();
   });
 
-  it("isolates a getter throw: sibling still dispatches, error reported (§ 12 / vector 20)", () => {
+  it("isolates a getter throw: sibling still dispatches, error reported (§ 12 / C20)", () => {
     const reportError = vi.fn();
     (globalThis as { reportError?: unknown }).reportError = reportError;
     try {
@@ -230,7 +230,7 @@ describe("createCompositeTarget — local facade (T2)", () => {
     expect(shell["s3.upload"]).toBe(shell["s3.upload"]);
   });
 
-  it("propagates a throwing source setter synchronously (vector 16)", () => {
+  it("propagates a throwing source setter synchronously (C16)", () => {
     class ThrowSetter extends EventTarget {
       static wcBindable = {
         protocol: "wc-bindable" as const,
@@ -248,7 +248,7 @@ describe("createCompositeTarget — local facade (T2)", () => {
     }).toThrow("setter failed");
   });
 
-  it("preserves command completion shape: sync throw vs rejected promise (vector 16)", async () => {
+  it("preserves command completion shape: sync throw vs rejected promise (C16)", async () => {
     class Cmds extends EventTarget {
       static wcBindable = {
         protocol: "wc-bindable" as const,
@@ -277,7 +277,7 @@ describe("createCompositeTarget — local facade (T2)", () => {
 });
 
 describe("createCompositeTarget — collisions & validation (§ 3 / § 4)", () => {
-  it("auto-prefixes names so two sources never collide (§ 3 / vector 8)", () => {
+  it("auto-prefixes names so two sources never collide (§ 3 / C8)", () => {
     // The default <sourceId>.<sourceName> naming keeps composed names unique
     // even when two sources share a member name; this is how the per-list
     // uniqueness invariant (vector 8) is upheld in practice.
@@ -289,7 +289,7 @@ describe("createCompositeTarget — collisions & validation (§ 3 / § 4)", () =
     expect(new Set(names).size).toBe(names.length);
   });
 
-  it("rejects a reserved composed name (vector 9)", () => {
+  it("rejects a reserved composed name (C9)", () => {
     const s3 = new UploaderSource();
     expect(() =>
       createCompositeTarget({
@@ -299,7 +299,7 @@ describe("createCompositeTarget — collisions & validation (§ 3 / § 4)", () =
     ).toThrow(/reserved/);
   });
 
-  it("rejects a cross-surface collision when the facade is claimed (vector 13)", () => {
+  it("rejects a cross-surface collision when the facade is claimed (C13)", () => {
     const s3 = new UploaderSource();
     expect(() =>
       createCompositeTarget({
@@ -337,7 +337,7 @@ describe("createCompositeTarget — collisions & validation (§ 3 / § 4)", () =
 });
 
 describe("createCompositeTarget — lifecycle (§ 10)", () => {
-  it("removes source listeners on dispose and is idempotent (vector 10)", () => {
+  it("removes source listeners on dispose and is idempotent (C10)", () => {
     const s3 = new UploaderSource();
     const shell = createCompositeTarget({ sources: { s3 } });
     const updates: unknown[] = [];
