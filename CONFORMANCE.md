@@ -73,6 +73,8 @@ Compound shorthand: `{1O, 2}` means "Level 1 observer facet + Level 2"; `{3-cons
 | 41 | Producer inbound validation | `{3-producer}` and `{3-both}` | Inbound `set.value` / `cmd.args[i]` that fail `JsonValue` are rejected before the Core is touched — for `cmd`, before the method is even looked up (an instrumented accessor for the command is never read): a `throw` coded `WC_BINDABLE_INVALID_JSON_VALUE` against a well-formed `id`, log + drop otherwise. A message whose `id` is `""` or not a string is dropped at entry. A value-less `set` is applied as `undefined` by a producer that accepts the legacy form, and treated as malformed (`WC_BINDABLE_PROTOCOL_ERROR`) by one that does not | [SPEC-extensions.md § Design invariants](SPEC-extensions.md#design-invariants) invariant 3 (producer-side client → server traffic, legacy acceptance) + [§ Message types — client → server](SPEC-extensions.md#message-types--client--server) |
 | 42 | Producer-side applier: commands | `{3-producer}` and `{3-both}` (the `cmd.args` wire check is `{3-consumer}`) | The producer-side shell calls `core[name](...args)` with `this === core` and exactly the arguments carried in `cmd.args` — count and order kept, no wrapping, padding or truncation — whatever the method's declared parameter count. A thenable return value is adopted and any other value resolves; `undefined` and `null` returns stay distinct; the `async` hint changes nothing. A `Date` / `1n` / cyclic return value (directly, or as a thenable's resolution) produces a `throw` coded `WC_BINDABLE_INVALID_RETURN_VALUE`, never a timeout. A declared command the Core does not implement produces a `throw` coded `WC_BINDABLE_REMOTE_THROW` | [SPEC-extensions.md § Applier profile](SPEC-extensions.md#applier-profile) A3 + [§ `invoke` end-to-end](SPEC-extensions.md#invoke-end-to-end) + [§ Return envelope value field](SPEC-extensions.md#return-envelope-value-field) |
 | 43 | Non-`JsonValue` property values | `{3-producer}` and `{3-both}` | A property value that fails `JsonValue` validation is dropped, never converted: on a change event no `update` is sent and a warn-log names the property; in a `sync` response the name is absent from `values` and `undefinedProperties` and listed in `getterFailures`. End to end, the consumer keeps its cached value, `name in proxy` does not change, and no `onUpdate` fires | [SPEC-extensions.md § Design invariants](SPEC-extensions.md#design-invariants) invariant 3 (producer-side server → client traffic) + [§ `getterFailures` semantics](SPEC-extensions.md#getterfailures-semantics) |
+| 44 | Consumer-side `sync` response timeout | `{3-consumer}` and `{3-both}` | A proxy whose producer never answers the `sync` request MUST, once `syncTimeoutMs` (default 30 000 ms) elapses, reject every call made since the transport was attached — in caller order, and including calls issued with `timeoutMs: 0` — with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`, transition to TerminalFailure (subsequent `set` throws and `setWithAck` / `invoke` reject with `WC_BINDABLE_TERMINAL_FAILURE`), and signal the transport to dispose. A `sync` response that arrives in time cancels the deadline, and attaching a new transport starts a new one | [SPEC-extensions.md § Message types — client → server](SPEC-extensions.md#message-types--client--server) (Consumer-side `sync` response timeout) + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_PROTOCOL_ERROR` row) |
+| 45 | `requires` hint | `{1O, 2}` (and `{3-consumer}` / `{3-both}` for the proxy's local bindable declaration, as for vectors 1 and 2) | A `commands[].requires` that is an array of non-empty strings is accepted, an empty array included, and a name that is declared in neither `properties` nor `inputs` does **not** invalidate the declaration. A `requires` of any other type — a string, an array holding a non-string or an empty string, a sparse array — invalidates it. `bind()` behaves identically with and without the hint and never reads a member because the hint names it | [SPEC.md § Command Descriptor](SPEC.md#command-descriptor) + [SPEC-extensions.md § The `requires` hint](SPEC-extensions.md#the-requires-hint) |
 
 ---
 
@@ -213,7 +215,7 @@ A naive JS-`Proxy`-based implementation that lets `has` fall through to the unde
 
 ### 6. Remote undefined — absent `update.value` delivers `undefined`, not `null`
 
-> **⚠ Known divergence in the reference implementation.** `@wc-bindable/remote` 0.7.x does NOT pass this vector as written — its `update`-handling path dispatches `new CustomEvent(eventName, { detail: undefined })`, which WebIDL coerces to `detail: null`, so `bind()` callbacks observe `null` while `proxy.value` correctly reads `undefined`. This is the **only documented divergence** in this CONFORMANCE.md revision — every other vector in the file is satisfied by the reference implementation as of `@wc-bindable/remote` 0.7.x. The divergence is also documented at [SPEC-extensions.md § CustomEvent `detail` and undefined preservation → "Reference implementation status (informative)"](SPEC-extensions.md#customevent-detail-and-undefined-preservation), [SPEC-extensions.md § Implementation-defined behavior](SPEC-extensions.md#implementation-defined-behavior-interop-variability-flag) (the "current implementation, not a complete conformance oracle" paragraph), and the README's remote-path callouts. Third-party implementers writing against the spec contract should treat the spec rule as authoritative and expect a future `@wc-bindable/remote` release to close the gap; consumers running 0.7.x today can read the cached `proxy.<name>` as the producer-intended-`undefined` recovery.
+> **⚠ Known divergence in the reference implementation.** `@wc-bindable/remote` does NOT pass this vector as written — its `update`-handling path dispatches `new CustomEvent(eventName, { detail: undefined })`, which WebIDL coerces to `detail: null`, so `bind()` callbacks observe `null` while `proxy.value` correctly reads `undefined`. This is the **only documented divergence** in this CONFORMANCE.md revision; no other vector is known to fail against the reference implementation. The divergence is also documented at [SPEC-extensions.md § CustomEvent `detail` and undefined preservation → "Reference implementation status (informative)"](SPEC-extensions.md#customevent-detail-and-undefined-preservation), [SPEC-extensions.md § Implementation-defined behavior](SPEC-extensions.md#implementation-defined-behavior-interop-variability-flag) (the "current implementation, not a complete conformance oracle" paragraph), and the README's remote-path callouts. Third-party implementers writing against the spec contract should treat the spec rule as authoritative and expect a future `@wc-bindable/remote` release to close the gap; consumers running it today can read the cached `proxy.<name>` as the producer-intended-`undefined` recovery.
 
 **Setup.** Establish a remote proxy + producer pair through Step 5; let `sync` complete with `value: 1` for `"value"`. Then have the producer send a post-sync transition into `undefined`:
 
@@ -2359,6 +2361,84 @@ calls.length = 0;   // discard the initial sync
 
 ---
 
+### 44. Consumer-side `sync` response timeout ⇒ TerminalFailure
+
+> **Why this vector is load-bearing.** A proxy with no deadline on its `sync` request passes every test that uses a responsive producer. Against a producer that never answers, the only thing that ends the wait is each call's own `timeoutMs` — so a call that disables it (`timeoutMs: 0`, the usual choice for a long-running command) never settles, the proxy never reaches TerminalFailure, and reconnect logic keyed on that state never runs.
+
+**Setup.** A consumer-side proxy on a recording transport whose peer never replies to anything, with a controllable clock:
+
+```javascript
+const transport = new RecordingTransport();   // captures send() + disposed flag; never replies
+const proxy = createRemoteCoreProxy(declaration, transport);   // default syncTimeoutMs (30 000 ms)
+
+const order = [];
+const settled = (label, p) => p.then(
+  () => { order.push(label + ":resolved"); },
+  (e) => { order.push(label + ":rejected"); return e; },
+);
+
+// Issued before any `sync` response. Only the first has a timeout of its own.
+const p1 = settled("p1", proxy.invoke("fetch"));                                   // default timeoutMs
+const p2 = settled("p2", proxy.invokeWithOptions("fetch", [], { timeoutMs: 0 }));
+const p3 = settled("p3", proxy.setWithAckOptions("url", "/api", { timeoutMs: 0 }));
+```
+
+**Action.** Advance the clock to just before the deadline and inspect; advance past it; `await Promise.all([p1, p2, p3])`; then issue new calls.
+
+**Expected.**
+- Just before the deadline, nothing has settled and `transport.disposed === false`.
+- At the deadline all three reject, **in caller order** (`order` is `["p1:rejected", "p2:rejected", "p3:rejected"]`), each with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`. This holds whether the implementation queued the calls or had already sent them. `p1`'s own timeout is due at the same instant; it MUST NOT pre-empt the drain with `WC_BINDABLE_TIMEOUT` in an implementation whose default call timeout equals its `syncTimeoutMs`.
+- `transport.disposed === true`.
+- The proxy is in TerminalFailure: `proxy.set("url", "/x")` throws synchronously, and `proxy.setWithAck("url", "/x")` / `proxy.invoke("fetch")` return already-rejected promises, all with `error.code === "WC_BINDABLE_TERMINAL_FAILURE"` (the three-way split of vector 35: the trigger code drains, the terminal code answers later calls). No wire message is sent for them.
+- A `sync` response delivered after the deadline is ignored: no property event is dispatched and the proxy stays terminal.
+
+**Action — in-time response.** Repeat, but deliver a well-formed `sync` response before the deadline, then advance the clock far past it.
+
+**Expected — in-time response.** The deadline is cancelled: `transport.disposed === false`, and a call issued with `timeoutMs: 0` is still pending and resolves when its `return` arrives.
+
+**Action — new transport.** After the timeout, attach a fresh transport (`reconnect()`, or the implementation's dispose-and-reconstruct equivalent) whose peer also never replies, and advance the clock by `syncTimeoutMs` again.
+
+**Expected — new transport.** The deadline applies to the new transport's `sync` request as well: calls issued on it reject with `WC_BINDABLE_PROTOCOL_ERROR` and that transport is disposed.
+
+**Conformance interpretation.** The assertion that separates a conformant proxy from a naive one is `p2` / `p3`: a call with no timeout of its own MUST still settle, with a registry `code`. An implementation that exposes `syncTimeoutMs` as configuration MUST NOT accept a value that disables the deadline; this vector's default-configuration run is what every implementation reproduces.
+
+**Spec reference.** [SPEC-extensions.md § Message types — client → server](SPEC-extensions.md#message-types--client--server) (Consumer-side `sync` response timeout) + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_PROTOCOL_ERROR` registry entry) + [§ Pre-sync call state machine](SPEC-extensions.md#pre-sync-call-state-machine) (caller-order drain on terminal failure).
+
+---
+
+### 45. `requires` hint — type-checked by discovery, never interpreted
+
+**Setup.** Targets that differ only in one command's `requires`:
+
+```javascript
+const declare = (requires) => class extends EventTarget {
+  static wcBindable = {
+    protocol: "wc-bindable",
+    version: 1,
+    properties: [{ name: "connected", event: "t:connected-changed" }],
+    inputs:     [{ name: "url" }],
+    commands:   [{ name: "send", requires }],
+  };
+  connected = false;
+};
+
+const valid   = [["connected"], ["url"], ["connected", "url"], [], ["not-declared-anywhere"]];
+const invalid = ["connected", [42], [""], ["connected", null], [, "connected"], { 0: "connected", length: 1 }];
+```
+
+**Action.** `isWcBindable(new (declare(r))())` for every `r`; then, for `["connected"]` and for a declaration without the field, `bind()` the target with a recording `onUpdate` and dispatch `t:connected-changed`.
+
+**Expected.**
+- `true` for every entry of `valid` — including `["not-declared-anywhere"]`. A name that resolves to no declared member is a declaration error for tooling to report, not a reason for discovery to fail.
+- `false` for every entry of `invalid`. The field is Schema-typed, so a wrong type invalidates the whole declaration, exactly as a non-boolean `async` does (vector 2).
+- The two `bind()` runs are indistinguishable: the same `onUpdate` calls, in the same order, and the same listeners installed. `bind()` reads `connected` once for the initial sync because it is a declared property — not because `requires` names it — and a target whose `requires` names only an input has that input read zero times.
+
+**Conformance interpretation.** The vector pins both halves of "declaration only": core checks the type, so a consumer that does interpret the hint can trust its shape, and core does nothing else with it. An implementation that rejects the dangling name, or that reads the named members, fails this vector.
+
+**Spec reference.** [SPEC.md § Command Descriptor](SPEC.md#command-descriptor) + [§ Discovery API](SPEC.md#discovery-api) + [SPEC-extensions.md § The `requires` hint](SPEC-extensions.md#the-requires-hint).
+
+---
+
 ## Extension 1 applier profile vectors
 
 These vectors test the **applier profile** ([SPEC-extensions.md § Applier profile](SPEC-extensions.md#applier-profile)), claim shorthand `{applier}`. They are written as **procedures**, not as code against one API, because an applier can be a producer-side shell (driven by inbound `set` / `cmd` envelopes), an Extension 4 shell (driven by `shell[N] = v` / `shell[N](...)` or by `set` / `invoke`), an Extension-1 surface without a wire, or a binding applier (driven by changing the value of a bound source expression). "Apply `v`" below means "cause the applier, through its own surface, to apply `v` to the target's input"; "invoke with `a, b`" means the same for a command. Each claimant maps these steps onto its surface.
@@ -2499,7 +2579,7 @@ Across Extension 2, object identity and `undefined` arguments do not apply: argu
 
 ## Extension 4 — Composition vectors
 
-These vectors test the **Composition profile** ([SPEC-extensions.md § Extension 4 — Composition](SPEC-extensions.md#extension-4--composition)). C1–C50 map 1:1 to the draft vectors in [COMPOSITE.md § Draft conformance vectors](COMPOSITE.md); C51–C53b were added with the Extension 1 applier profile and have no draft counterpart. All are normative against Extension 4 (which is authoritative; where a vector below disagrees with Extension 4, the spec section wins).
+These vectors test the **Composition profile** ([SPEC-extensions.md § Extension 4 — Composition](SPEC-extensions.md#extension-4--composition)). C1–C50 map 1:1 to the draft vectors in [COMPOSITE.md § Draft conformance vectors](COMPOSITE.md); C51–C53b were added with the Extension 1 applier profile, and C54 with the `requires` hint, and have no draft counterpart. All are normative against Extension 4 (which is authoritative; where a vector below disagrees with Extension 4, the spec section wins).
 
 **Composite-tier scoping.** The "Applies to" column uses the **composite profile tiers** (distinct from the SPEC.md `{1O/1P/2/3}` facets above), as read from the tier-claim object `Symbol.for("wc-bindable.composite.tiers")`:
 
@@ -2567,6 +2647,7 @@ A shell claiming "T1 + T3 only" runs the `[T1]` and `[T3]` vectors and MAY skip 
 | C52 | `[T1]` | The synthesized declaration carries no `attribute` hint on a composed input unless the shell itself maps that attribute, on its own element, to the composed input: a source input declared `{ name: "open", attribute: "open" }` and exposed without such a mapping appears in the shell's `inputs` without `attribute` | [§ 2](SPEC-extensions.md#2-declaration-shape) + [§ The `attribute` hint](SPEC-extensions.md#the-attribute-hint) |
 | C53a | `[T2]` | Command pass-through on the facade: `shell["s.run"](a, b)` calls the source method with `this === source` and the same arguments — same count, same order, the same objects, no padding or truncation — and `shell["s.run"]()` passes none; the completion shape is preserved (MUST: a synchronous throw stays synchronous, a rejected `Promise` stays a rejection); returning the very value the source returned (the same `Promise` object) is SHOULD and is recorded informationally | [§ 9](SPEC-extensions.md#9-commands) + [§ 12](SPEC-extensions.md#12-delegation-and-error-propagation) + [§ Applier profile](SPEC-extensions.md#applier-profile) A3 |
 | C53b | `[T3]` *(conditional — only for a command kind classified plain-local)* | `shell.invoke("s.run", a, b)` calls `source.run(a, b)` with `this === source` and the arguments unchanged; the returned `Promise` settles with the method's outcome — a thenable return value is adopted, any other value resolves — and a synchronous throw from the source method becomes a rejection, never a synchronous throw from `invoke` | [§ 9](SPEC-extensions.md#9-commands) + [§ 12](SPEC-extensions.md#12-delegation-and-error-propagation) + [§ Applier profile](SPEC-extensions.md#applier-profile) A3 |
+| C54 | `[T1]` | A source command's `requires` hint is rewritten, never copied: each name becomes the composed name under which the shell exposes that same source member (the composed property when there is one, otherwise the composed input), a name whose member the shell does not expose is left out, and a hint left with no names is omitted. No source-member name appears in the synthesized hint unless it is also the composed name of that member, and a same-named member of a **different** source is never substituted | [§ 9](SPEC-extensions.md#9-commands) + [§ The `requires` hint](SPEC-extensions.md#the-requires-hint) |
 
 ---
 

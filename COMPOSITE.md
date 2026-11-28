@@ -367,7 +367,7 @@ interface WcBindableDeclaration {
   version: number;
   properties: { name: string; event: string; getter?: (event: Event) => unknown }[];
   inputs?: { name: string; attribute?: string }[];
-  commands?: { name: string; async?: boolean }[];
+  commands?: { name: string; async?: boolean; requires?: string[] }[];
 }
 ```
 
@@ -1174,6 +1174,12 @@ preserve that hint in the synthesized command descriptor (the hint is read
 straight from the source descriptor; the shell never infers asynchrony — see the
 synthesized-declaration example below).
 
+A source command's `requires` hint is **rewritten, not copied**: its names are
+source-member names. For each name the shell emits the composed name under which
+it exposes that same source member (the composed property if there is one,
+otherwise the composed input), or leaves the name out; a hint left with no names
+is omitted (SPEC-extensions.md Extension 4 § 9).
+
 In the first profile version a composed command MUST map to exactly one source
 command — command fan-out is out of scope. Fan-out and aggregation can be added
 later as implementation-specific behavior or a separate profile.
@@ -1423,8 +1429,8 @@ behavior is tier-specific it is marked.
   appropriate `error.code` (`WC_BINDABLE_TIMEOUT` on `timeoutMs` elapse,
   `WC_BINDABLE_ABORTED` on signal abort, `WC_BINDABLE_DISPOSED` after
   `dispose()`, the producer's serialized error on an application throw, etc. —
-  on abort the rejection value still carries the caller's `signal.reason` when
-  present, else an `AbortError`, per § 8 / § 9 and SPEC-extensions.md).
+  on abort the rejection is an `AbortError`-shaped error whose `cause` is the
+  caller's `signal.reason` when present, per § 8 / § 9 and SPEC-extensions.md).
   A T3 shell MUST NOT mix the synchronous-throw semantics of the local facade
   into its Extension-1 surface for the same underlying source failure.
 
@@ -1466,7 +1472,7 @@ behavior is tier-specific it is marked.
   >   (the same `signal` / `timeoutMs`) to `source.setWithAckOptions(M, …)` /
   >   `source.invokeWithOptions(M, …)` (per § 8 / § 9), so **`abort` and `timeout`
   >   are owned by the source's** Extension 1 layer: the source rejects its own
-  >   pending with `AbortError` / `WC_BINDABLE_TIMEOUT` and sends no wire
+  >   pending with `WC_BINDABLE_ABORTED` / `WC_BINDABLE_TIMEOUT` and sends no wire
   >   cancellation (Extension 1's local-abort semantics), and the shell-owned entry
   >   simply **mirrors** that settlement. The shell MUST NOT *also* install its own
   >   abort/timeout for the same call (no double handling), and MUST NOT forward a

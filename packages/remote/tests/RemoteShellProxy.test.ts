@@ -183,7 +183,7 @@ describe("RemoteShellProxy", () => {
       onMessage: (h) => { handler = h; },
     };
 
-    new RemoteShellProxy(core, server);
+    new RemoteShellProxy(core, server, { includeCause: true });
     handler!({ type: "cmd", name: "boom", id: "undefined-json-cause", args: [] });
 
     expect(send).toHaveBeenCalledWith({
@@ -225,6 +225,44 @@ describe("RemoteShellProxy", () => {
       error: {
         name: "NonErrorThrow",
         message: "[object Object]",
+      },
+    });
+  });
+
+  it("treats a throw payload that JSON.stringify refuses as non-serializable", () => {
+    class ThrowCore extends EventTarget {
+      static wcBindable: WcBindableDeclaration = {
+        protocol: "wc-bindable",
+        version: 1,
+        properties: [],
+        commands: [{ name: "boom" }],
+      };
+      boom(): never {
+        throw new Error("fine on its own");
+      }
+    }
+
+    const send = vi.fn();
+    let handler: ((msg: ClientMessage) => void) | null = null;
+    const server: ServerTransport = { send, onMessage: (h) => { handler = h; } };
+    new RemoteShellProxy(new ThrowCore(), server);
+
+    const stringifySpy = vi.spyOn(JSON, "stringify").mockImplementationOnce(() => {
+      throw new RangeError("Maximum call stack size exceeded");
+    });
+    try {
+      handler!({ type: "cmd", name: "boom", id: "stringify-throws", args: [] });
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(send).toHaveBeenCalledWith({
+      type: "throw",
+      id: "stringify-throws",
+      error: {
+        name: "RemoteShellProxyError",
+        message: "Thrown value is not JSON-serializable",
+        code: "WC_BINDABLE_REMOTE_THROW",
       },
     });
   });
@@ -1062,7 +1100,7 @@ describe("RemoteShellProxy", () => {
       onMessage: (h) => { handler = h; },
     };
 
-    new RemoteShellProxy(core, server);
+    new RemoteShellProxy(core, server, { includeCause: true });
     handler!({ type: "cmd", name: "fail", id: "string-async", args: [] });
 
     await flush();
@@ -1176,7 +1214,7 @@ describe("RemoteShellProxy", () => {
       onMessage: (h) => { handler = h; },
     };
 
-    new RemoteShellProxy(core, server);
+    new RemoteShellProxy(core, server, { includeStack: true });
     handler!({ type: "cmd", name: "boom", id: "structured", args: [] });
 
     expect(send).toHaveBeenCalledWith({
@@ -1211,7 +1249,7 @@ describe("RemoteShellProxy", () => {
       onMessage: (h) => { handler = h; },
     };
 
-    new RemoteShellProxy(core, server);
+    new RemoteShellProxy(core, server, { includeCause: true });
     handler!({ type: "cmd", name: "boom", id: "structured-cause", args: [] });
 
     expect(send).toHaveBeenCalledWith({
@@ -1248,7 +1286,7 @@ describe("RemoteShellProxy", () => {
       onMessage: (h) => { handler = h; },
     };
 
-    new RemoteShellProxy(core, server);
+    new RemoteShellProxy(core, server, { includeCause: true });
     handler!({ type: "cmd", name: "boom", id: "nested-cause", args: [] });
 
     expect(send).toHaveBeenCalledWith({
@@ -1294,7 +1332,7 @@ describe("RemoteShellProxy", () => {
       onMessage: (h) => { handler = h; },
     };
 
-    new RemoteShellProxy(core, server);
+    new RemoteShellProxy(core, server, { includeCause: true });
     handler!({ type: "cmd", name: "boom", id: "cyclic-cause", args: [] });
 
     expect(send).toHaveBeenCalledWith({
@@ -1329,7 +1367,7 @@ describe("RemoteShellProxy", () => {
       onMessage: (h) => { handler = h; },
     };
 
-    new RemoteShellProxy(core, server);
+    new RemoteShellProxy(core, server, { includeStack: true });
     handler!({ type: "cmd", name: "boom", id: "no-stack", args: [] });
 
     expect(send).toHaveBeenCalledWith({
@@ -1381,7 +1419,7 @@ describe("RemoteShellProxy", () => {
       onMessage: (h) => { handler = h; },
     };
 
-    new RemoteShellProxy(core, server);
+    new RemoteShellProxy(core, server, { includeCause: true });
     handler!({ type: "cmd", name: "boom", id: "non-json-cause", args: [] });
 
     expect(send).toHaveBeenCalledWith({
@@ -1418,7 +1456,7 @@ describe("RemoteShellProxy", () => {
       onMessage: (h) => { handler = h; },
     };
 
-    new RemoteShellProxy(core, server);
+    new RemoteShellProxy(core, server, { includeCause: true });
     handler!({ type: "cmd", name: "boom", id: "string-sync", args: [] });
 
     expect(send).toHaveBeenCalledWith({
@@ -1827,5 +1865,119 @@ describe("RemoteShellProxy", () => {
         console.error = originalError;
       }
     });
+  });
+});
+
+// SPEC-extensions.md § Error envelope, "Security note on `stack` and `cause`":
+// both fields are omitted unless the shell opts in.
+describe("throw envelope disclosure (includeStack / includeCause)", () => {
+  const declaration: WcBindableDeclaration = {
+    protocol: "wc-bindable",
+    version: 1,
+    properties: [],
+    inputs: [{ name: "strict" }],
+    commands: [{ name: "boom" }, { name: "boomAsync", async: true }, { name: "plain" }, { name: "watched" }],
+  };
+
+  function setup(options?: ConstructorParameters<typeof RemoteShellProxy>[2]) {
+    const reads: string[] = [];
+    class Core extends EventTarget {
+      static wcBindable = declaration;
+      set strict(_value: unknown) {
+        throw new Error("rejected", { cause: { tenant: 42 } });
+      }
+      boom(): never {
+        const root = new Error("downstream", { cause: { dsn: "postgres://app:secret@db/prod" } });
+        throw new Error("top", { cause: root });
+      }
+      async boomAsync(): Promise<never> {
+        throw new Error("async top", { cause: { token: "abc" } });
+      }
+      plain(): never {
+        throw { status: 503, body: "internal" };
+      }
+      watched(): never {
+        const error = new Error("watched");
+        Object.defineProperty(error, "stack", { get() { reads.push("stack"); return "at secret (/srv/app.js:1:1)"; } });
+        Object.defineProperty(error, "cause", { get() { reads.push("cause"); return { secret: true }; } });
+        throw error;
+      }
+    }
+    const send = vi.fn();
+    let handler: ((msg: ClientMessage) => void) | null = null;
+    const server: ServerTransport = { send, onMessage: (h) => { handler = h; } };
+    new RemoteShellProxy(new Core(), server, options);
+    const errorOf = (id: string) =>
+      (send.mock.calls.find(([msg]) => msg.type === "throw" && msg.id === id)?.[0] as { error: Record<string, unknown> }).error;
+    return { deliver: (msg: ClientMessage) => handler!(msg), errorOf, reads };
+  }
+
+  it("omits stack and cause by default, for sync throws, async rejections and setter throws", async () => {
+    const { deliver, errorOf } = setup();
+    deliver({ type: "cmd", name: "boom", id: "sync", args: [] });
+    deliver({ type: "cmd", name: "boomAsync", id: "async", args: [] });
+    deliver({ type: "set", name: "strict", value: 1, id: "set" });
+    await flush();
+
+    expect(errorOf("sync")).toEqual({ name: "Error", message: "top" });
+    expect(errorOf("async")).toEqual({ name: "Error", message: "async top" });
+    expect(errorOf("set")).toEqual({ name: "Error", message: "rejected" });
+  });
+
+  it("omits the thrown value of a non-Error throw by default", () => {
+    const { deliver, errorOf } = setup();
+    deliver({ type: "cmd", name: "plain", id: "plain", args: [] });
+
+    expect(errorOf("plain")).toEqual({ name: "NonErrorThrow", message: "[object Object]" });
+  });
+
+  it("does not read stack or cause when it will not send them", () => {
+    const { deliver, errorOf, reads } = setup();
+    deliver({ type: "cmd", name: "watched", id: "watched", args: [] });
+
+    expect(errorOf("watched")).toEqual({ name: "Error", message: "watched" });
+    expect(reads).toEqual([]);
+  });
+
+  it("sends stack only with includeStack, at the top level only", () => {
+    const { deliver, errorOf } = setup({ includeStack: true });
+    deliver({ type: "cmd", name: "boom", id: "sync", args: [] });
+
+    const error = errorOf("sync");
+    expect(error.stack).toEqual(expect.any(String));
+    expect(error).not.toHaveProperty("cause");
+  });
+
+  it("sends cause only with includeCause, and keeps nested stacks out of it", () => {
+    const { deliver, errorOf } = setup({ includeCause: true });
+    deliver({ type: "cmd", name: "boom", id: "sync", args: [] });
+    deliver({ type: "cmd", name: "plain", id: "plain", args: [] });
+
+    expect(errorOf("sync")).toEqual({
+      name: "Error",
+      message: "top",
+      cause: { name: "Error", message: "downstream", cause: { dsn: "postgres://app:secret@db/prod" } },
+    });
+    expect(errorOf("plain")).toEqual({
+      name: "NonErrorThrow",
+      message: "[object Object]",
+      cause: { status: 503, body: "internal" },
+    });
+  });
+
+  it("sends nested stacks when both options are set", () => {
+    const { deliver, errorOf } = setup({ includeStack: true, includeCause: true });
+    deliver({ type: "cmd", name: "boom", id: "sync", args: [] });
+
+    const error = errorOf("sync") as { stack?: unknown; cause: { stack?: unknown } };
+    expect(error.stack).toEqual(expect.any(String));
+    expect(error.cause.stack).toEqual(expect.any(String));
+  });
+
+  it("treats only a literal true as the opt-in", () => {
+    const { deliver, errorOf } = setup({ includeStack: 1, includeCause: "yes" } as never);
+    deliver({ type: "cmd", name: "boom", id: "sync", args: [] });
+
+    expect(errorOf("sync")).toEqual({ name: "Error", message: "top" });
   });
 });

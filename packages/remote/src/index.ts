@@ -1,4 +1,4 @@
-export { RemoteCoreProxy, createRemoteCoreProxy } from "./RemoteCoreProxy.js";
+export { RemoteCoreProxy, createRemoteCoreProxy, PENDING_LIMIT_ERROR_CODE } from "./RemoteCoreProxy.js";
 export type { RemoteCoreProxyOptions } from "./RemoteCoreProxy.js";
 export { RemoteShellProxy } from "./RemoteShellProxy.js";
 export type { RemoteShellProxyOptions } from "./RemoteShellProxy.js";

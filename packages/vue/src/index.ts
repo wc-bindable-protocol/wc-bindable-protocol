@@ -11,6 +11,22 @@ export interface UseWcBindableOptions {
    * skipped permanently.
    */
   syncOn?: BindOptions["syncOn"];
+  /**
+   * Called for every update `bind()` delivers — each value of the initial
+   * sync, then each event — with the property name and the value, at the
+   * moment `values` is updated.
+   *
+   * `values` holds state: it keeps the latest value per property, so
+   * several events in a row, or the same value twice, can reach a watcher or
+   * a render as one change. This callback sees every one of them. Use it
+   * for an output whose events are occurrences rather than state — a
+   * message, a notification, a completed request.
+   *
+   * It runs synchronously inside the element's event dispatch, outside
+   * rendering, and an exception it throws propagates the way one thrown
+   * from an event listener does.
+   */
+  onUpdate?: (name: string, value: unknown) => void;
 }
 
 export function useWcBindable<
@@ -35,6 +51,8 @@ export function useWcBindable<
     // and onMounted does not run again to notice the upgrade.
     unbind = bind(el, (name, value) => {
       (values as Record<string, unknown>)[name] = value;
+      // Read at call time, so the caller may replace `options.onUpdate`.
+      options.onUpdate?.(name, value);
     }, { syncOn: options.syncOn ?? "define" });
   });
 

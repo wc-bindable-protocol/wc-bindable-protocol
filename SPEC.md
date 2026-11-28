@@ -140,7 +140,7 @@ The four properties above match the `MyFetchValues` interface used later in § A
 
 This form works in any runtime that provides `EventTarget` and `CustomEvent` (browsers, Node.js, Deno, Cloudflare Workers, etc.).
 
-The `inputs` and `commands` fields are optional. When present, they declare the component's input interface — settable properties and callable methods — enabling tooling, documentation generation, and remote proxying. They do **not** create any implicit data flow; the consumer is responsible for explicitly setting properties and invoking methods. The semantics for *how* a consumer sets inputs and invokes commands (delivery guarantees, error handling, the role of `attribute` / `async`) are described in [SPEC-extensions.md § Extension 1](SPEC-extensions.md#extension-1--inputcommand-invocation) — the core protocol itself does not interpret these fields.
+The `inputs` and `commands` fields are optional. When present, they declare the component's input interface — settable properties and callable methods — enabling tooling, documentation generation, and remote proxying. They do **not** create any implicit data flow; the consumer is responsible for explicitly setting properties and invoking methods. The semantics for *how* a consumer sets inputs and invokes commands (delivery guarantees, error handling, the role of `attribute` / `async` / `requires`) are described in [SPEC-extensions.md § Extension 1](SPEC-extensions.md#extension-1--inputcommand-invocation) — the core protocol itself does not interpret these fields.
 
 ### Web Component (HTMLElement)
 
@@ -240,8 +240,11 @@ Within `inputs`, every `name` MUST be unique. Duplicate names make the declarati
 |---------|-----------|----------|--------------------------------------------------------|
 | `name`  | `string`  | ✅       | The method name on the target                          |
 | `async` | `boolean` | ❌       | Declarative hint, see [SPEC-extensions.md § The `async` hint](SPEC-extensions.md#the-async-hint). Not interpreted by core. |
+| `requires` | `string[]` | ❌     | Declarative hint naming the declared members the command depends on, see [SPEC-extensions.md § The `requires` hint](SPEC-extensions.md#the-requires-hint). Not interpreted by core. |
 
 Within `commands`, every `name` MUST be unique. Duplicate names make the declaration **invalid** under the same rule given for properties above (`getWcBindableDeclaration()` MUST return `undefined`; `isWcBindable()` MUST return `false`). Adapters **MUST** ignore unknown fields on a command descriptor.
+
+A `requires` field, when present, MUST be an array of non-empty strings; any other value makes the declaration **invalid** under the same rule. That is a type check only — core does not verify that each string names a declared member, and a name declared nowhere leaves the declaration valid ([SPEC-extensions.md § The `requires` hint](SPEC-extensions.md#the-requires-hint)).
 
 A command descriptor carries no argument signature; appliers pass arguments through ([SPEC-extensions.md § Applier profile](SPEC-extensions.md#applier-profile) A3).
 
@@ -269,7 +272,7 @@ Implementations **MUST** expose two discovery primitives whose contracts are obs
 
 | Function | Returns | Contract |
 |---|---|---|
-| `getWcBindableDeclaration(target)` | `WcBindableDeclaration \| undefined` | Resolves the declaration via the rule above and **fully validates** it. Returns `undefined` if any of the following hold: `target` does not satisfy the minimum EventTarget capability (`typeof target.addEventListener !== "function"` or `typeof target.removeEventListener !== "function"`); `target.constructor.wcBindable` is missing; `protocol !== "wc-bindable"`; `version` is not an integer `>= 1`; `properties` is not an array; any property descriptor is missing a non-empty string `name` or `event`, or has a non-function `getter`; any input or command descriptor is missing a non-empty string `name`, has a non-string `attribute`, or has a non-boolean `async`; any `name` is duplicated within `properties`, within `inputs`, or within `commands`. MUST NOT throw. MUST NOT consult any source other than `target.constructor.wcBindable` (and the EventTarget-capability test on `target` itself). The validation covers every Schema-typed field, including the optional hint fields (`attribute`, `async`) that core does not interpret — type-checking them here keeps the "discovery succeeded ⇒ Schema is well-formed" guarantee honest for extension consumers that DO interpret them. |
+| `getWcBindableDeclaration(target)` | `WcBindableDeclaration \| undefined` | Resolves the declaration via the rule above and **fully validates** it. Returns `undefined` if any of the following hold: `target` does not satisfy the minimum EventTarget capability (`typeof target.addEventListener !== "function"` or `typeof target.removeEventListener !== "function"`); `target.constructor.wcBindable` is missing; `protocol !== "wc-bindable"`; `version` is not an integer `>= 1`; `properties` is not an array; any property descriptor is missing a non-empty string `name` or `event`, or has a non-function `getter`; any input or command descriptor is missing a non-empty string `name`, has a non-string `attribute`, has a non-boolean `async`, or has a `requires` that is not an array of non-empty strings; any `name` is duplicated within `properties`, within `inputs`, or within `commands`. MUST NOT throw. MUST NOT consult any source other than `target.constructor.wcBindable` (and the EventTarget-capability test on `target` itself). The validation covers every Schema-typed field, including the optional hint fields (`attribute`, `async`, `requires`) that core does not interpret — type-checking them here keeps the "discovery succeeded ⇒ Schema is well-formed" guarantee honest for extension consumers that DO interpret them. |
 | `isWcBindable(target)` | `boolean` | A type guard that is exactly equivalent to `getWcBindableDeclaration(target) !== undefined`. Implementations MAY (and SHOULD) implement it as that one-line forward. |
 
 **Discovery is bindability — for `bind()` from `@wc-bindable/core`.** Because `getWcBindableDeclaration()` performs the complete schema validation (including the duplicate-name rule that invalidates a declaration per § Property Descriptor / § Input Descriptor / § Command Descriptor), a declaration that survives this filter is accepted by `bind()` as valid; whether listeners are installed depends on whether `properties` is non-empty (see § Property Descriptor for the empty-array case). The **malformed-declaration silent fallback to the non-bindable no-op path** that an earlier draft permitted is now impossible: discovery either rejects the target (and `bind()` returns the same non-bindable `() => {}` no-op) or accepts it (and `bind()` installs the declared listeners, or returns a functional no-op cleanup when `properties` is legitimately empty). The two no-op shapes are observationally identical at the cleanup callsite — by design, per § Property Descriptor — but they are produced by structurally different paths (`isWcBindable() === false` vs `=== true` with empty properties), and that distinction is what gates downstream logic. Consumers can therefore use `isWcBindable()` as the single decision point for "will `bind()` accept this target as a valid wc-bindable target and return a valid cleanup?" — **not** as a literal "will listeners be installed?" predicate. An empty `properties: []` is a valid declaration (see § Property Descriptor) describing a command-only target; `isWcBindable()` returns `true` for it and `bind()` accepts it, but no listeners are installed and no initial-sync event is delivered because there is nothing to observe — the cleanup is a functional no-op. The equivalence is between "passes discovery" and "is a valid bindable target", not "passes discovery" and "drives event listeners". This distinction matters for conformance tests that gate on `isWcBindable` and then assert listener-related side effects. (For why the discovery and bindability checks are unified rather than split, see [§ Appendix: Design rationale notes](#appendix-design-rationale-notes).)
@@ -420,9 +423,12 @@ interface WcBindableDeclaration {
   protocol: "wc-bindable";
   /** Integer >= 1. See SPEC.md § Versioning. */
   version: number;
-  properties: WcBindableProperty[];
-  inputs?: WcBindableInput[];
-  commands?: WcBindableCommand[];
+  // The lists are `readonly`: a declaration is shared by every instance of
+  // its class, and nothing that receives one writes to it. A mutable array
+  // remains assignable, as does a declaration written `as const`.
+  properties: readonly WcBindableProperty[];
+  inputs?: readonly WcBindableInput[];
+  commands?: readonly WcBindableCommand[];
 }
 
 interface WcBindableProperty {
@@ -442,6 +448,9 @@ interface WcBindableCommand {
   name: string;
   /** Hint consumed by extensions (see SPEC-extensions.md); not interpreted by core. */
   async?: boolean;
+  /** Hint naming the declared members the command depends on (see
+   *  SPEC-extensions.md § The `requires` hint); not interpreted by core. */
+  requires?: readonly string[];
 }
 
 /** A target that survives `isWcBindable()` — i.e. anything that exposes
@@ -641,9 +650,18 @@ function isValidCommandDescriptor(p) {
   if (!p || typeof p !== "object") return false;
   const name = p.name;
   const asyncFlag = p.async;
+  const requires = p.requires;
   if (typeof name !== "string" || name.length === 0) return false;
   // `async` is a Schema-typed optional boolean. Same rationale as `attribute`.
   if (asyncFlag !== undefined && typeof asyncFlag !== "boolean") return false;
+  // `requires` is a Schema-typed optional list of non-empty strings. Only
+  // the type is checked — not whether each name is a declared member.
+  if (requires !== undefined) {
+    if (!Array.isArray(requires)) return false;
+    for (let i = 0; i < requires.length; i++) {
+      if (typeof requires[i] !== "string" || requires[i].length === 0) return false;
+    }
+  }
   return true;
 }
 

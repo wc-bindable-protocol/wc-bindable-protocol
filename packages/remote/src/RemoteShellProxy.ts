@@ -37,6 +37,16 @@ function createRemoteShellProxyError(message: string, code: string): RemoteSeria
   };
 }
 
+/**
+ * Construction-time reserved-name rejection (SPEC-extensions.md § Reserved
+ * names): thrown, not sent, so it is an `Error` rather than an envelope.
+ */
+function createReservedNameError(message: string): Error {
+  const error = new Error(message) as Error & { code?: string };
+  error.code = "WC_BINDABLE_RESERVED_NAME";
+  return error;
+}
+
 /** SPEC-extensions.md § Message types — client → server: `id` MUST be a non-empty string. */
 function hasWellFormedId(msg: { id?: unknown }): boolean {
   return typeof msg.id === "string" && msg.id.length > 0;
@@ -108,45 +118,64 @@ function readStringCode(error: object): string | undefined {
 }
 
 /**
+ * What a `throw` envelope may carry beyond `name` / `message` / `code`.
+ * Both diagnostic fields are off unless the shell was constructed with the
+ * matching opt-in (SPEC-extensions.md § Error envelope, "Security note on
+ * `stack` and `cause`").
+ */
+interface ThrowEnvelopePolicy {
+  includeStack: boolean;
+  includeCause: boolean;
+  maxDepth: number;
+}
+
+/**
  * `cause` on the wire is a `JsonValue` or absent: a nested Error is
  * serialized like the thrown one, any other value is validated and copied,
  * and a non-JsonValue (or a cycle back to an Error already being serialized)
  * is omitted (SPEC-extensions.md § Error envelope, "`cause` field on the wire").
  */
-function serializeErrorCause(cause: unknown, seen: Set<Error>, maxDepth: number): unknown {
+function serializeErrorCause(cause: unknown, seen: Set<Error>, policy: ThrowEnvelopePolicy): unknown {
   if (isErrorInstance(cause)) {
-    return seen.has(cause) ? undefined : serializeErrorObject(cause, seen, maxDepth, false);
+    return seen.has(cause) ? undefined : serializeErrorObject(cause, seen, policy, false);
   }
-  const checked = toJsonValue(cause, "cause", maxDepth);
+  const checked = toJsonValue(cause, "cause", policy.maxDepth);
   return checked.ok ? checked.value : undefined;
 }
 
-function serializeErrorObject(error: Error, seen: Set<Error>, maxDepth: number, topLevel: boolean): RemoteSerializedError {
+function serializeErrorObject(error: Error, seen: Set<Error>, policy: ThrowEnvelopePolicy, topLevel: boolean): RemoteSerializedError {
   seen.add(error);
   try {
-    // Preserve standard Error fields plus a JSON-safe cause. Other
-    // subclass-specific fields remain intentionally excluded until the
-    // wire format defines a broader error metadata contract.
+    // `name` and `message` always travel. `stack` and `cause` travel only
+    // when the shell opted in, and neither is read otherwise — a getter on
+    // the thrown error does not run for a field that will not be sent.
+    // Other subclass-specific fields remain intentionally excluded until
+    // the wire format defines a broader error metadata contract.
     const value: RemoteSerializedError = {
       name: safeStringFrom(() => error.name, "Error"),
       message: safeStringFrom(() => error.message, ""),
     };
 
-    // Stack-read rule: best-effort, omitted on any failure.
-    try {
-      const stack = error.stack;
-      if (typeof stack === "string") value.stack = stack;
-    } catch {
-      /* omit stack */
+    if (policy.includeStack) {
+      // Stack-read rule: best-effort, omitted on any failure.
+      try {
+        const stack = error.stack;
+        if (typeof stack === "string") value.stack = stack;
+      } catch {
+        /* omit stack */
+      }
     }
 
-    let rawCause: unknown;
-    try {
-      rawCause = getErrorCause(error);
-    } catch {
-      rawCause = undefined;
+    let cause: unknown;
+    if (policy.includeCause) {
+      let rawCause: unknown;
+      try {
+        rawCause = getErrorCause(error);
+      } catch {
+        rawCause = undefined;
+      }
+      cause = rawCause === undefined ? undefined : serializeErrorCause(rawCause, seen, policy);
     }
-    const cause = rawCause === undefined ? undefined : serializeErrorCause(rawCause, seen, maxDepth);
 
     // An application error's string `code` is forwarded (emission site A,
     // application-error row), but it MUST NOT repurpose a protocol code:
@@ -168,21 +197,24 @@ function serializeErrorObject(error: Error, seen: Set<Error>, maxDepth: number, 
   }
 }
 
-function serializeThrownError(error: unknown, maxDepth: number): unknown {
+function serializeThrownError(error: unknown, policy: ThrowEnvelopePolicy): unknown {
   let serialized: unknown;
   if (isErrorInstance(error)) {
-    serialized = serializeErrorObject(error, new Set(), maxDepth, true);
+    serialized = serializeErrorObject(error, new Set(), policy, true);
   } else {
     // Canonical mapping for non-Error throws: a fixed name, a safely
-    // stringified message, and the thrown value as `cause` only when it is a
-    // JsonValue. The thrown value's own fields never become envelope fields,
-    // so a thrown `{ code: "WC_BINDABLE_DISPOSED" }` cannot set `error.code`.
+    // stringified message, and — when the shell opted into `cause` — the
+    // thrown value as `cause` if it is a JsonValue. The thrown value's own
+    // fields never become envelope fields, so a thrown
+    // `{ code: "WC_BINDABLE_DISPOSED" }` cannot set `error.code`.
     const canonical: RemoteSerializedError = {
       name: "NonErrorThrow",
       message: safeStringFrom(() => error, "<unstringifiable thrown value>"),
     };
-    const checked = toJsonValue(error, "cause", maxDepth);
-    if (checked.ok) canonical.cause = checked.value;
+    if (policy.includeCause) {
+      const checked = toJsonValue(error, "cause", policy.maxDepth);
+      if (checked.ok) canonical.cause = checked.value;
+    }
     serialized = canonical;
   }
 
@@ -231,6 +263,25 @@ export interface RemoteShellProxyOptions {
    * 256. A positive integer, or `Infinity` to disable.
    */
   maxDepth?: number;
+  /**
+   * Send the thrown error's `stack` in `throw` envelopes. Defaults to
+   * `false`: a stack trace carries the producer's file paths, function names
+   * and dependency entry points, and the consumer is usually a client the
+   * producer does not control (SPEC-extensions.md § Error envelope, "Security
+   * note on `stack` and `cause`"). Set `true` only on a transport both ends
+   * of which you trust — local development, a link between your own services.
+   */
+  includeStack?: boolean;
+  /**
+   * Send the thrown error's `cause` in `throw` envelopes — for a thrown
+   * non-`Error` value, the value itself. Defaults to `false`: a cause often
+   * holds request bodies, downstream error payloads or internal identifiers,
+   * and passing `JsonValue` validation does not make it safe to disclose.
+   * Set `true` only on a transport both ends of which you trust. A nested
+   * `Error` cause is serialized under the same policy, so its `stack` is sent
+   * only when `includeStack` is also set.
+   */
+  includeCause?: boolean;
 }
 
 function normalizeSyncBufferLimit(value: number | undefined): number {
@@ -257,6 +308,7 @@ export class RemoteShellProxy {
   private _warnedSyncBufferOverflow = false;
   private _logger: Logger;
   private _maxDepth: number;
+  private _throwPolicy: ThrowEnvelopePolicy;
 
   constructor(
     core: EventTarget,
@@ -267,6 +319,13 @@ export class RemoteShellProxy {
     this._transport = transport;
     this._maxSyncUpdateBuffer = normalizeSyncBufferLimit(options.maxSyncUpdateBuffer);
     this._maxDepth = normalizeMaxDepth(options.maxDepth, "RemoteShellProxy");
+    // Strict `=== true`: an opt-in to disclosure is not inferred from a
+    // truthy non-boolean (a config string, a stray `1`).
+    this._throwPolicy = {
+      includeStack: options.includeStack === true,
+      includeCause: options.includeCause === true,
+      maxDepth: this._maxDepth,
+    };
     this._logger = resolveLogger(options.logger);
 
     const ctor = core.constructor as { wcBindable?: WcBindableDeclaration };
@@ -281,21 +340,21 @@ export class RemoteShellProxy {
     // fast at construction instead.
     for (const input of this._declaration.inputs ?? []) {
       if (isReservedRemoteName(input.name)) {
-        throw new Error(
+        throw createReservedNameError(
           `RemoteShellProxy: input name "${input.name}" is reserved and cannot be assigned remotely`,
         );
       }
     }
     for (const property of this._declaration.properties) {
       if (isReservedRemoteName(property.name)) {
-        throw new Error(
+        throw createReservedNameError(
           `RemoteShellProxy: property name "${property.name}" is reserved on the wire protocol and its sync/update messages would be dropped`,
         );
       }
     }
     for (const command of this._declaration.commands ?? []) {
       if (isReservedRemoteName(command.name)) {
-        throw new Error(
+        throw createReservedNameError(
           `RemoteShellProxy: command name "${command.name}" is reserved on the wire protocol and its cmd messages would be dropped`,
         );
       }
@@ -566,7 +625,7 @@ export class RemoteShellProxy {
         this._safeSend({
           type: "throw",
           id,
-          error: serializeThrownError(err, this._maxDepth),
+          error: serializeThrownError(err, this._throwPolicy),
         }, `throw response for ${context}`);
         return;
       }
@@ -639,7 +698,7 @@ export class RemoteShellProxy {
             this._safeSend({
               type: "throw",
               id,
-              error: serializeThrownError(err, this._maxDepth),
+              error: serializeThrownError(err, this._throwPolicy),
             }, `throw response for ${context}`);
           });
       } else {
@@ -649,7 +708,7 @@ export class RemoteShellProxy {
       this._safeSend({
         type: "throw",
         id,
-        error: serializeThrownError(err, this._maxDepth),
+        error: serializeThrownError(err, this._throwPolicy),
       }, `throw response for ${context}`);
     }
   }

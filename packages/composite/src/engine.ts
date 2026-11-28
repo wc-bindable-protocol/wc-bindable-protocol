@@ -68,6 +68,8 @@ interface PlanCommand {
   sourceId: string;
   sourceName: string;
   async?: boolean;
+  /** The source command's `requires`, rewritten to composed names (§ 9). */
+  requires?: string[];
 }
 
 export interface CompositionPlan {
@@ -249,10 +251,26 @@ export function planComposition(
     sourceName: raw.sourceName,
   }));
 
+  // § 9: a source command's `requires` names source members. In the composed
+  // declaration those names either do not exist or belong to another member,
+  // so each one is rewritten to the composed name of that same source member
+  // — the composed property when the shell exposes one, otherwise the composed
+  // input — and a name whose member the shell does not expose is left out.
+  const composedMemberName = (sourceId: string, sourceName: string): string | undefined => {
+    const exposes = (raw: Raw) => raw.sourceId === sourceId && raw.sourceName === sourceName;
+    return (rawProperties.find(exposes) ?? rawInputs.find(exposes))?.composedName;
+  };
+
   const commands: PlanCommand[] = rawCommands.map((raw) => {
     const member = findMember(sourceDecls.get(raw.sourceId)!, "commands", raw.sourceName)! as {
       async?: boolean;
+      requires?: readonly string[];
     };
+    const requires: string[] = [];
+    for (const name of member.requires ?? []) {
+      const composed = composedMemberName(raw.sourceId, name);
+      if (composed !== undefined && !requires.includes(composed)) requires.push(composed);
+    }
     return {
       composedName: raw.composedName,
       sourceId: raw.sourceId,
@@ -260,6 +278,8 @@ export function planComposition(
       // § 9: the async hint is copied straight from the source command
       // descriptor — the shell never infers asynchrony.
       async: member.async,
+      // A hint left with no names is omitted rather than emitted empty.
+      ...(requires.length > 0 ? { requires } : {}),
     };
   });
 
@@ -281,9 +301,11 @@ export function planComposition(
     declaration.inputs = inputs.map((i) => ({ name: i.composedName }));
   }
   if (commands.length > 0) {
-    declaration.commands = commands.map((c) =>
-      c.async !== undefined ? { name: c.composedName, async: c.async } : { name: c.composedName },
-    );
+    declaration.commands = commands.map((c) => ({
+      name: c.composedName,
+      ...(c.async !== undefined ? { async: c.async } : {}),
+      ...(c.requires !== undefined ? { requires: Object.freeze([...c.requires]) } : {}),
+    }));
   }
 
   // § 11: freeze so the declaration cannot drift once observable.

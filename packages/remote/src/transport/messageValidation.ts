@@ -22,12 +22,26 @@ export const RESERVED_REMOTE_NAMES: ReadonlySet<string> = new Set([
   "constructor",
 ]);
 
+/**
+ * SPEC-extensions.md § Reserved names, rule 1: the wire namespace. A name is
+ * reserved when its first 13 characters match this prefix, compared
+ * case-insensitively.
+ */
+const RESERVED_REMOTE_NAME_PREFIX = "@wc-bindable/";
+
+/**
+ * The normative minimum of § Reserved names: the `@wc-bindable/` prefix
+ * (rule 1) and the exact prototype-pollution names (rule 2).
+ */
 export function isReservedRemoteName(name: string): boolean {
-  return RESERVED_REMOTE_NAMES.has(name);
+  return (
+    RESERVED_REMOTE_NAMES.has(name) ||
+    name.slice(0, RESERVED_REMOTE_NAME_PREFIX.length).toLowerCase() === RESERVED_REMOTE_NAME_PREFIX
+  );
 }
 
 function isValidRemoteName(value: unknown): value is string {
-  return isNonEmptyString(value) && !RESERVED_REMOTE_NAMES.has(value);
+  return isNonEmptyString(value) && !isReservedRemoteName(value);
 }
 
 function isServerSyncValues(value: unknown): value is Record<string, unknown> {
@@ -37,7 +51,7 @@ function isServerSyncValues(value: unknown): value is Record<string, unknown> {
   // mutates its prototype. Reject reserved names here so the whole sync frame
   // is dropped before it reaches the proxy's cache writes.
   for (const key of Object.keys(value)) {
-    if (RESERVED_REMOTE_NAMES.has(key)) return false;
+    if (isReservedRemoteName(key)) return false;
   }
   return true;
 }

@@ -18,6 +18,15 @@ import { type JsonValueResult, normalizeMaxDepth, toJsonArguments, toJsonValue }
 const DEFAULT_PENDING_TIMEOUT_MS = 30_000;
 
 /**
+ * MUST-level default per SPEC-extensions.md § Message types — client → server
+ * → "Consumer-side `sync` response timeout". Configurable via `syncTimeoutMs`.
+ */
+const DEFAULT_SYNC_TIMEOUT_MS = 30_000;
+
+/** `setTimeout` keeps its delay in a signed 32-bit integer; a larger delay fires at once. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/**
  * MUST-level default per SPEC-extensions.md § Pre-sync call state machine
  * → "Pre-sync queue depth bound (MUST)". Bounds the producer-controlled
  * latency surface: an unresponsive producer that never sends `sync` cannot
@@ -41,35 +50,53 @@ export interface RemoteCoreProxyOptions {
    * the first `sync` response (see SPEC-extensions.md § Pre-sync call state
    * machine). When a new call would push the queue past this count, it
    * rejects with an `error.code === "WC_BINDABLE_PRE_SYNC_QUEUE_FULL"`
-   * error and the in-queue entries are NOT evicted. Defaults to
-   * `DEFAULT_MAX_PRE_SYNC_QUEUE` (1 024). MUST be a positive integer if
-   * provided. Only used when `preSyncBehavior` is `"queue"` (default).
+   * error and the in-queue entries are NOT evicted; a fire-and-forget
+   * `set` that would exceed it throws the same error synchronously. Defaults
+   * to `DEFAULT_MAX_PRE_SYNC_QUEUE` (1 024). MUST be a positive integer if
+   * provided. Only used when `preSyncBehavior` is `"queue"` (the default).
    */
   maxPreSyncQueue?: number;
   /**
-   * **Conformance switch — pre-sync `setWithAck` / `invoke` behavior.**
+   * **Conformance switch — what a call made before the first `sync`
+   * response does.**
    *
-   * - `"eager"` (default in 0.7.x for backward compatibility; **NON-conformant**
-   *   per SPEC-extensions.md § Pre-sync call state machine MUST): calls
-   *   are dispatched immediately, before the `setAck` capability is known.
-   *   A `setWithAck` against a producer that ends up advertising
-   *   `setAck: false` rejects with `WC_BINDABLE_SET_ACK_UNSUPPORTED` when
-   *   the sync response arrives (`_rejectUnsupportedSetAckPending`).
-   *   This is the legacy 0.6.x behavior — it is documented as a known
-   *   conformance divergence (see [packages/remote/README.md § Known
-   *   conformance divergences] and [CONFORMANCE.md vector 17 / vector 38]).
-   * - `"queue"` (opt-in conformant behavior; **planned default in 0.8.0**):
-   *   the same calls are queued onto `_preSyncQueue` and replayed in
-   *   caller order after the first `sync` response arrives. `setWithAck`
-   *   against a `setAck: false` producer rejects locally without ever
-   *   reaching the wire. Recommended for new code that wants the spec
-   *   contract today.
+   * - `"queue"` (the default; SPEC-extensions.md § Pre-sync call state
+   *   machine): `set` / `setWithAck` / `invoke` are held on one queue and
+   *   sent in caller order once the `sync` response has been processed. A
+   *   `setWithAck` against a producer that turns out not to advertise
+   *   `setAck` rejects locally and never reaches the wire. The wait is
+   *   bounded by `syncTimeoutMs`, the queue by `maxPreSyncQueue`.
+   * - `"eager"` (**non-conformant**, kept for callers that depend on the
+   *   pre-0.11 behavior): every call is sent at once, before the `setAck`
+   *   capability is known. A `setWithAck` sent this way to a producer that
+   *   ends up advertising `setAck: false` rejects with
+   *   `WC_BINDABLE_SET_ACK_UNSUPPORTED` when the `sync` response arrives —
+   *   after the producer may already have applied it.
    *
-   * The default flips to `"queue"` in 0.8.0; this option will be removed
-   * in 1.0. Document the choice in any public API surface that wraps
+   * `"eager"` and this option are scheduled for removal in 1.0. Say which
+   * mode you chose in any public API surface that wraps
    * `createRemoteCoreProxy`.
    */
   preSyncBehavior?: "queue" | "eager";
+  /**
+   * Wall-clock deadline, in milliseconds, for the producer's `sync` response
+   * (SPEC-extensions.md § Message types — client → server → "Consumer-side
+   * `sync` response timeout"). It is armed every time a transport is
+   * attached — at construction and on `reconnect()` — and cleared when the
+   * `sync` response arrives.
+   *
+   * If it elapses first, the proxy treats the silence as a wire-protocol
+   * failure: every pending and queued call rejects in caller order with
+   * `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`, the proxy enters
+   * TerminalFailure (later calls fail with `WC_BINDABLE_TERMINAL_FAILURE`
+   * until `reconnect()`), and the transport is disposed.
+   *
+   * This is the only bound on a call made with `timeoutMs: 0` before the
+   * `sync` response, so it cannot be switched off. Defaults to 30 000. MUST be
+   * a positive finite number if provided; a slow producer is accommodated by
+   * raising it.
+   */
+  syncTimeoutMs?: number;
   /**
    * Logger used for diagnostic output (ignored-sync-value warnings,
    * unknown-response warnings, etc.). Defaults to `console.warn` /
@@ -107,24 +134,6 @@ function normalizePreSyncQueueLimit(value: number | undefined): number {
   return value;
 }
 
-function createAbortError(signal: AbortSignal): unknown {
-  if (signal.reason !== undefined) {
-    return signal.reason;
-  }
-  if (typeof DOMException !== "undefined") {
-    return new DOMException("This operation was aborted", "AbortError");
-  }
-  const error = new Error("This operation was aborted");
-  error.name = "AbortError";
-  return error;
-}
-
-function createTimeoutError(operation: string, timeoutMs: number): Error {
-  const error = new Error(`RemoteCoreProxy: ${operation} timed out after ${timeoutMs}ms`);
-  error.name = "TimeoutError";
-  return error;
-}
-
 /**
  * Build an Error with a machine-readable `code` field set to one of the
  * normatively-registered values in SPEC-extensions.md § Error envelope.
@@ -134,6 +143,79 @@ function createCodedError(code: string, message: string): Error {
   const error = new Error(message) as Error & { code?: string };
   error.code = code;
   return error;
+}
+
+/**
+ * Code for the one locally-synthesized rejection the registry has no entry
+ * for: the `maxPendingInvocations` admission limit, which is this
+ * implementation's own option. Implementation-namespaced, because the
+ * `WC_BINDABLE_` prefix is reserved for the registry (§ Error envelope).
+ */
+export const PENDING_LIMIT_ERROR_CODE = "WCB_REMOTE_PENDING_LIMIT";
+
+/**
+ * Abort rejection (SPEC-extensions.md § Error envelope, emission site B):
+ * always a new `AbortError`-shaped Error carrying `WC_BINDABLE_ABORTED`.
+ * The signal's `reason` becomes its `cause` and is never the rejection
+ * value itself — a reason is whatever the caller passed to `abort()`, and
+ * the default one is a DOMException whose legacy numeric `code` (20) would
+ * sit where the registry code belongs.
+ */
+function normalizeSyncTimeoutMs(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_SYNC_TIMEOUT_MS;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw new Error(
+      "RemoteCoreProxy: syncTimeoutMs must be a positive finite number or omitted",
+    );
+  }
+  return Math.min(value, MAX_TIMER_DELAY_MS);
+}
+
+function createAbortError(signal: AbortSignal, operation: string): Error {
+  const error = createCodedError("WC_BINDABLE_ABORTED", `RemoteCoreProxy: ${operation} was aborted`);
+  error.name = "AbortError";
+  if (signal.reason !== undefined) {
+    defineCause(error, signal.reason);
+  }
+  return error;
+}
+
+function createTimeoutError(operation: string, timeoutMs: number): Error {
+  const error = createCodedError(
+    "WC_BINDABLE_TIMEOUT",
+    `RemoteCoreProxy: ${operation} timed out after ${timeoutMs}ms`,
+  );
+  error.name = "TimeoutError";
+  return error;
+}
+
+/**
+ * The transport is gone (closed, or `send` threw). `cause` keeps the
+ * transport's own error when there is one; `code` is what callers branch on.
+ */
+function createTerminalFailureError(message: string, cause?: unknown): Error {
+  const error = createCodedError("WC_BINDABLE_TERMINAL_FAILURE", message);
+  if (cause !== undefined) {
+    defineCause(error, cause);
+  }
+  return error;
+}
+
+function createPreSyncQueueFullError(maxPreSyncQueue: number): Error {
+  return createCodedError(
+    "WC_BINDABLE_PRE_SYNC_QUEUE_FULL",
+    `RemoteCoreProxy: pre-sync queue exceeded maxPreSyncQueue=${maxPreSyncQueue}; ` +
+      "the in-queue entries are preserved per SPEC-extensions.md MUST. " +
+      "Either wait for the sync response to drain the queue, raise maxPreSyncQueue " +
+      "on createRemoteCoreProxy(), or stop optimistic-bursting before the handshake.",
+  );
+}
+
+function createSetAckUnsupportedError(): Error {
+  return createCodedError(
+    "WC_BINDABLE_SET_ACK_UNSUPPORTED",
+    "RemoteCoreProxy: remote server does not support setWithAck(); use set() or upgrade the server",
+  );
 }
 
 /**
@@ -192,9 +274,13 @@ function normalizeTimeoutMs(options?: RemoteRequestOptions): number | null {
     return null;
   }
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
-    throw new RangeError(
+    // § AckOptions: `RangeError`-shaped, and coded like every other error
+    // the proxy builds from a known protocol condition.
+    const error = new RangeError(
       "RemoteCoreProxy: timeoutMs must be a non-negative finite number; use 0 to disable the timeout",
-    );
+    ) as RangeError & { code?: string };
+    error.code = "WC_BINDABLE_INVALID_ACK_OPTIONS";
+    throw error;
   }
   return timeoutMs;
 }
@@ -224,13 +310,14 @@ function isRemoteSerializedError(value: unknown): value is RemoteSerializedError
  * One queued pre-sync call. The proxy uses this between transport attach
  * and the first received `sync` response so that `setWithAck` / `invoke`
  * never reach the wire before the `setAck` capability is known and the
- * fingerprint has been compared. See SPEC-extensions.md § Pre-sync call
- * state machine.
+ * fingerprint has been compared. Fire-and-forget `set` shares the queue so
+ * the wire order equals the caller's order across all three. See
+ * SPEC-extensions.md § Pre-sync call state machine.
  */
 type PreSyncQueueEntry = {
-  kind: "set-ack" | "invoke";
+  kind: "set-ack" | "invoke" | "set";
   name: string;
-  /** Present for `set-ack` entries: the validated copy made at the call site. */
+  /** Present for `set-ack` and `set` entries: the validated copy made at the call site. */
   value?: unknown;
   /** Present for `invoke` entries. */
   args?: unknown[];
@@ -341,24 +428,30 @@ export class RemoteCoreProxy extends EventTarget {
   private _maxDepth: number;
   private _maxPendingInvocations: number;
   private _maxPreSyncQueue: number;
+  private _syncTimeoutMs: number;
   /**
-   * When `"eager"`, pre-sync `setWithAck` / `invoke` skip the queue and
-   * dispatch immediately (0.6.x legacy behavior). When `"queue"` (default),
-   * they queue per SPEC-extensions.md § Pre-sync call state machine MUST.
+   * The outstanding `sync` request's deadline, or `null` when no `sync`
+   * response is awaited (it arrived, or the transport is gone).
+   */
+  private _syncTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * When `"queue"` (default), pre-sync `set` / `setWithAck` / `invoke`
+   * queue per SPEC-extensions.md § Pre-sync call state machine. When
+   * `"eager"`, they skip the queue and are sent at once (legacy behavior).
    */
   private _preSyncBehavior: "queue" | "eager";
   private _logger: Logger;
   /**
    * True between transport attach and the first received `sync` response on
-   * that transport. Reset to true on every reconnect. While true,
-   * `setWithAck` / `setWithAckOptions` / `invoke` / `invokeWithOptions`
-   * queue onto `_preSyncQueue` instead of issuing wire traffic
-   * immediately, per the MUST in SPEC-extensions.md § Pre-sync call state
-   * machine.
+   * that transport. Reset to true on every reconnect. While true — and
+   * unless `preSyncBehavior` is `"eager"` — `set` / `setWithAck` /
+   * `setWithAckOptions` / `invoke` / `invokeWithOptions` queue onto
+   * `_preSyncQueue` instead of issuing wire traffic immediately, per
+   * SPEC-extensions.md § Pre-sync call state machine.
    */
   private _isPreSync = false;
   /**
-   * FIFO queue of pre-sync `setWithAck` / `invoke` calls waiting for the
+   * FIFO queue of pre-sync `set` / `setWithAck` / `invoke` calls waiting for the
    * first `sync` response. Drained in caller order when the response
    * arrives (and replayed with the appropriate disposition per setAck
    * capability). Drained-and-rejected on terminal failure before sync.
@@ -383,12 +476,12 @@ export class RemoteCoreProxy extends EventTarget {
     this._commands = new Set((declaration.commands ?? []).map((command) => command.name));
     this._maxPendingInvocations = normalizePendingLimit(options.maxPendingInvocations);
     this._maxPreSyncQueue = normalizePreSyncQueueLimit(options.maxPreSyncQueue);
+    this._syncTimeoutMs = normalizeSyncTimeoutMs(options.syncTimeoutMs);
     this._maxDepth = normalizeMaxDepth(options.maxDepth, "RemoteCoreProxy");
-    // Default is "eager" in 0.7.x for backward compatibility with the 0.6.x
-    // optimistic-send behavior; the planned 0.8.0 release flips this to
-    // "queue" to match the SPEC-extensions.md § Pre-sync call state machine MUST.
-    // Document this choice explicitly in any wrapper API.
-    this._preSyncBehavior = options.preSyncBehavior ?? "eager";
+    // "queue" is the conformant behavior (SPEC-extensions.md § Pre-sync call
+    // state machine). Anything other than an explicit "eager" gets it, so a
+    // misspelled option cannot silently select the non-conformant path.
+    this._preSyncBehavior = options.preSyncBehavior === "eager" ? "eager" : "queue";
     this._logger = resolveLogger(options.logger);
     this._localFingerprint = buildDeclarationFingerprint(declaration);
 
@@ -405,6 +498,28 @@ export class RemoteCoreProxy extends EventTarget {
     const checked = toJsonValue(value, "value", this._maxDepth);
     if (!checked.ok) {
       throw createInvalidJsonValueError(`set("${name}") value`, value, checked);
+    }
+    // Pre-sync, a fire-and-forget set waits on the same queue as the
+    // id-bearing calls (§ Pre-sync call state machine, `set` row): sending it
+    // now would put it on the wire ahead of a `setWithAck` / `invoke` the
+    // caller issued before it. Both validations above have already run, so a
+    // bad name or value still throws here and is never queued.
+    if (this._isPreSync && this._preSyncBehavior === "queue") {
+      if (this._preSyncQueue.length >= this._maxPreSyncQueue) {
+        throw createPreSyncQueueFullError(this._maxPreSyncQueue);
+      }
+      this._preSyncQueue.push({
+        kind: "set",
+        name,
+        value: checked.value,
+        options: undefined,
+        timeoutContext: `set("${name}")`,
+        // Nobody awaits a fire-and-forget set, and it holds no listeners.
+        resolve: () => {},
+        reject: () => {},
+        cleanup: () => {},
+      });
+      return;
     }
     const message: ClientMessage = { type: "set", name, value: checked.value };
     try {
@@ -436,7 +551,7 @@ export class RemoteCoreProxy extends EventTarget {
     const transport = this._transport;
     if (!transport) {
       /* v8 ignore next -- reaching transport=null without a recorded connection error requires mutating private state */
-      return Promise.reject(this._connectionError ?? new Error("Transport closed"));
+      return Promise.reject(this._connectionError ?? createTerminalFailureError("Transport closed"));
     }
     const context = `setWithAck("${name}")`;
     const checked = toJsonValue(value, "value", this._maxDepth);
@@ -447,22 +562,18 @@ export class RemoteCoreProxy extends EventTarget {
     // setAck capability is known only after the first `sync` response.
     // Per SPEC-extensions.md § Pre-sync call state machine MUST, pre-sync
     // `setWithAck` MUST queue instead of fast-rejecting on a capability we
-    // have not learned yet — the conformant behavior is gated behind
-    // `preSyncBehavior: "queue"` (the planned 0.8.0 default). The 0.7.x
-    // default `"eager"` preserves the legacy optimistic-send behavior.
+    // have not learned yet. `preSyncBehavior: "eager"` opts out and keeps the
+    // legacy optimistic send.
     if (this._isPreSync && this._preSyncBehavior === "queue") {
       return this._enqueuePreSync<void>("set-ack", name, wireValue, undefined, options, context);
     }
     if (this._setAckSupported === false) {
-      return Promise.reject(createCodedError(
-        "WC_BINDABLE_SET_ACK_UNSUPPORTED",
-        "RemoteCoreProxy: remote server does not support setWithAck(); use set() or upgrade the server",
-      ));
+      return Promise.reject(createSetAckUnsupportedError());
     }
 
     const signal = options.signal;
     if (signal?.aborted) {
-      return Promise.reject(createAbortError(signal));
+      return Promise.reject(createAbortError(signal, context));
     }
 
     return this._createPendingRequest<void>(
@@ -550,18 +661,17 @@ export class RemoteCoreProxy extends EventTarget {
     const wireArgs = checked.value as unknown[];
     // Per SPEC-extensions.md § Pre-sync call state machine MUST, pre-sync
     // `invoke` MUST queue alongside `setWithAck` so caller-order FIFO is
-    // preserved across mixed traffic. Gated behind `preSyncBehavior: "queue"`
-    // (planned 0.8.0 default); 0.7.x defaults to `"eager"` legacy behavior.
+    // preserved across mixed traffic. `preSyncBehavior: "eager"` opts out.
     if (this._isPreSync && this._preSyncBehavior === "queue") {
       return this._enqueuePreSync<unknown>("invoke", name, undefined, wireArgs, options, `invoke("${name}")`);
     }
     const transport = this._transport;
     if (!transport) {
-      return Promise.reject(this._connectionError ?? new Error("Transport closed"));
+      return Promise.reject(this._connectionError ?? createTerminalFailureError("Transport closed"));
     }
     const signal = options?.signal;
     if (signal?.aborted) {
-      return Promise.reject(createAbortError(signal));
+      return Promise.reject(createAbortError(signal, `invoke("${name}")`));
     }
 
     return this._createPendingRequest<unknown>(
@@ -592,7 +702,8 @@ export class RemoteCoreProxy extends EventTarget {
         return;
       }
       if (this._pending.size >= this._maxPendingInvocations) {
-        reject(new Error(
+        reject(createCodedError(
+          PENDING_LIMIT_ERROR_CODE,
           `RemoteCoreProxy: pending invocations exceeded maxPendingInvocations=${this._maxPendingInvocations}`,
         ));
         return;
@@ -614,7 +725,7 @@ export class RemoteCoreProxy extends EventTarget {
         if (!pending) return;
         this._pending.delete(id);
         pending.cleanup();
-        pending.reject(createAbortError(signal!));
+        pending.reject(createAbortError(signal!, timeoutContext));
       };
       const onTimeout = () => {
         const pending = this._pending.get(id);
@@ -669,13 +780,7 @@ export class RemoteCoreProxy extends EventTarget {
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (this._preSyncQueue.length >= this._maxPreSyncQueue) {
-        reject(createCodedError(
-          "WC_BINDABLE_PRE_SYNC_QUEUE_FULL",
-          `RemoteCoreProxy: pre-sync queue exceeded maxPreSyncQueue=${this._maxPreSyncQueue}; ` +
-            "the in-queue entries are preserved per SPEC-extensions.md MUST. " +
-            "Either wait for the sync response to drain the queue, raise maxPreSyncQueue " +
-            "on createRemoteCoreProxy(), or stop optimistic-bursting before the handshake.",
-        ));
+        reject(createPreSyncQueueFullError(this._maxPreSyncQueue));
         return;
       }
       // Validate timeoutMs at the call site so an invalid value surfaces as
@@ -689,7 +794,7 @@ export class RemoteCoreProxy extends EventTarget {
       }
       const signal = options?.signal;
       if (signal?.aborted) {
-        reject(createAbortError(signal));
+        reject(createAbortError(signal, timeoutContext));
         return;
       }
 
@@ -710,7 +815,7 @@ export class RemoteCoreProxy extends EventTarget {
       const onAbort = () => {
         cleanup();
         /* v8 ignore next -- abort handler only fires while still queued; signal is non-null on this code path */
-        reject(createAbortError(signal!));
+        reject(createAbortError(signal!, timeoutContext));
       };
       const onTimeout = () => {
         cleanup();
@@ -752,8 +857,10 @@ export class RemoteCoreProxy extends EventTarget {
    *   terminal — same lifecycle as a post-sync `setWithAck`.
    * - `invoke` is dispatched as a `cmd` regardless of `setAck` (its
    *   semantics do not depend on the capability).
+   * - a fire-and-forget `set` is sent as an id-less `set`, also regardless
+   *   of `setAck`.
    *
-   * Per-caller FIFO is preserved across mixed `set-ack` + `invoke` traffic.
+   * Per-caller FIFO is preserved across mixed `set` + `set-ack` + `invoke` traffic.
    * After this method returns the proxy is in steady-state and new calls
    * skip the queue path entirely.
    */
@@ -766,14 +873,37 @@ export class RemoteCoreProxy extends EventTarget {
       // Tear down the pre-sync abort / timeout listeners — `_createPendingRequest`
       // will install its own for the post-drain pending entry.
       entry.cleanup();
+      if (entry.kind === "set") {
+        this._sendDrainedSet(entry);
+        continue;
+      }
       if (entry.kind === "set-ack" && !setAckSupported) {
-        entry.reject(createCodedError(
-          "WC_BINDABLE_SET_ACK_UNSUPPORTED",
-          "RemoteCoreProxy: remote server does not support setWithAck(); use set() or upgrade the server",
-        ));
+        entry.reject(createSetAckUnsupportedError());
         continue;
       }
       this._dispatchDrainedEntry(entry);
+    }
+  }
+
+  /**
+   * Send a queued fire-and-forget `set`. There is no caller to report to:
+   * if an earlier entry's send already took the transport down, the set is
+   * dropped — the at-most-once outcome `set()` always had.
+   */
+  private _sendDrainedSet(entry: PreSyncQueueEntry): void {
+    const transport = this._transport;
+    if (!transport) return;
+    const message: ClientMessage = { type: "set", name: entry.name, value: entry.value };
+    try {
+      transport.send(message);
+    } catch (err) {
+      if (!canSerializeClientMessage(message)) {
+        this._logger.warn(
+          `RemoteCoreProxy: dropped queued ${entry.timeoutContext}: the value could not be serialized in this runtime (resource limit)`,
+        );
+        return;
+      }
+      this._handleSendFailure(transport, err);
     }
   }
 
@@ -789,7 +919,7 @@ export class RemoteCoreProxy extends EventTarget {
       // fallback. The standard terminal paths drain the queue with the
       // terminal error before this branch can fire under normal flow.
       /* v8 ignore next 2 */
-      entry.reject(this._connectionError ?? this._disposedError ?? new Error("Transport closed"));
+      entry.reject(this._connectionError ?? this._disposedError ?? createTerminalFailureError("Transport closed"));
       return;
     }
     // Queue entries hold the validated copy made at the call site, so a
@@ -801,7 +931,7 @@ export class RemoteCoreProxy extends EventTarget {
       this._sendPending(transport, message, id, entry.timeoutContext);
     };
     const pending = this._createPendingRequest<unknown>(
-      entry.kind,
+      entry.kind === "invoke" ? "invoke" : "set-ack",
       entry.options,
       entry.timeoutContext,
       dispatcher,
@@ -849,6 +979,7 @@ export class RemoteCoreProxy extends EventTarget {
     this._connectionError = error;
     this._transport = null;
     this._transportGeneration++;
+    this._clearSyncTimer();
     this._rejectPending(error);
     // Drain any pre-sync queue with the same coded error so callers
     // awaiting a queued setWithAck/invoke get a deterministic rejection
@@ -861,12 +992,10 @@ export class RemoteCoreProxy extends EventTarget {
     /* v8 ignore next -- late close callbacks after dispose are intentionally ignored */
     if (this._disposedError) return;
     const transport = this._transport;
-    this._connectionError = createCodedError(
-      "WC_BINDABLE_TERMINAL_FAILURE",
-      "Transport closed",
-    );
+    this._connectionError = createTerminalFailureError("Transport closed");
     this._transport = null;
     this._transportGeneration++;
+    this._clearSyncTimer();
     this._rejectPending(this._connectionError);
     this._rejectPreSyncQueue(this._connectionError);
     this._disposeTransport(transport);
@@ -882,19 +1011,25 @@ export class RemoteCoreProxy extends EventTarget {
     * proxy permanently stuck — reconnect() would refuse because _transport is
     * still set.
    *
-   * Returns the normalized Error so callers can throw it synchronously.
-   * Safe to call when the proxy has already been disposed or when another
-   * transport has since been attached — in both cases this is a no-op.
+   * Returns the `WC_BINDABLE_TERMINAL_FAILURE`-coded Error — the transport's
+   * own error is its `cause` — so callers can throw it synchronously. Pending
+   * work drains with the same error, and later calls reject with it until
+   * `reconnect()`. Safe to call when the proxy has already been disposed or
+   * when another transport has since been attached — in both cases this is a
+   * no-op.
    */
   private _handleSendFailure(transport: ClientTransport, err: unknown): Error {
-    /* v8 ignore start -- these defensive branches require malformed runtime throws or stale private-state races */
-    const error = err instanceof Error ? err : new Error(String(err));
     if (this._disposedError) return this._disposedError;
+    const error = createTerminalFailureError(
+      `RemoteCoreProxy: transport send failed: ${safeStringFrom(() => (err instanceof Error ? err.message : err), "unknown error")}`,
+      err,
+    );
+    /* v8 ignore next -- a send failure on a transport that is no longer the active one requires a stale private-state race */
     if (this._transport !== transport) return error;
-    /* v8 ignore stop */
     this._connectionError = error;
     this._transport = null;
     this._transportGeneration++;
+    this._clearSyncTimer();
     this._rejectPending(error);
     this._rejectPreSyncQueue(error);
     this._disposeTransport(transport);
@@ -937,7 +1072,7 @@ export class RemoteCoreProxy extends EventTarget {
     }
     if (!this._transport) {
       /* v8 ignore next -- reaching transport=null without a recorded connection error requires mutating private state */
-      throw this._connectionError ?? new Error("Transport closed");
+      throw this._connectionError ?? createTerminalFailureError("Transport closed");
     }
     return this._transport;
   }
@@ -999,7 +1134,8 @@ export class RemoteCoreProxy extends EventTarget {
 
   /**
    * Tear the proxy down because a wire-protocol-level condition forces
-   * TerminalFailure (currently: fingerprint `protocol` mismatch). Pending
+   * TerminalFailure (a fingerprint `protocol` mismatch, or no `sync`
+   * response within `syncTimeoutMs`). Pending
    * entries reject in caller order with the supplied `triggerError`
    * (carrying the trigger code per SPEC-extensions.md § Error envelope —
    * e.g. `WC_BINDABLE_PROTOCOL_ERROR`); subsequent `set` / `setWithAck` /
@@ -1026,15 +1162,14 @@ export class RemoteCoreProxy extends EventTarget {
     this._connectionError = terminalError;
     this._transport = null;
     this._transportGeneration++;
+    this._clearSyncTimer();
     this._rejectPending(triggerError);
     this._rejectPreSyncQueue(triggerError);
     this._disposeTransport(transport);
   }
 
   private _rejectUnsupportedSetAckPending(): void {
-    const error = new Error(
-      "RemoteCoreProxy: remote server does not support setWithAck(); use set() or upgrade the server",
-    );
+    const error = createSetAckUnsupportedError();
 
     for (const [id, pending] of this._pending) {
       if (pending.kind !== "set-ack") continue;
@@ -1050,10 +1185,11 @@ export class RemoteCoreProxy extends EventTarget {
     this._connectionError = null;
     this._setAckSupported = null;
     this._fingerprintMismatchWarned = false;
-    // Fresh transport → fresh PreSync window. Any setWithAck / invoke
-    // called between now and the first received `sync` response on this
-    // transport will be queued onto `_preSyncQueue` (or rejected with
-    // WC_BINDABLE_PRE_SYNC_QUEUE_FULL when the bound is reached).
+    // Fresh transport → fresh PreSync window. Unless the proxy is in
+    // "eager" mode, any set / setWithAck / invoke called between now and
+    // the first received `sync` response on this transport is queued onto
+    // `_preSyncQueue` (or refused with WC_BINDABLE_PRE_SYNC_QUEUE_FULL when
+    // the bound is reached).
     this._isPreSync = true;
 
     transport.onMessage((msg) => {
@@ -1067,6 +1203,9 @@ export class RemoteCoreProxy extends EventTarget {
       this._handleClose();
     });
 
+    // Armed before the send: a transport may deliver the `sync` response
+    // from inside `send()`, and that response has to find a timer to clear.
+    this._armSyncTimer(generation);
     try {
       transport.send({ type: "sync" });
     } catch (err) {
@@ -1074,11 +1213,40 @@ export class RemoteCoreProxy extends EventTarget {
     }
   }
 
+  /**
+   * Start the deadline for the `sync` request this transport is about to
+   * carry (SPEC-extensions.md § Message types — client → server →
+   * "Consumer-side `sync` response timeout"). Without it a producer that
+   * never answers leaves the proxy in PreSync indefinitely, and a call made
+   * with `timeoutMs: 0` never settles.
+   */
+  private _armSyncTimer(generation: number): void {
+    this._clearSyncTimer();
+    const timeoutMs = this._syncTimeoutMs;
+    this._syncTimer = setTimeout(() => {
+      this._syncTimer = null;
+      /* v8 ignore next -- every path that drops or replaces the transport clears this timer first */
+      if (generation !== this._transportGeneration) return;
+      this._terminate(createCodedError(
+        "WC_BINDABLE_PROTOCOL_ERROR",
+        `RemoteCoreProxy: the producer did not answer the sync request within syncTimeoutMs=${timeoutMs}ms`,
+      ));
+    }, timeoutMs);
+  }
+
+  private _clearSyncTimer(): void {
+    if (this._syncTimer === null) return;
+    clearTimeout(this._syncTimer);
+    this._syncTimer = null;
+  }
+
   private _handleMessage(msg: ServerMessage): void {
     /* v8 ignore next -- late messages after dispose are intentionally ignored */
     if (this._disposedError) return;
     switch (msg.type) {
       case "sync": {
+        // The awaited response is here, whatever it turns out to say.
+        this._clearSyncTimer();
         // Compare the declaration fingerprint **before** any other sync
         // processing. A `protocol` axis disagreement is a breaking-
         // compatibility boundary (SPEC.md § Versioning) and the spec
@@ -1330,7 +1498,9 @@ export function createRemoteCoreProxy(
   transport: ClientTransport,
   options?: RemoteCoreProxyOptions,
 ): RemoteCoreProxy {
-  // Two separate reasons a declared name must be rejected here:
+  // Two separate reasons a declared name must be rejected here — both are
+  // reserved-name rejections and carry `WC_BINDABLE_RESERVED_NAME`
+  // (SPEC-extensions.md § Reserved names; CONFORMANCE.md vectors 15 and 20):
   //   1. RESERVED_PROXY_MEMBER_NAMES — shadowed by the Proxy target, would
   //      break bind()/isWcBindable() / input / command routing locally.
   //   2. isReservedRemoteName — the wire validator drops messages carrying
@@ -1339,12 +1509,14 @@ export function createRemoteCoreProxy(
   //      hole where all traffic is silently discarded. Fail fast instead.
   for (const p of declaration.properties) {
     if (RESERVED_PROXY_MEMBER_NAMES.has(p.name)) {
-      throw new Error(
+      throw createCodedError(
+        "WC_BINDABLE_RESERVED_NAME",
         `RemoteCoreProxy: property name "${p.name}" collides with a reserved EventTarget/proxy member and would break bind()/isWcBindable()`,
       );
     }
     if (isReservedRemoteName(p.name)) {
-      throw new Error(
+      throw createCodedError(
+        "WC_BINDABLE_RESERVED_NAME",
         `RemoteCoreProxy: property name "${p.name}" is reserved on the wire protocol and its sync/update messages would be dropped`,
       );
     }
@@ -1352,12 +1524,14 @@ export function createRemoteCoreProxy(
 
   for (const input of declaration.inputs ?? []) {
     if (RESERVED_PROXY_MEMBER_NAMES.has(input.name)) {
-      throw new Error(
+      throw createCodedError(
+        "WC_BINDABLE_RESERVED_NAME",
         `RemoteCoreProxy: input name "${input.name}" collides with a reserved EventTarget/proxy member and would break proxy input access`,
       );
     }
     if (isReservedRemoteName(input.name)) {
-      throw new Error(
+      throw createCodedError(
+        "WC_BINDABLE_RESERVED_NAME",
         `RemoteCoreProxy: input name "${input.name}" is reserved on the wire protocol and its set messages would be dropped`,
       );
     }
@@ -1365,12 +1539,14 @@ export function createRemoteCoreProxy(
 
   for (const command of declaration.commands ?? []) {
     if (RESERVED_PROXY_MEMBER_NAMES.has(command.name)) {
-      throw new Error(
+      throw createCodedError(
+        "WC_BINDABLE_RESERVED_NAME",
         `RemoteCoreProxy: command name "${command.name}" collides with a reserved EventTarget/proxy member and would break proxy command access`,
       );
     }
     if (isReservedRemoteName(command.name)) {
-      throw new Error(
+      throw createCodedError(
+        "WC_BINDABLE_RESERVED_NAME",
         `RemoteCoreProxy: command name "${command.name}" is reserved on the wire protocol and its cmd messages would be dropped`,
       );
     }
