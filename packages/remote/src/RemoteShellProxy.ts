@@ -37,6 +37,16 @@ function createRemoteShellProxyError(message: string, code: string): RemoteSeria
   };
 }
 
+/**
+ * Construction-time reserved-name rejection (SPEC-extensions.md § Reserved
+ * names): thrown, not sent, so it is an `Error` rather than an envelope.
+ */
+function createReservedNameError(message: string): Error {
+  const error = new Error(message) as Error & { code?: string };
+  error.code = "WC_BINDABLE_RESERVED_NAME";
+  return error;
+}
+
 /** SPEC-extensions.md § Message types — client → server: `id` MUST be a non-empty string. */
 function hasWellFormedId(msg: { id?: unknown }): boolean {
   return typeof msg.id === "string" && msg.id.length > 0;
@@ -330,21 +340,21 @@ export class RemoteShellProxy {
     // fast at construction instead.
     for (const input of this._declaration.inputs ?? []) {
       if (isReservedRemoteName(input.name)) {
-        throw new Error(
+        throw createReservedNameError(
           `RemoteShellProxy: input name "${input.name}" is reserved and cannot be assigned remotely`,
         );
       }
     }
     for (const property of this._declaration.properties) {
       if (isReservedRemoteName(property.name)) {
-        throw new Error(
+        throw createReservedNameError(
           `RemoteShellProxy: property name "${property.name}" is reserved on the wire protocol and its sync/update messages would be dropped`,
         );
       }
     }
     for (const command of this._declaration.commands ?? []) {
       if (isReservedRemoteName(command.name)) {
-        throw new Error(
+        throw createReservedNameError(
           `RemoteShellProxy: command name "${command.name}" is reserved on the wire protocol and its cmd messages would be dropped`,
         );
       }

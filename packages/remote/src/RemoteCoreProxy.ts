@@ -107,24 +107,6 @@ function normalizePreSyncQueueLimit(value: number | undefined): number {
   return value;
 }
 
-function createAbortError(signal: AbortSignal): unknown {
-  if (signal.reason !== undefined) {
-    return signal.reason;
-  }
-  if (typeof DOMException !== "undefined") {
-    return new DOMException("This operation was aborted", "AbortError");
-  }
-  const error = new Error("This operation was aborted");
-  error.name = "AbortError";
-  return error;
-}
-
-function createTimeoutError(operation: string, timeoutMs: number): Error {
-  const error = new Error(`RemoteCoreProxy: ${operation} timed out after ${timeoutMs}ms`);
-  error.name = "TimeoutError";
-  return error;
-}
-
 /**
  * Build an Error with a machine-readable `code` field set to one of the
  * normatively-registered values in SPEC-extensions.md § Error envelope.
@@ -134,6 +116,59 @@ function createCodedError(code: string, message: string): Error {
   const error = new Error(message) as Error & { code?: string };
   error.code = code;
   return error;
+}
+
+/**
+ * Code for the one locally-synthesized rejection the registry has no entry
+ * for: the `maxPendingInvocations` admission limit, which is this
+ * implementation's own option. Implementation-namespaced, because the
+ * `WC_BINDABLE_` prefix is reserved for the registry (§ Error envelope).
+ */
+export const PENDING_LIMIT_ERROR_CODE = "WCB_REMOTE_PENDING_LIMIT";
+
+/**
+ * Abort rejection (SPEC-extensions.md § Error envelope, emission site B):
+ * always a new `AbortError`-shaped Error carrying `WC_BINDABLE_ABORTED`.
+ * The signal's `reason` becomes its `cause` and is never the rejection
+ * value itself — a reason is whatever the caller passed to `abort()`, and
+ * the default one is a DOMException whose legacy numeric `code` (20) would
+ * sit where the registry code belongs.
+ */
+function createAbortError(signal: AbortSignal, operation: string): Error {
+  const error = createCodedError("WC_BINDABLE_ABORTED", `RemoteCoreProxy: ${operation} was aborted`);
+  error.name = "AbortError";
+  if (signal.reason !== undefined) {
+    defineCause(error, signal.reason);
+  }
+  return error;
+}
+
+function createTimeoutError(operation: string, timeoutMs: number): Error {
+  const error = createCodedError(
+    "WC_BINDABLE_TIMEOUT",
+    `RemoteCoreProxy: ${operation} timed out after ${timeoutMs}ms`,
+  );
+  error.name = "TimeoutError";
+  return error;
+}
+
+/**
+ * The transport is gone (closed, or `send` threw). `cause` keeps the
+ * transport's own error when there is one; `code` is what callers branch on.
+ */
+function createTerminalFailureError(message: string, cause?: unknown): Error {
+  const error = createCodedError("WC_BINDABLE_TERMINAL_FAILURE", message);
+  if (cause !== undefined) {
+    defineCause(error, cause);
+  }
+  return error;
+}
+
+function createSetAckUnsupportedError(): Error {
+  return createCodedError(
+    "WC_BINDABLE_SET_ACK_UNSUPPORTED",
+    "RemoteCoreProxy: remote server does not support setWithAck(); use set() or upgrade the server",
+  );
 }
 
 /**
@@ -192,9 +227,13 @@ function normalizeTimeoutMs(options?: RemoteRequestOptions): number | null {
     return null;
   }
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
-    throw new RangeError(
+    // § AckOptions: `RangeError`-shaped, and coded like every other error
+    // the proxy builds from a known protocol condition.
+    const error = new RangeError(
       "RemoteCoreProxy: timeoutMs must be a non-negative finite number; use 0 to disable the timeout",
-    );
+    ) as RangeError & { code?: string };
+    error.code = "WC_BINDABLE_INVALID_ACK_OPTIONS";
+    throw error;
   }
   return timeoutMs;
 }
@@ -436,7 +475,7 @@ export class RemoteCoreProxy extends EventTarget {
     const transport = this._transport;
     if (!transport) {
       /* v8 ignore next -- reaching transport=null without a recorded connection error requires mutating private state */
-      return Promise.reject(this._connectionError ?? new Error("Transport closed"));
+      return Promise.reject(this._connectionError ?? createTerminalFailureError("Transport closed"));
     }
     const context = `setWithAck("${name}")`;
     const checked = toJsonValue(value, "value", this._maxDepth);
@@ -454,15 +493,12 @@ export class RemoteCoreProxy extends EventTarget {
       return this._enqueuePreSync<void>("set-ack", name, wireValue, undefined, options, context);
     }
     if (this._setAckSupported === false) {
-      return Promise.reject(createCodedError(
-        "WC_BINDABLE_SET_ACK_UNSUPPORTED",
-        "RemoteCoreProxy: remote server does not support setWithAck(); use set() or upgrade the server",
-      ));
+      return Promise.reject(createSetAckUnsupportedError());
     }
 
     const signal = options.signal;
     if (signal?.aborted) {
-      return Promise.reject(createAbortError(signal));
+      return Promise.reject(createAbortError(signal, context));
     }
 
     return this._createPendingRequest<void>(
@@ -557,11 +593,11 @@ export class RemoteCoreProxy extends EventTarget {
     }
     const transport = this._transport;
     if (!transport) {
-      return Promise.reject(this._connectionError ?? new Error("Transport closed"));
+      return Promise.reject(this._connectionError ?? createTerminalFailureError("Transport closed"));
     }
     const signal = options?.signal;
     if (signal?.aborted) {
-      return Promise.reject(createAbortError(signal));
+      return Promise.reject(createAbortError(signal, `invoke("${name}")`));
     }
 
     return this._createPendingRequest<unknown>(
@@ -592,7 +628,8 @@ export class RemoteCoreProxy extends EventTarget {
         return;
       }
       if (this._pending.size >= this._maxPendingInvocations) {
-        reject(new Error(
+        reject(createCodedError(
+          PENDING_LIMIT_ERROR_CODE,
           `RemoteCoreProxy: pending invocations exceeded maxPendingInvocations=${this._maxPendingInvocations}`,
         ));
         return;
@@ -614,7 +651,7 @@ export class RemoteCoreProxy extends EventTarget {
         if (!pending) return;
         this._pending.delete(id);
         pending.cleanup();
-        pending.reject(createAbortError(signal!));
+        pending.reject(createAbortError(signal!, timeoutContext));
       };
       const onTimeout = () => {
         const pending = this._pending.get(id);
@@ -689,7 +726,7 @@ export class RemoteCoreProxy extends EventTarget {
       }
       const signal = options?.signal;
       if (signal?.aborted) {
-        reject(createAbortError(signal));
+        reject(createAbortError(signal, timeoutContext));
         return;
       }
 
@@ -710,7 +747,7 @@ export class RemoteCoreProxy extends EventTarget {
       const onAbort = () => {
         cleanup();
         /* v8 ignore next -- abort handler only fires while still queued; signal is non-null on this code path */
-        reject(createAbortError(signal!));
+        reject(createAbortError(signal!, timeoutContext));
       };
       const onTimeout = () => {
         cleanup();
@@ -767,10 +804,7 @@ export class RemoteCoreProxy extends EventTarget {
       // will install its own for the post-drain pending entry.
       entry.cleanup();
       if (entry.kind === "set-ack" && !setAckSupported) {
-        entry.reject(createCodedError(
-          "WC_BINDABLE_SET_ACK_UNSUPPORTED",
-          "RemoteCoreProxy: remote server does not support setWithAck(); use set() or upgrade the server",
-        ));
+        entry.reject(createSetAckUnsupportedError());
         continue;
       }
       this._dispatchDrainedEntry(entry);
@@ -789,7 +823,7 @@ export class RemoteCoreProxy extends EventTarget {
       // fallback. The standard terminal paths drain the queue with the
       // terminal error before this branch can fire under normal flow.
       /* v8 ignore next 2 */
-      entry.reject(this._connectionError ?? this._disposedError ?? new Error("Transport closed"));
+      entry.reject(this._connectionError ?? this._disposedError ?? createTerminalFailureError("Transport closed"));
       return;
     }
     // Queue entries hold the validated copy made at the call site, so a
@@ -861,10 +895,7 @@ export class RemoteCoreProxy extends EventTarget {
     /* v8 ignore next -- late close callbacks after dispose are intentionally ignored */
     if (this._disposedError) return;
     const transport = this._transport;
-    this._connectionError = createCodedError(
-      "WC_BINDABLE_TERMINAL_FAILURE",
-      "Transport closed",
-    );
+    this._connectionError = createTerminalFailureError("Transport closed");
     this._transport = null;
     this._transportGeneration++;
     this._rejectPending(this._connectionError);
@@ -882,16 +913,21 @@ export class RemoteCoreProxy extends EventTarget {
     * proxy permanently stuck — reconnect() would refuse because _transport is
     * still set.
    *
-   * Returns the normalized Error so callers can throw it synchronously.
-   * Safe to call when the proxy has already been disposed or when another
-   * transport has since been attached — in both cases this is a no-op.
+   * Returns the `WC_BINDABLE_TERMINAL_FAILURE`-coded Error — the transport's
+   * own error is its `cause` — so callers can throw it synchronously. Pending
+   * work drains with the same error, and later calls reject with it until
+   * `reconnect()`. Safe to call when the proxy has already been disposed or
+   * when another transport has since been attached — in both cases this is a
+   * no-op.
    */
   private _handleSendFailure(transport: ClientTransport, err: unknown): Error {
-    /* v8 ignore start -- these defensive branches require malformed runtime throws or stale private-state races */
-    const error = err instanceof Error ? err : new Error(String(err));
     if (this._disposedError) return this._disposedError;
+    const error = createTerminalFailureError(
+      `RemoteCoreProxy: transport send failed: ${safeStringFrom(() => (err instanceof Error ? err.message : err), "unknown error")}`,
+      err,
+    );
+    /* v8 ignore next -- a send failure on a transport that is no longer the active one requires a stale private-state race */
     if (this._transport !== transport) return error;
-    /* v8 ignore stop */
     this._connectionError = error;
     this._transport = null;
     this._transportGeneration++;
@@ -937,7 +973,7 @@ export class RemoteCoreProxy extends EventTarget {
     }
     if (!this._transport) {
       /* v8 ignore next -- reaching transport=null without a recorded connection error requires mutating private state */
-      throw this._connectionError ?? new Error("Transport closed");
+      throw this._connectionError ?? createTerminalFailureError("Transport closed");
     }
     return this._transport;
   }
@@ -1032,9 +1068,7 @@ export class RemoteCoreProxy extends EventTarget {
   }
 
   private _rejectUnsupportedSetAckPending(): void {
-    const error = new Error(
-      "RemoteCoreProxy: remote server does not support setWithAck(); use set() or upgrade the server",
-    );
+    const error = createSetAckUnsupportedError();
 
     for (const [id, pending] of this._pending) {
       if (pending.kind !== "set-ack") continue;
@@ -1330,7 +1364,9 @@ export function createRemoteCoreProxy(
   transport: ClientTransport,
   options?: RemoteCoreProxyOptions,
 ): RemoteCoreProxy {
-  // Two separate reasons a declared name must be rejected here:
+  // Two separate reasons a declared name must be rejected here — both are
+  // reserved-name rejections and carry `WC_BINDABLE_RESERVED_NAME`
+  // (SPEC-extensions.md § Reserved names; CONFORMANCE.md vectors 15 and 20):
   //   1. RESERVED_PROXY_MEMBER_NAMES — shadowed by the Proxy target, would
   //      break bind()/isWcBindable() / input / command routing locally.
   //   2. isReservedRemoteName — the wire validator drops messages carrying
@@ -1339,12 +1375,14 @@ export function createRemoteCoreProxy(
   //      hole where all traffic is silently discarded. Fail fast instead.
   for (const p of declaration.properties) {
     if (RESERVED_PROXY_MEMBER_NAMES.has(p.name)) {
-      throw new Error(
+      throw createCodedError(
+        "WC_BINDABLE_RESERVED_NAME",
         `RemoteCoreProxy: property name "${p.name}" collides with a reserved EventTarget/proxy member and would break bind()/isWcBindable()`,
       );
     }
     if (isReservedRemoteName(p.name)) {
-      throw new Error(
+      throw createCodedError(
+        "WC_BINDABLE_RESERVED_NAME",
         `RemoteCoreProxy: property name "${p.name}" is reserved on the wire protocol and its sync/update messages would be dropped`,
       );
     }
@@ -1352,12 +1390,14 @@ export function createRemoteCoreProxy(
 
   for (const input of declaration.inputs ?? []) {
     if (RESERVED_PROXY_MEMBER_NAMES.has(input.name)) {
-      throw new Error(
+      throw createCodedError(
+        "WC_BINDABLE_RESERVED_NAME",
         `RemoteCoreProxy: input name "${input.name}" collides with a reserved EventTarget/proxy member and would break proxy input access`,
       );
     }
     if (isReservedRemoteName(input.name)) {
-      throw new Error(
+      throw createCodedError(
+        "WC_BINDABLE_RESERVED_NAME",
         `RemoteCoreProxy: input name "${input.name}" is reserved on the wire protocol and its set messages would be dropped`,
       );
     }
@@ -1365,12 +1405,14 @@ export function createRemoteCoreProxy(
 
   for (const command of declaration.commands ?? []) {
     if (RESERVED_PROXY_MEMBER_NAMES.has(command.name)) {
-      throw new Error(
+      throw createCodedError(
+        "WC_BINDABLE_RESERVED_NAME",
         `RemoteCoreProxy: command name "${command.name}" collides with a reserved EventTarget/proxy member and would break proxy command access`,
       );
     }
     if (isReservedRemoteName(command.name)) {
-      throw new Error(
+      throw createCodedError(
+        "WC_BINDABLE_RESERVED_NAME",
         `RemoteCoreProxy: command name "${command.name}" is reserved on the wire protocol and its cmd messages would be dropped`,
       );
     }

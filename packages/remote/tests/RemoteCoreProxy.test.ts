@@ -1194,7 +1194,7 @@ describe("RemoteCoreProxy", () => {
     expect(() => raw._handleMessage({ type: "sync", values: { value: "ignored" } })).not.toThrow();
   });
 
-  it("uses a DOMException AbortError fallback when an already-aborted signal has no reason", async () => {
+  it("rejects with a coded AbortError and no cause when an already-aborted signal has no reason", async () => {
     const client: ClientTransport = {
       send: vi.fn(),
       onMessage: () => {},
@@ -1207,12 +1207,13 @@ describe("RemoteCoreProxy", () => {
       removeEventListener: () => {},
     } as unknown as AbortSignal;
 
-    await expect(proxy.setWithAckOptions("url", "/api", { signal })).rejects.toMatchObject({
-      name: "AbortError",
-    });
+    const error = await proxy.setWithAckOptions("url", "/api", { signal }).catch((e: unknown) => e) as Error;
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ name: "AbortError", code: "WC_BINDABLE_ABORTED" });
+    expect(error).not.toHaveProperty("cause");
   });
 
-  it("uses an Error AbortError fallback when DOMException is unavailable", async () => {
+  it("builds the abort rejection without DOMException", async () => {
     const client: ClientTransport = {
       send: vi.fn(),
       onMessage: () => {},
@@ -1230,7 +1231,8 @@ describe("RemoteCoreProxy", () => {
     try {
       await expect(proxy.invokeWithOptions("doFetch", { signal })).rejects.toMatchObject({
         name: "AbortError",
-        message: "This operation was aborted",
+        code: "WC_BINDABLE_ABORTED",
+        message: 'RemoteCoreProxy: invoke("doFetch") was aborted',
       });
     } finally {
       (globalThis as { DOMException?: typeof DOMException }).DOMException = originalDomException;

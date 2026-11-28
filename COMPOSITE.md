@@ -1423,8 +1423,8 @@ behavior is tier-specific it is marked.
   appropriate `error.code` (`WC_BINDABLE_TIMEOUT` on `timeoutMs` elapse,
   `WC_BINDABLE_ABORTED` on signal abort, `WC_BINDABLE_DISPOSED` after
   `dispose()`, the producer's serialized error on an application throw, etc. —
-  on abort the rejection value still carries the caller's `signal.reason` when
-  present, else an `AbortError`, per § 8 / § 9 and SPEC-extensions.md).
+  on abort the rejection is an `AbortError`-shaped error whose `cause` is the
+  caller's `signal.reason` when present, per § 8 / § 9 and SPEC-extensions.md).
   A T3 shell MUST NOT mix the synchronous-throw semantics of the local facade
   into its Extension-1 surface for the same underlying source failure.
 
@@ -1466,7 +1466,7 @@ behavior is tier-specific it is marked.
   >   (the same `signal` / `timeoutMs`) to `source.setWithAckOptions(M, …)` /
   >   `source.invokeWithOptions(M, …)` (per § 8 / § 9), so **`abort` and `timeout`
   >   are owned by the source's** Extension 1 layer: the source rejects its own
-  >   pending with `AbortError` / `WC_BINDABLE_TIMEOUT` and sends no wire
+  >   pending with `WC_BINDABLE_ABORTED` / `WC_BINDABLE_TIMEOUT` and sends no wire
   >   cancellation (Extension 1's local-abort semantics), and the shell-owned entry
   >   simply **mirrors** that settlement. The shell MUST NOT *also* install its own
   >   abort/timeout for the same call (no double handling), and MUST NOT forward a
