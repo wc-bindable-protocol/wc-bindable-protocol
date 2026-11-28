@@ -27,7 +27,8 @@ their getters, so it delivers `undefined` for these transitions as well.
 Places where the package did not do what SPEC-extensions.md requires.
 They were found by giving every conformance vector a test
 ([#53](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/53));
-none of them is reachable with a well-behaved peer on the bundled transports.
+none of them is reachable with a current, well-behaved peer on the bundled
+transports.
 
 | Change | Before |
 |---|---|
@@ -82,8 +83,9 @@ with class accessors or fields: its members are present from the start.
 ## Spec & conformance
 
 - CONFORMANCE.md § Known divergences in the reference implementation is empty.
-  All eleven vectors it listed at 0.11 are satisfied: 6, 21, 23, 24, 25, 29, 32
-  and C11, C29, C35, C43. No test is declared as an expected failure.
+  The eleven vectors the conformance suite found to diverge are all satisfied:
+  6, 21, 23, 24, 25, 29, 32 and C11, C29, C35, C43. No test is declared as an
+  expected failure.
 - CONFORMANCE.md vector 29 gets a variant: a new `sync` that changes nothing
   re-notifies every property it reports.
 - SPEC-extensions.md: the reference pseudocode for `sync` handling gains the
