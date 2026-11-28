@@ -73,6 +73,7 @@ Compound shorthand: `{1O, 2}` means "Level 1 observer facet + Level 2"; `{3-cons
 | 41 | Producer inbound validation | `{3-producer}` and `{3-both}` | Inbound `set.value` / `cmd.args[i]` that fail `JsonValue` are rejected before the Core is touched — for `cmd`, before the method is even looked up (an instrumented accessor for the command is never read): a `throw` coded `WC_BINDABLE_INVALID_JSON_VALUE` against a well-formed `id`, log + drop otherwise. A message whose `id` is `""` or not a string is dropped at entry. A value-less `set` is applied as `undefined` by a producer that accepts the legacy form, and treated as malformed (`WC_BINDABLE_PROTOCOL_ERROR`) by one that does not | [SPEC-extensions.md § Design invariants](SPEC-extensions.md#design-invariants) invariant 3 (producer-side client → server traffic, legacy acceptance) + [§ Message types — client → server](SPEC-extensions.md#message-types--client--server) |
 | 42 | Producer-side applier: commands | `{3-producer}` and `{3-both}` (the `cmd.args` wire check is `{3-consumer}`) | The producer-side shell calls `core[name](...args)` with `this === core` and exactly the arguments carried in `cmd.args` — count and order kept, no wrapping, padding or truncation — whatever the method's declared parameter count. A thenable return value is adopted and any other value resolves; `undefined` and `null` returns stay distinct; the `async` hint changes nothing. A `Date` / `1n` / cyclic return value (directly, or as a thenable's resolution) produces a `throw` coded `WC_BINDABLE_INVALID_RETURN_VALUE`, never a timeout. A declared command the Core does not implement produces a `throw` coded `WC_BINDABLE_REMOTE_THROW` | [SPEC-extensions.md § Applier profile](SPEC-extensions.md#applier-profile) A3 + [§ `invoke` end-to-end](SPEC-extensions.md#invoke-end-to-end) + [§ Return envelope value field](SPEC-extensions.md#return-envelope-value-field) |
 | 43 | Non-`JsonValue` property values | `{3-producer}` and `{3-both}` | A property value that fails `JsonValue` validation is dropped, never converted: on a change event no `update` is sent and a warn-log names the property; in a `sync` response the name is absent from `values` and `undefinedProperties` and listed in `getterFailures`. End to end, the consumer keeps its cached value, `name in proxy` does not change, and no `onUpdate` fires | [SPEC-extensions.md § Design invariants](SPEC-extensions.md#design-invariants) invariant 3 (producer-side server → client traffic) + [§ `getterFailures` semantics](SPEC-extensions.md#getterfailures-semantics) |
+| 44 | Consumer-side `sync` response timeout | `{3-consumer}` and `{3-both}` | A proxy whose producer never answers the `sync` request MUST, once `syncTimeoutMs` (default 30 000 ms) elapses, reject every call made since the transport was attached — in caller order, and including calls issued with `timeoutMs: 0` — with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`, transition to TerminalFailure (subsequent `set` throws and `setWithAck` / `invoke` reject with `WC_BINDABLE_TERMINAL_FAILURE`), and signal the transport to dispose. A `sync` response that arrives in time cancels the deadline, and attaching a new transport starts a new one | [SPEC-extensions.md § Message types — client → server](SPEC-extensions.md#message-types--client--server) (Consumer-side `sync` response timeout) + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_PROTOCOL_ERROR` row) |
 
 ---
 
@@ -2356,6 +2357,51 @@ calls.length = 0;   // discard the initial sync
 **Across all paths.** The value never arrives converted — not as an ISO date string, not as `{}`, not as `null`. Repeat with `NaN` and `new Map()` in place of the `Date`.
 
 **Spec reference.** [SPEC-extensions.md § Design invariants](SPEC-extensions.md#design-invariants) invariant 3 (producer-side server → client traffic) + [§ `getterFailures` semantics](SPEC-extensions.md#getterfailures-semantics) + [§ Cache validity across transport lifecycle](SPEC-extensions.md#cache-validity-across-transport-lifecycle).
+
+---
+
+### 44. Consumer-side `sync` response timeout ⇒ TerminalFailure
+
+> **Why this vector is load-bearing.** A proxy with no deadline on its `sync` request passes every test that uses a responsive producer. Against a producer that never answers, the only thing that ends the wait is each call's own `timeoutMs` — so a call that disables it (`timeoutMs: 0`, the usual choice for a long-running command) never settles, the proxy never reaches TerminalFailure, and reconnect logic keyed on that state never runs.
+
+**Setup.** A consumer-side proxy on a recording transport whose peer never replies to anything, with a controllable clock:
+
+```javascript
+const transport = new RecordingTransport();   // captures send() + disposed flag; never replies
+const proxy = createRemoteCoreProxy(declaration, transport);   // default syncTimeoutMs (30 000 ms)
+
+const order = [];
+const settled = (label, p) => p.then(
+  () => { order.push(label + ":resolved"); },
+  (e) => { order.push(label + ":rejected"); return e; },
+);
+
+// Issued before any `sync` response. Only the first has a timeout of its own.
+const p1 = settled("p1", proxy.invoke("fetch"));                                   // default timeoutMs
+const p2 = settled("p2", proxy.invokeWithOptions("fetch", [], { timeoutMs: 0 }));
+const p3 = settled("p3", proxy.setWithAckOptions("url", "/api", { timeoutMs: 0 }));
+```
+
+**Action.** Advance the clock to just before the deadline and inspect; advance past it; `await Promise.all([p1, p2, p3])`; then issue new calls.
+
+**Expected.**
+- Just before the deadline, nothing has settled and `transport.disposed === false`.
+- At the deadline all three reject, **in caller order** (`order` is `["p1:rejected", "p2:rejected", "p3:rejected"]`), each with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`. This holds whether the implementation queued the calls or had already sent them. `p1`'s own timeout is due at the same instant; it MUST NOT pre-empt the drain with `WC_BINDABLE_TIMEOUT` in an implementation whose default call timeout equals its `syncTimeoutMs`.
+- `transport.disposed === true`.
+- The proxy is in TerminalFailure: `proxy.set("url", "/x")` throws synchronously, and `proxy.setWithAck("url", "/x")` / `proxy.invoke("fetch")` return already-rejected promises, all with `error.code === "WC_BINDABLE_TERMINAL_FAILURE"` (the three-way split of vector 35: the trigger code drains, the terminal code answers later calls). No wire message is sent for them.
+- A `sync` response delivered after the deadline is ignored: no property event is dispatched and the proxy stays terminal.
+
+**Action — in-time response.** Repeat, but deliver a well-formed `sync` response before the deadline, then advance the clock far past it.
+
+**Expected — in-time response.** The deadline is cancelled: `transport.disposed === false`, and a call issued with `timeoutMs: 0` is still pending and resolves when its `return` arrives.
+
+**Action — new transport.** After the timeout, attach a fresh transport (`reconnect()`, or the implementation's dispose-and-reconstruct equivalent) whose peer also never replies, and advance the clock by `syncTimeoutMs` again.
+
+**Expected — new transport.** The deadline applies to the new transport's `sync` request as well: calls issued on it reject with `WC_BINDABLE_PROTOCOL_ERROR` and that transport is disposed.
+
+**Conformance interpretation.** The assertion that separates a conformant proxy from a naive one is `p2` / `p3`: a call with no timeout of its own MUST still settle, with a registry `code`. An implementation that exposes `syncTimeoutMs` as configuration MUST NOT accept a value that disables the deadline; this vector's default-configuration run is what every implementation reproduces.
+
+**Spec reference.** [SPEC-extensions.md § Message types — client → server](SPEC-extensions.md#message-types--client--server) (Consumer-side `sync` response timeout) + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_PROTOCOL_ERROR` registry entry) + [§ Pre-sync call state machine](SPEC-extensions.md#pre-sync-call-state-machine) (caller-order drain on terminal failure).
 
 ---
 

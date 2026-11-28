@@ -1249,6 +1249,9 @@ describe("RemoteCoreProxy", () => {
         onMessage: (h) => { handler = h; },
       };
       const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
+      // Past the sync response, so only the call's own timeout is in play
+      // (before it, the sync deadline bounds the wait — see syncTimeout.test.ts).
+      deliverSync(handler);
       const pending = proxy.invokeWithOptions("doFetch", [], { timeoutMs: 0 });
       const requestId = send.mock.calls.at(-1)?.[0]?.id as string;
 

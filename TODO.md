@@ -25,8 +25,9 @@
 - [ ] **vector: `WC_BINDABLE_PRE_SYNC_QUEUE_FULL`**
   § Pre-sync queue depth bound (MUST) — default 1024、既存退避禁止、`set()` 同期 throw / `setWithAck`/`invoke` already-rejected Promise。grep 0 件。`maxPreSyncQueue: 2` で 3 件目 reject + 既存 2 件温存のシナリオ推奨。
 
-- [ ] **vector: `syncTimeoutMs` 経過時の drain**
+- [x] **vector: `syncTimeoutMs` 経過時の drain**
   producer 無応答 → デフォルト 30s で TerminalFailure、pending を caller order で `WC_BINDABLE_PROTOCOL_ERROR` reject。暗黙無限待機が naive smoke test を通過する典型パターン。
+  → 対応済み（#37）: CONFORMANCE.md vector 44 を追加。参照実装にも `syncTimeoutMs` を実装（それまで未実装だった）。
 
 - [ ] **vector: `setWithAck` / `invoke` 未宣言名拒否**
   vector 17 は `set()` 同期 throw のみ。**Promise reject** 経路での `WC_BINDABLE_UNDECLARED_INPUT` / `WC_BINDABLE_UNDECLARED_COMMAND` 未検証。
@@ -51,7 +52,8 @@
 
 ### 規範強化
 
-- [ ] `syncTimeoutMs` の最小値・無効値（0 / 負 / NaN）の挙動を `AckOptions.timeoutMs` 並みに規定
+- [x] `syncTimeoutMs` の最小値・無効値（0 / 負 / NaN）の挙動を `AckOptions.timeoutMs` 並みに規定
+  → 対応済み（#37）: § Message types — client → server に追記。正の有限数以外は構築時に拒否（`0` で無効化はできない — この期限が `timeoutMs: 0` の呼び出しの唯一の上限になるため）。
 - [ ] `update` で producer が undeclared name を送った場合の producer-side rule を MUST NOT に倒すか、SHOULD の理由を 1 行添える
 - [ ] `return.value` の JsonValue 検証失敗時 → `throw` 変換と `id` 重複規約の関係を明示（「`id` echo は最初の応答なので duplicate-id 規約の対象外」を補足）
 - [ ] `onClose` 発火と `dispose()` 自己呼び出しの順序を明示（TerminalFailure 二重起動リスク回避）
