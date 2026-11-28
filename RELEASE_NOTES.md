@@ -1,7 +1,6 @@
-# Unreleased
+# v0.11.0
 
-Draft for the next pre-1.0 minor; the release commit sets the version and the
-package table. Closes
+Pre-1.0 minor release. Closes
 [#37](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/37)–[#43](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/43).
 
 **`@wc-bindable/remote` changes behavior in several places — review the table
@@ -115,6 +114,33 @@ works too; it simply stops receiving `stack` and `cause`.
   deadline, the pre-sync queue including `set()`, throw-envelope disclosure,
   frozen declarations, the `requires` hint, and the adapters' `onUpdate`.
 - The Vue README example is compiled and mounted by a test.
+
+## Packages
+
+| Package | Version |
+|---------|---------|
+| `@wc-bindable/core` | 0.11.0 |
+| `@wc-bindable/react` | 0.11.0 |
+| `@wc-bindable/vue` | 0.11.0 |
+| `@wc-bindable/angular` | 0.11.0 |
+| `@wc-bindable/svelte` | 0.11.0 |
+| `@wc-bindable/alpine` | 0.11.0 |
+| `@wc-bindable/lit` | 0.11.0 |
+| `@wc-bindable/marko` | 0.11.0 |
+| `@wc-bindable/mithril` | 0.11.0 |
+| `@wc-bindable/preact` | 0.11.0 |
+| `@wc-bindable/qwik` | 0.11.0 |
+| `@wc-bindable/riot` | 0.11.0 |
+| `@wc-bindable/solid` | 0.11.0 |
+| `@wc-bindable/stencil` | 0.11.0 |
+| `@wc-bindable/vanjs` | 0.11.0 |
+| `@wc-bindable/mobx` | 0.11.0 |
+| `@wc-bindable/rxjs` | 0.11.0 |
+| `@wc-bindable/signals` | 0.11.0 |
+| `@wc-bindable/composite` | 0.11.0 |
+| `@wc-bindable/remote` | 0.11.0 |
+
+---
 
 # v0.10.0
 
