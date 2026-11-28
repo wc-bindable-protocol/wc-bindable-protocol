@@ -265,10 +265,10 @@ describe("locally-synthesized errors carry a code (vector 30)", () => {
   });
 });
 
-describe("reserved names are rejected at construction with WC_BINDABLE_RESERVED_NAME (vector 20)", () => {
+describe("reserved names are rejected at construction with WC_BINDABLE_RESERVED_NAME (vectors 15, 20)", () => {
   const client: ClientTransport = { send: () => {}, onMessage: () => {} };
   const server: ServerTransport = { send: () => {}, onMessage: () => {} };
-  const names = ["__proto__", "constructor", "prototype"];
+  const names = ["@wc-bindable/x", "@WC-Bindable/x", "__proto__", "constructor", "prototype"];
   const declarations = (name: string): Array<[string, WcBindableDeclaration]> => [
     ["property", { protocol: "wc-bindable", version: 1, properties: [{ name, event: "e" }] }],
     ["input", { protocol: "wc-bindable", version: 1, properties: [], inputs: [{ name }] }],

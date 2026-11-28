@@ -14,6 +14,23 @@ describe("messageValidation", () => {
     expect(isReservedRemoteName("value")).toBe(false);
   });
 
+  it("reserves the @wc-bindable/ prefix case-insensitively (§ Reserved names, rule 1)", () => {
+    for (const name of ["@wc-bindable/x", "@WC-BINDABLE/x", "@Wc-Bindable/remote:value", "@wc-bindable/"]) {
+      expect(isReservedRemoteName(name), name).toBe(true);
+    }
+    // Only a leading match counts, and only the full 13 characters.
+    for (const name of ["x@wc-bindable/", "@wc-bindable", "wc-bindable/x", "@wc-bindablex/y"]) {
+      expect(isReservedRemoteName(name), name).toBe(false);
+    }
+  });
+
+  it("drops inbound messages that carry a name in the reserved prefix", () => {
+    expect(isClientMessage({ type: "set", name: "@wc-bindable/x", value: 1 })).toBe(false);
+    expect(isClientMessage({ type: "cmd", name: "@WC-Bindable/x", id: "1", args: [] })).toBe(false);
+    expect(isServerMessage({ type: "update", name: "@wc-bindable/x", value: 1 })).toBe(false);
+    expect(isServerMessage({ type: "sync", values: { "@wc-bindable/x": 1 } })).toBe(false);
+  });
+
   it("rejects non-record client messages and unknown client message types", () => {
     expect(isClientMessage(null)).toBe(false);
     expect(isClientMessage([])).toBe(false);
