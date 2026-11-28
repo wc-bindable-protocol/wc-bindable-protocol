@@ -44,23 +44,61 @@ function isValidRemoteName(value: unknown): value is string {
   return isNonEmptyString(value) && !isReservedRemoteName(value);
 }
 
-function isServerSyncValues(value: unknown): value is Record<string, unknown> {
-  if (!isRecord(value)) return false;
-  // Per-key check: object keys travel over the wire just like `set.name` /
-  // `cmd.name`, and assigning `values["__proto__"] = x` into the cache object
-  // mutates its prototype. Reject reserved names here so the whole sync frame
-  // is dropped before it reaches the proxy's cache writes.
-  for (const key of Object.keys(value)) {
-    if (isReservedRemoteName(key)) return false;
-  }
-  return true;
-}
-
 function isRemoteCapabilities(value: unknown): value is RemoteCapabilities {
   return (
     isRecord(value) &&
     (value.setAck === undefined || typeof value.setAck === "boolean")
   );
+}
+
+/**
+ * The fingerprint as the wire schema types it. `protocol` may be absent: a
+ * legacy producer omits it, and that is not malformed (SPEC-extensions.md
+ * § Declaration fingerprint → "Legacy fingerprint shape").
+ */
+function describeMalformedFingerprint(value: unknown): string | null {
+  if (!isRecord(value)) return "`declarationFingerprint` is not an object";
+  if (value.protocol !== undefined && typeof value.protocol !== "string") {
+    return "`declarationFingerprint.protocol` is not a string";
+  }
+  if (typeof value.version !== "number") return "`declarationFingerprint.version` is not a number";
+  for (const list of ["properties", "inputs", "commands"]) {
+    if (!isStringArray(value[list])) return `\`declarationFingerprint.${list}\` is not an array of strings`;
+  }
+  return null;
+}
+
+/**
+ * Why an envelope whose `type` is `"sync"` is not a well-formed `sync`
+ * response, or `null` when it is one (SPEC-extensions.md § Consumer-side
+ * malformed message handling, the malformed-`sync` row).
+ *
+ * Shared by the WebSocket transport and the consumer-side proxy. The proxy
+ * is the one that acts on the answer: a malformed `sync` ends the channel,
+ * and only the proxy can settle the calls that were waiting for it.
+ */
+export function describeMalformedSync(envelope: unknown): string | null {
+  if (!isRecord(envelope)) return "the envelope is not an object";
+  if (!isRecord(envelope.values)) return "`values` is missing or is not an object";
+  // Keys of `values` are declared property names. A reserved one can only
+  // come from a non-conforming producer, and `values["__proto__"] = x` on a
+  // plain cache object would mutate its prototype.
+  for (const key of Object.keys(envelope.values)) {
+    if (isReservedRemoteName(key)) return `\`values\` holds the reserved name ${JSON.stringify(key)}`;
+  }
+  if (envelope.capabilities !== undefined && !isRemoteCapabilities(envelope.capabilities)) {
+    return "`capabilities` is not an object of boolean flags";
+  }
+  if (envelope.getterFailures !== undefined && !isStringArray(envelope.getterFailures)) {
+    return "`getterFailures` is not an array of strings";
+  }
+  if (envelope.undefinedProperties !== undefined && !isStringArray(envelope.undefinedProperties)) {
+    return "`undefinedProperties` is not an array of strings";
+  }
+  if (envelope.declarationFingerprint !== undefined) {
+    return describeMalformedFingerprint(envelope.declarationFingerprint);
+  }
+  return null;
 }
 
 export function isClientMessage(value: unknown): value is ClientMessage {
@@ -99,12 +137,7 @@ export function isServerMessage(value: unknown): value is ServerMessage {
 
   switch (value.type) {
     case "sync":
-      return (
-        isServerSyncValues(value.values) &&
-        (value.capabilities === undefined || isRemoteCapabilities(value.capabilities)) &&
-        (value.getterFailures === undefined || isStringArray(value.getterFailures)) &&
-        (value.undefinedProperties === undefined || isStringArray(value.undefinedProperties))
-      );
+      return describeMalformedSync(value) === null;
     case "update":
       // An absent `value` key represents a transition to `undefined`
       // (SPEC-extensions.md § Update envelope value field).

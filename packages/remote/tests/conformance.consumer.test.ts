@@ -717,18 +717,11 @@ describe("vector 23: a malformed `sync` response puts the consumer in TerminalFa
   }
 
   describe("in-process transport, as the vector's pseudocode delivers it (the proxy receives the envelope unvalidated)", () => {
-    // Divergence. The proxy does not validate a `sync` response:
-    //   - `values` missing: the message handler throws a TypeError out of
-    //     `emitInbound`, after it has already cancelled the sync deadline. The
-    //     queued calls stay queued and the proxy stays in PreSync.
-    //   - every other shape is processed as a well-formed `sync`: the proxy
-    //     goes Active and drains the queue onto the wire (a non-object
-    //     `capabilities` reads as "no setAck", so the setWithAck rejects with
-    //     WC_BINDABLE_SET_ACK_UNSUPPORTED).
-    // In no case is anything rejected with WC_BINDABLE_PROTOCOL_ERROR, the
-    // transport disposed, or TerminalFailure entered.
+    // The proxy validates the `sync` envelope itself, before it reads
+    // anything from it, so the outcome does not depend on a transport having
+    // filtered the message first.
     for (const [label, malformed] of [...malformedSyncs, malformedFingerprint]) {
-      it.fails(`vector 23: rejects the queued calls and tears down on receipt — ${label}`, async () => {
+      it(`vector 23: rejects the queued calls and tears down on receipt — ${label}`, async () => {
         const transport = recordingTransport();
         const scenario = setup(transport);
 
@@ -739,31 +732,27 @@ describe("vector 23: a malformed `sync` response puts the consumer in TerminalFa
       });
     }
 
-    // The worst consequence of the first case: with the sync deadline
-    // cancelled and the proxy still in PreSync, a queued call that has no
-    // timeout of its own is never settled at all.
-    it.fails("vector 23: settles a queued call that has no timeout of its own — `values` is missing", async () => {
+    // What an unvalidated `sync` without `values` used to cost: the handler
+    // threw after cancelling the sync deadline, the proxy stayed in PreSync,
+    // and a queued call with no timeout of its own was never settled.
+    it("vector 23: settles a queued call that has no timeout of its own — `values` is missing", async () => {
       const transport = recordingTransport();
       const proxy = createRemoteCoreProxy(declaration, transport.client, { logger: recordingLogger().logger });
       const queued = watch(proxy.invokeWithOptions("fetch", [], { timeoutMs: 0 }));
 
-      // The handler's own throw is the subject of the test above.
-      thrownBy(() => transport.emitInbound({ type: "sync" }));
-      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(thrownBy(() => transport.emitInbound({ type: "sync" }))).toBeUndefined();
+      await flush();
 
-      expect(queued.state).toBe("rejected"); // observed: "pending", ten minutes later
+      expect(queued.state).toBe("rejected");
       expect(queued.error).toMatchObject({ code: PROTOCOL_ERROR });
     });
   });
 
   describe("bundled WebSocketClientTransport (its validator sees the frame before the proxy does)", () => {
-    // Divergence. The transport's validator drops the frame with a warn-log
-    // and the proxy never sees it, so nothing happens on receipt: the calls
-    // stay queued, `set()` does not throw, the transport is not disposed. (A
-    // non-object `declarationFingerprint` is not checked by the validator; the
-    // proxy then treats it as a fingerprint mismatch, warns and goes Active.)
+    // The transport drops other malformed frames, but hands a malformed
+    // `sync` on: only the proxy can settle the calls that were waiting for it.
     for (const [label, malformed] of [...malformedSyncs, malformedFingerprint]) {
-      it.fails(`vector 23: rejects the queued calls and tears down on receipt — ${label}`, async () => {
+      it(`vector 23: rejects the queued calls and tears down on receipt — ${label}`, async () => {
         const transport = webSocketTransport();
         const scenario = setup(transport);
 
@@ -774,11 +763,10 @@ describe("vector 23: a malformed `sync` response puts the consumer in TerminalFa
       });
     }
 
-    // What the implementation does provide. Because the dropped frame leaves
-    // the `sync` request unanswered, the sync deadline produces every Expected
-    // bullet — when `syncTimeoutMs` (30 000 ms by default) has elapsed.
-    for (const [label, malformed] of malformedSyncs) {
-      it(`every Expected bullet holds once syncTimeoutMs has elapsed — ${label}`, async () => {
+    // The end state is stable: nothing changes when `syncTimeoutMs`
+    // (30 000 ms by default) later elapses.
+    for (const [label, malformed] of [...malformedSyncs, malformedFingerprint]) {
+      it(`every Expected bullet still holds once syncTimeoutMs has elapsed — ${label}`, async () => {
         const transport = webSocketTransport();
         const scenario = setup(transport);
 
@@ -789,17 +777,6 @@ describe("vector 23: a malformed `sync` response puts the consumer in TerminalFa
       });
     }
 
-    it.fails("vector 23: every Expected bullet holds once syncTimeoutMs has elapsed — `declarationFingerprint` is not an object", async () => {
-      const transport = webSocketTransport();
-      const scenario = setup(transport);
-
-      transport.emitInbound(malformedFingerprint[1]);
-      await vi.advanceTimersByTimeAsync(30_000);
-
-      // observed: the sync was accepted, so the calls were sent and time out
-      // on their own (WC_BINDABLE_TIMEOUT); the transport is never disposed.
-      await expectTerminal(transport, scenario);
-    });
   });
 });
 
@@ -1049,10 +1026,7 @@ describe("vector 25: an absent `update.value` is detected by key presence", () =
   // comparison and a plain read of `msg.value` all give the same result for
   // them. An envelope whose `value` is inherited separates them: it has no own
   // `value` key, so it is an absent value, yet `msg.value` reads 7.
-  //
-  // Divergence: the proxy reads `msg.value` without any key-presence check,
-  // so the inherited 7 is written to the cache and delivered to bind().
-  it.fails("vector 25: the check is an own-key check — an envelope with no own `value` key is an absent value even when `msg.value` reads a value", async () => {
+  it("vector 25: the check is an own-key check — an envelope with no own `value` key is an absent value even when `msg.value` reads a value", async () => {
     const { proxy, transport } = await active();
     transport.emitInbound({ type: "update", name: "v", value: 42 });
 
@@ -1060,7 +1034,7 @@ describe("vector 25: an absent `update.value` is detected by key presence", () =
     expect(Object.prototype.hasOwnProperty.call(envelope, "value")).toBe(false);
     transport.emitInbound(envelope);
 
-    expect(read(proxy, "v")).toBe(undefined); // observed: 7
+    expect(read(proxy, "v")).toBe(undefined);
   });
 });
 
@@ -1497,10 +1471,7 @@ describe("vector 32: a malformed `update` is dropped with a warning and the chan
   // The vector delivers its envelopes in-process (`transport.emitInbound`),
   // and (c) is reachable no other way: a JSON text frame cannot carry a Date.
   //
-  // Divergence, on (c) only: the proxy does not validate `update.value`. It
-  // writes the value to the cache and dispatches it to bind(), without a
-  // warning. (a) and (b) are dropped as the vector requires — see below.
-  it.fails("vector 32: as written — three malformed updates fire nothing, leave the cache and the transport alone, and the next valid update is processed", async () => {
+  it("vector 32: as written — three malformed updates fire nothing, leave the cache and the transport alone, and the next valid update is processed", async () => {
     const { proxy, transport, calls } = await active();
     expect(transport.disposed).toBe(false);
 
@@ -1520,9 +1491,9 @@ describe("vector 32: a malformed `update` is dropped with a warning and the chan
     transport.emitInbound({ type: "update", name: "value", value: "ok" });
     await flush();
 
-    expect(callsAfterBad).toHaveLength(0); // observed: one call, ["value", { d: Date }]
+    expect(callsAfterBad).toHaveLength(0);
     expect(transportOpenAfterBad).toBe(true);
-    expect(valueAfterBad).toBe("initial"); // observed: { d: Date }
+    expect(valueAfterBad).toBe("initial");
     expect(calls).toHaveLength(1);
     expect(calls[0]).toEqual(["value", "ok"]);
     expect(read(proxy, "value")).toBe("ok");
@@ -1556,14 +1527,14 @@ describe("vector 32: a malformed `update` is dropped with a warning and the chan
     ["a Map", () => new Map([["k", 1]])],
   ];
   for (const [label, makeValue] of notJsonValues) {
-    it.fails(`vector 32: (c) a present \`value\` that is not a JsonValue is dropped before the cache write — ${label} (in-process transport)`, async () => {
+    it(`vector 32: (c) a present \`value\` that is not a JsonValue is dropped before the cache write — ${label} (in-process transport)`, async () => {
       const { proxy, transport, calls } = await active();
 
       expect(thrownBy(() => transport.emitInbound({ type: "update", name: "value", value: makeValue() }))).toBeUndefined();
       await flush();
 
-      expect(calls).toHaveLength(0); // observed: one call carrying the value
-      expect(read(proxy, "value")).toBe("initial"); // observed: the value
+      expect(calls).toHaveLength(0);
+      expect(read(proxy, "value")).toBe("initial");
       expect(transport.disposed).toBe(false);
     });
   }

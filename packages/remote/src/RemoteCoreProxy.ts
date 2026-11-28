@@ -7,13 +7,13 @@ import type {
   RemoteRequestOptions,
   RemoteSerializedError,
 } from "./types.js";
-import { isReservedRemoteName } from "./transport/messageValidation.js";
+import { describeMalformedSync, isReservedRemoteName } from "./transport/messageValidation.js";
 import { type Logger, resolveLogger } from "./logger.js";
 import {
   buildDeclarationFingerprint,
   declarationFingerprintsEqual,
 } from "./declarationFingerprint.js";
-import { type JsonValueResult, normalizeMaxDepth, toJsonArguments, toJsonValue } from "./jsonValue.js";
+import { type JsonValueResult, describeNonJsonValue, normalizeMaxDepth, toJsonArguments, toJsonValue } from "./jsonValue.js";
 
 const DEFAULT_PENDING_TIMEOUT_MS = 30_000;
 
@@ -1243,10 +1243,31 @@ export class RemoteCoreProxy extends EventTarget {
   private _handleMessage(msg: ServerMessage): void {
     /* v8 ignore next -- late messages after dispose are intentionally ignored */
     if (this._disposedError) return;
+    // A transport is trusted to hand over objects; one that does not is not
+    // allowed to throw out of this handler.
+    if (typeof msg !== "object" || msg === null) {
+      this._logger.warn("RemoteCoreProxy: ignored an inbound message that is not an object");
+      return;
+    }
     switch (msg.type) {
       case "sync": {
         // The awaited response is here, whatever it turns out to say.
         this._clearSyncTimer();
+        // A malformed `sync` ends the channel (§ Consumer-side malformed
+        // message handling; CONFORMANCE.md vector 23). Waiting for a better
+        // one never converges: only the producer can send another, and it has
+        // already answered. Checked before anything reads the envelope, so a
+        // missing `values` cannot throw out of this handler with the sync
+        // deadline already cancelled.
+        const malformed = describeMalformedSync(msg);
+        if (malformed !== null) {
+          this._logger.error(`RemoteCoreProxy: malformed sync response (${malformed}); closing the channel`);
+          this._terminate(createCodedError(
+            "WC_BINDABLE_PROTOCOL_ERROR",
+            `RemoteCoreProxy: the producer sent a malformed sync response: ${malformed}`,
+          ));
+          return;
+        }
         // Compare the declaration fingerprint **before** any other sync
         // processing. A `protocol` axis disagreement is a breaking-
         // compatibility boundary (SPEC.md § Versioning) and the spec
@@ -1341,14 +1362,36 @@ export class RemoteCoreProxy extends EventTarget {
         // event so local bind() picks it up. The proxy uses synthetic event
         // names (see createRemoteCoreProxy) to avoid collisions when multiple
         // properties share an event name on the Core side.
+        //
+        // A malformed `update` is dropped with a warning that names the field
+        // at fault; the cache and the channel are left alone (§ Consumer-side
+        // malformed message handling; CONFORMANCE.md vector 32).
+        if (typeof msg.name !== "string") {
+          this._logger.warn("RemoteCoreProxy: dropped an update whose `name` is not a string");
+          break;
+        }
         const eventName = this._eventsByName.get(msg.name);
         if (!eventName) {
           this._logger.warn(`RemoteCoreProxy: ignored update for undeclared property "${msg.name}"`);
           break;
         }
 
-        this._values[msg.name] = msg.value;
-        this.dispatchEvent(new CustomEvent(eventName, { detail: msg.value }));
+        // Whether the update carries a value is decided by the key, not by
+        // reading it: an absent `value` key is a transition to `undefined`
+        // (§ Update envelope value field; CONFORMANCE.md vector 25).
+        const value = Object.prototype.hasOwnProperty.call(msg, "value") ? msg.value : undefined;
+        if (value !== undefined) {
+          const reason = describeNonJsonValue(value, "value");
+          if (reason !== null) {
+            this._logger.warn(
+              `RemoteCoreProxy: dropped update for "${msg.name}": \`value\` is not a JsonValue (${reason})`,
+            );
+            break;
+          }
+        }
+
+        this._values[msg.name] = value;
+        this.dispatchEvent(new CustomEvent(eventName, { detail: value }));
         break;
       }
       case "return": {

@@ -109,6 +109,13 @@ function parseServerMessage(
   try {
     const message = JSON.parse(typeof data === "string" ? data : String(data));
     if (!isServerMessage(message)) {
+      // A malformed `sync` is handed on instead of dropped. Dropping it
+      // leaves the proxy waiting for an answer the producer already gave;
+      // the proxy validates the envelope itself and ends the channel
+      // (SPEC-extensions.md § Consumer-side malformed message handling).
+      if (typeof message === "object" && message !== null && !Array.isArray(message) && message.type === "sync") {
+        return message as ServerMessage;
+      }
       throw new Error("invalid server message shape");
     }
     return message;

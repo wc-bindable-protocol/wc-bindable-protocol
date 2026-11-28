@@ -119,5 +119,5 @@
 - [ ] **composite**: 要素クラスの static `wcBindable` が書き換え可能（headless shell は不可）。
 - [ ] **remote**: 同じ transport 上の 2 回目の `sync` 応答が再処理される（仕様は捨てると読める。コードを読んだだけで未実行）。
 - [ ] **remote**: `WebSocketServerTransport` は `dispose()` 後に `onMessage()` を再登録すると、`off` / `removeEventListener` のないソケットで listener が二重になる（契約外の使い方）。
-- [ ] **remote（SHOULD）**: `dispose()` 後に届いた封筒を警告しない。不正な `update` の警告が失敗したフィールドを名指ししない。
+- [ ] **remote（SHOULD）**: `dispose()` 後に届いた封筒を警告しない。（不正な `update` の警告がフィールドを名指ししない点は、vector 32 の修正で解消。）
 - [ ] **実ブラウザ未検証**: vector 13 と 33 は happy-dom のテストしかない。deferred `"connect"` の throw が `window.onerror` に届く経路はどこでも未検証（#55）。

@@ -1,3 +1,31 @@
+# Unreleased
+
+Changes since v0.11.0. The release commit sets the version and the package
+table.
+
+## Behavior changes in `@wc-bindable/remote`
+
+Four places where the package did not do what SPEC-extensions.md requires.
+They were found by giving every conformance vector a test
+([#53](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/53));
+none of them is reachable with a well-behaved peer on the bundled transports.
+
+| Change | Before |
+|---|---|
+| The shell drops a `cmd` or an id-bearing `set` whose `id` belongs to a command it has not answered yet. The message is logged, not applied and not answered (vector 21). | It was executed and answered. An id-bearing `set` that reused the id of a pending command was acknowledged at once, and the consumer took that `return` as the command's reply. |
+| The proxy validates the `sync` response. A malformed one ends the channel: pending and queued calls reject with `WC_BINDABLE_PROTOCOL_ERROR`, and the transport is disposed (vector 23). The WebSocket transport hands a malformed `sync` to the proxy instead of dropping it. | Through the WebSocket transport the frame was dropped and the proxy ended the same way only when `syncTimeoutMs` elapsed. Through a transport that does not validate, a `sync` without `values` threw inside the message handler, and a call made with `timeoutMs: 0` never settled. |
+| The proxy drops an `update` whose `name` is not a string or whose value is not a `JsonValue`, with a warning that names the field (vector 32). | A non-`JsonValue` value was cached and delivered to `bind()`. |
+| The proxy decides whether an `update` carries a value by the presence of the `value` key (vector 25). | It read `msg.value`. |
+
+A custom transport that passes objects by reference is affected by the third
+row if a producer on the other side sends values that are not `JsonValue`s.
+The shell has refused to send those since 0.10.
+
+## Spec & conformance
+
+- CONFORMANCE.md § Known divergences in the reference implementation: vectors
+  21, 23, 25 and 32 are removed. Seven remain (6, 24, 29, C11, C29, C35, C43).
+
 # v0.11.0
 
 Pre-1.0 minor release. Closes

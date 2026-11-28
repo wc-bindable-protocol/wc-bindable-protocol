@@ -85,17 +85,14 @@ The reference implementation does not satisfy the vectors below. Each has tests 
 | Vector | Package | What the reference implementation does | Tracked in |
 |---|---|---|---|
 | vector 6 | remote, proxy | A property that becomes `undefined` reaches `bind()` callbacks as `null`; `proxy.<name>` reads `undefined`. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| vector 23 | remote, proxy | The proxy does not validate a `sync` response. Through the bundled WebSocket transport a malformed one is dropped, and the proxy reaches the required end state only when `syncTimeoutMs` elapses. Through a transport that does not validate, it is processed as if it were valid, or throws. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | vector 24 | remote, proxy | A `return` whose value is not a `JsonValue` resolves the call. A malformed `throw` rejects with a `NonErrorThrow` error that carries no `code`. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| vector 25 | remote, proxy | An `update`'s value is read as `msg.value`, without an own-key check. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | vector 29 | remote, proxy | A property that a new `sync` omits from `values`, `undefinedProperties` and `getterFailures` keeps its cached value and stays present. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
-| vector 32 | remote, proxy | An `update` whose value is not a `JsonValue` is accepted and cached. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | C11 | composite, element shell | `N in shell` is `true`, and `bind()` delivers `undefined`, for a source member that is not present. Headless shells are correct. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | C29 | composite, element shell | An element instance has no tier claim until it is first connected. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | C35 | composite | `remoteCompatible: true` is accepted on a non-T2 shell that declares inputs or commands. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 | C43 | composite, element shell | Same cause as C29: a read of the tier claim before the first connect differs from a read after it. | [#47](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/47) |
 
-Vectors 24, 25 and 32 can only be reached through a transport that hands the proxy values `JSON.parse` could not have produced, or through a peer that sends a malformed `throw`.
+Vector 24 can only be reached through a transport that hands the proxy a value `JSON.parse` could not have produced, or through a peer that sends a malformed `throw`.
 
 ---
 
