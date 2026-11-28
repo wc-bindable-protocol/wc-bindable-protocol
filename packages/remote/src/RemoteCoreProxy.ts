@@ -50,32 +50,31 @@ export interface RemoteCoreProxyOptions {
    * the first `sync` response (see SPEC-extensions.md § Pre-sync call state
    * machine). When a new call would push the queue past this count, it
    * rejects with an `error.code === "WC_BINDABLE_PRE_SYNC_QUEUE_FULL"`
-   * error and the in-queue entries are NOT evicted. Defaults to
-   * `DEFAULT_MAX_PRE_SYNC_QUEUE` (1 024). MUST be a positive integer if
-   * provided. Only used when `preSyncBehavior` is `"queue"` (default).
+   * error and the in-queue entries are NOT evicted; a fire-and-forget
+   * `set` that would exceed it throws the same error synchronously. Defaults
+   * to `DEFAULT_MAX_PRE_SYNC_QUEUE` (1 024). MUST be a positive integer if
+   * provided. Only used when `preSyncBehavior` is `"queue"` (the default).
    */
   maxPreSyncQueue?: number;
   /**
-   * **Conformance switch — pre-sync `setWithAck` / `invoke` behavior.**
+   * **Conformance switch — what a call made before the first `sync`
+   * response does.**
    *
-   * - `"eager"` (default in 0.7.x for backward compatibility; **NON-conformant**
-   *   per SPEC-extensions.md § Pre-sync call state machine MUST): calls
-   *   are dispatched immediately, before the `setAck` capability is known.
-   *   A `setWithAck` against a producer that ends up advertising
-   *   `setAck: false` rejects with `WC_BINDABLE_SET_ACK_UNSUPPORTED` when
-   *   the sync response arrives (`_rejectUnsupportedSetAckPending`).
-   *   This is the legacy 0.6.x behavior — it is documented as a known
-   *   conformance divergence (see [packages/remote/README.md § Known
-   *   conformance divergences] and [CONFORMANCE.md vector 17 / vector 38]).
-   * - `"queue"` (opt-in conformant behavior; **planned default in 0.8.0**):
-   *   the same calls are queued onto `_preSyncQueue` and replayed in
-   *   caller order after the first `sync` response arrives. `setWithAck`
-   *   against a `setAck: false` producer rejects locally without ever
-   *   reaching the wire. Recommended for new code that wants the spec
-   *   contract today.
+   * - `"queue"` (the default; SPEC-extensions.md § Pre-sync call state
+   *   machine): `set` / `setWithAck` / `invoke` are held on one queue and
+   *   sent in caller order once the `sync` response has been processed. A
+   *   `setWithAck` against a producer that turns out not to advertise
+   *   `setAck` rejects locally and never reaches the wire. The wait is
+   *   bounded by `syncTimeoutMs`, the queue by `maxPreSyncQueue`.
+   * - `"eager"` (**non-conformant**, kept for callers that depend on the
+   *   pre-0.11 behavior): every call is sent at once, before the `setAck`
+   *   capability is known. A `setWithAck` sent this way to a producer that
+   *   ends up advertising `setAck: false` rejects with
+   *   `WC_BINDABLE_SET_ACK_UNSUPPORTED` when the `sync` response arrives —
+   *   after the producer may already have applied it.
    *
-   * The default flips to `"queue"` in 0.8.0; this option will be removed
-   * in 1.0. Document the choice in any public API surface that wraps
+   * `"eager"` and this option are scheduled for removal in 1.0. Say which
+   * mode you chose in any public API surface that wraps
    * `createRemoteCoreProxy`.
    */
   preSyncBehavior?: "queue" | "eager";
@@ -202,6 +201,16 @@ function createTerminalFailureError(message: string, cause?: unknown): Error {
   return error;
 }
 
+function createPreSyncQueueFullError(maxPreSyncQueue: number): Error {
+  return createCodedError(
+    "WC_BINDABLE_PRE_SYNC_QUEUE_FULL",
+    `RemoteCoreProxy: pre-sync queue exceeded maxPreSyncQueue=${maxPreSyncQueue}; ` +
+      "the in-queue entries are preserved per SPEC-extensions.md MUST. " +
+      "Either wait for the sync response to drain the queue, raise maxPreSyncQueue " +
+      "on createRemoteCoreProxy(), or stop optimistic-bursting before the handshake.",
+  );
+}
+
 function createSetAckUnsupportedError(): Error {
   return createCodedError(
     "WC_BINDABLE_SET_ACK_UNSUPPORTED",
@@ -301,13 +310,14 @@ function isRemoteSerializedError(value: unknown): value is RemoteSerializedError
  * One queued pre-sync call. The proxy uses this between transport attach
  * and the first received `sync` response so that `setWithAck` / `invoke`
  * never reach the wire before the `setAck` capability is known and the
- * fingerprint has been compared. See SPEC-extensions.md § Pre-sync call
- * state machine.
+ * fingerprint has been compared. Fire-and-forget `set` shares the queue so
+ * the wire order equals the caller's order across all three. See
+ * SPEC-extensions.md § Pre-sync call state machine.
  */
 type PreSyncQueueEntry = {
-  kind: "set-ack" | "invoke";
+  kind: "set-ack" | "invoke" | "set";
   name: string;
-  /** Present for `set-ack` entries: the validated copy made at the call site. */
+  /** Present for `set-ack` and `set` entries: the validated copy made at the call site. */
   value?: unknown;
   /** Present for `invoke` entries. */
   args?: unknown[];
@@ -425,23 +435,23 @@ export class RemoteCoreProxy extends EventTarget {
    */
   private _syncTimer: ReturnType<typeof setTimeout> | null = null;
   /**
-   * When `"eager"`, pre-sync `setWithAck` / `invoke` skip the queue and
-   * dispatch immediately (0.6.x legacy behavior). When `"queue"` (default),
-   * they queue per SPEC-extensions.md § Pre-sync call state machine MUST.
+   * When `"queue"` (default), pre-sync `set` / `setWithAck` / `invoke`
+   * queue per SPEC-extensions.md § Pre-sync call state machine. When
+   * `"eager"`, they skip the queue and are sent at once (legacy behavior).
    */
   private _preSyncBehavior: "queue" | "eager";
   private _logger: Logger;
   /**
    * True between transport attach and the first received `sync` response on
-   * that transport. Reset to true on every reconnect. While true,
-   * `setWithAck` / `setWithAckOptions` / `invoke` / `invokeWithOptions`
-   * queue onto `_preSyncQueue` instead of issuing wire traffic
-   * immediately, per the MUST in SPEC-extensions.md § Pre-sync call state
-   * machine.
+   * that transport. Reset to true on every reconnect. While true — and
+   * unless `preSyncBehavior` is `"eager"` — `set` / `setWithAck` /
+   * `setWithAckOptions` / `invoke` / `invokeWithOptions` queue onto
+   * `_preSyncQueue` instead of issuing wire traffic immediately, per
+   * SPEC-extensions.md § Pre-sync call state machine.
    */
   private _isPreSync = false;
   /**
-   * FIFO queue of pre-sync `setWithAck` / `invoke` calls waiting for the
+   * FIFO queue of pre-sync `set` / `setWithAck` / `invoke` calls waiting for the
    * first `sync` response. Drained in caller order when the response
    * arrives (and replayed with the appropriate disposition per setAck
    * capability). Drained-and-rejected on terminal failure before sync.
@@ -468,11 +478,10 @@ export class RemoteCoreProxy extends EventTarget {
     this._maxPreSyncQueue = normalizePreSyncQueueLimit(options.maxPreSyncQueue);
     this._syncTimeoutMs = normalizeSyncTimeoutMs(options.syncTimeoutMs);
     this._maxDepth = normalizeMaxDepth(options.maxDepth, "RemoteCoreProxy");
-    // Default is "eager" in 0.7.x for backward compatibility with the 0.6.x
-    // optimistic-send behavior; the planned 0.8.0 release flips this to
-    // "queue" to match the SPEC-extensions.md § Pre-sync call state machine MUST.
-    // Document this choice explicitly in any wrapper API.
-    this._preSyncBehavior = options.preSyncBehavior ?? "eager";
+    // "queue" is the conformant behavior (SPEC-extensions.md § Pre-sync call
+    // state machine). Anything other than an explicit "eager" gets it, so a
+    // misspelled option cannot silently select the non-conformant path.
+    this._preSyncBehavior = options.preSyncBehavior === "eager" ? "eager" : "queue";
     this._logger = resolveLogger(options.logger);
     this._localFingerprint = buildDeclarationFingerprint(declaration);
 
@@ -489,6 +498,28 @@ export class RemoteCoreProxy extends EventTarget {
     const checked = toJsonValue(value, "value", this._maxDepth);
     if (!checked.ok) {
       throw createInvalidJsonValueError(`set("${name}") value`, value, checked);
+    }
+    // Pre-sync, a fire-and-forget set waits on the same queue as the
+    // id-bearing calls (§ Pre-sync call state machine, `set` row): sending it
+    // now would put it on the wire ahead of a `setWithAck` / `invoke` the
+    // caller issued before it. Both validations above have already run, so a
+    // bad name or value still throws here and is never queued.
+    if (this._isPreSync && this._preSyncBehavior === "queue") {
+      if (this._preSyncQueue.length >= this._maxPreSyncQueue) {
+        throw createPreSyncQueueFullError(this._maxPreSyncQueue);
+      }
+      this._preSyncQueue.push({
+        kind: "set",
+        name,
+        value: checked.value,
+        options: undefined,
+        timeoutContext: `set("${name}")`,
+        // Nobody awaits a fire-and-forget set, and it holds no listeners.
+        resolve: () => {},
+        reject: () => {},
+        cleanup: () => {},
+      });
+      return;
     }
     const message: ClientMessage = { type: "set", name, value: checked.value };
     try {
@@ -531,9 +562,8 @@ export class RemoteCoreProxy extends EventTarget {
     // setAck capability is known only after the first `sync` response.
     // Per SPEC-extensions.md § Pre-sync call state machine MUST, pre-sync
     // `setWithAck` MUST queue instead of fast-rejecting on a capability we
-    // have not learned yet — the conformant behavior is gated behind
-    // `preSyncBehavior: "queue"` (the planned 0.8.0 default). The 0.7.x
-    // default `"eager"` preserves the legacy optimistic-send behavior.
+    // have not learned yet. `preSyncBehavior: "eager"` opts out and keeps the
+    // legacy optimistic send.
     if (this._isPreSync && this._preSyncBehavior === "queue") {
       return this._enqueuePreSync<void>("set-ack", name, wireValue, undefined, options, context);
     }
@@ -631,8 +661,7 @@ export class RemoteCoreProxy extends EventTarget {
     const wireArgs = checked.value as unknown[];
     // Per SPEC-extensions.md § Pre-sync call state machine MUST, pre-sync
     // `invoke` MUST queue alongside `setWithAck` so caller-order FIFO is
-    // preserved across mixed traffic. Gated behind `preSyncBehavior: "queue"`
-    // (planned 0.8.0 default); 0.7.x defaults to `"eager"` legacy behavior.
+    // preserved across mixed traffic. `preSyncBehavior: "eager"` opts out.
     if (this._isPreSync && this._preSyncBehavior === "queue") {
       return this._enqueuePreSync<unknown>("invoke", name, undefined, wireArgs, options, `invoke("${name}")`);
     }
@@ -751,13 +780,7 @@ export class RemoteCoreProxy extends EventTarget {
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (this._preSyncQueue.length >= this._maxPreSyncQueue) {
-        reject(createCodedError(
-          "WC_BINDABLE_PRE_SYNC_QUEUE_FULL",
-          `RemoteCoreProxy: pre-sync queue exceeded maxPreSyncQueue=${this._maxPreSyncQueue}; ` +
-            "the in-queue entries are preserved per SPEC-extensions.md MUST. " +
-            "Either wait for the sync response to drain the queue, raise maxPreSyncQueue " +
-            "on createRemoteCoreProxy(), or stop optimistic-bursting before the handshake.",
-        ));
+        reject(createPreSyncQueueFullError(this._maxPreSyncQueue));
         return;
       }
       // Validate timeoutMs at the call site so an invalid value surfaces as
@@ -834,8 +857,10 @@ export class RemoteCoreProxy extends EventTarget {
    *   terminal — same lifecycle as a post-sync `setWithAck`.
    * - `invoke` is dispatched as a `cmd` regardless of `setAck` (its
    *   semantics do not depend on the capability).
+   * - a fire-and-forget `set` is sent as an id-less `set`, also regardless
+   *   of `setAck`.
    *
-   * Per-caller FIFO is preserved across mixed `set-ack` + `invoke` traffic.
+   * Per-caller FIFO is preserved across mixed `set` + `set-ack` + `invoke` traffic.
    * After this method returns the proxy is in steady-state and new calls
    * skip the queue path entirely.
    */
@@ -848,11 +873,37 @@ export class RemoteCoreProxy extends EventTarget {
       // Tear down the pre-sync abort / timeout listeners — `_createPendingRequest`
       // will install its own for the post-drain pending entry.
       entry.cleanup();
+      if (entry.kind === "set") {
+        this._sendDrainedSet(entry);
+        continue;
+      }
       if (entry.kind === "set-ack" && !setAckSupported) {
         entry.reject(createSetAckUnsupportedError());
         continue;
       }
       this._dispatchDrainedEntry(entry);
+    }
+  }
+
+  /**
+   * Send a queued fire-and-forget `set`. There is no caller to report to:
+   * if an earlier entry's send already took the transport down, the set is
+   * dropped — the at-most-once outcome `set()` always had.
+   */
+  private _sendDrainedSet(entry: PreSyncQueueEntry): void {
+    const transport = this._transport;
+    if (!transport) return;
+    const message: ClientMessage = { type: "set", name: entry.name, value: entry.value };
+    try {
+      transport.send(message);
+    } catch (err) {
+      if (!canSerializeClientMessage(message)) {
+        this._logger.warn(
+          `RemoteCoreProxy: dropped queued ${entry.timeoutContext}: the value could not be serialized in this runtime (resource limit)`,
+        );
+        return;
+      }
+      this._handleSendFailure(transport, err);
     }
   }
 
@@ -880,7 +931,7 @@ export class RemoteCoreProxy extends EventTarget {
       this._sendPending(transport, message, id, entry.timeoutContext);
     };
     const pending = this._createPendingRequest<unknown>(
-      entry.kind,
+      entry.kind === "invoke" ? "invoke" : "set-ack",
       entry.options,
       entry.timeoutContext,
       dispatcher,
@@ -1134,10 +1185,11 @@ export class RemoteCoreProxy extends EventTarget {
     this._connectionError = null;
     this._setAckSupported = null;
     this._fingerprintMismatchWarned = false;
-    // Fresh transport → fresh PreSync window. Any setWithAck / invoke
-    // called between now and the first received `sync` response on this
-    // transport will be queued onto `_preSyncQueue` (or rejected with
-    // WC_BINDABLE_PRE_SYNC_QUEUE_FULL when the bound is reached).
+    // Fresh transport → fresh PreSync window. Unless the proxy is in
+    // "eager" mode, any set / setWithAck / invoke called between now and
+    // the first received `sync` response on this transport is queued onto
+    // `_preSyncQueue` (or refused with WC_BINDABLE_PRE_SYNC_QUEUE_FULL when
+    // the bound is reached).
     this._isPreSync = true;
 
     transport.onMessage((msg) => {

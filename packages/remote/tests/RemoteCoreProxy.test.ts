@@ -150,11 +150,13 @@ describe("RemoteCoreProxy", () => {
 
   it("forwards set() as a set message", () => {
     const send = vi.fn();
+    let handler: ((msg: ServerMessage) => void) | null = null;
     const client: ClientTransport = {
       send,
-      onMessage: () => {},
+      onMessage: (h) => { handler = h; },
     };
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
+    deliverSync(handler);
     proxy.set("url", "/api/data");
     expect(send).toHaveBeenCalledWith({ type: "set", name: "url", value: "/api/data" });
   });
@@ -186,7 +188,7 @@ describe("RemoteCoreProxy", () => {
     await expect(pending).resolves.toBeUndefined();
   });
 
-  it("rejects pending setWithAck() once sync reveals a legacy server without ack capability", async () => {
+  it("eager mode: rejects an already-sent setWithAck() once sync reveals a legacy server without ack capability", async () => {
     const send = vi.fn();
     let handler: ((msg: ServerMessage) => void) | null = null;
     const client: ClientTransport = {
@@ -194,8 +196,9 @@ describe("RemoteCoreProxy", () => {
       onMessage: (h) => { handler = h; },
     };
 
-    const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
+    const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, { preSyncBehavior: "eager" });
     const pending = proxy.setWithAck("url", "/api/legacy");
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "set", name: "url" }));
 
     handler!({ type: "sync", values: { value: "snapshot" } });
 
@@ -1045,6 +1048,7 @@ describe("RemoteCoreProxy", () => {
 
     expect(() => firstCloseHandler!()).not.toThrow();
 
+    deliverSync(secondHandler);
     const pending = proxy.invoke("doFetch");
     const requestId = secondSend.mock.calls.at(-1)?.[0]?.id as string;
     secondHandler!({ type: "return", id: requestId, value: "fresh" });
@@ -1138,6 +1142,7 @@ describe("RemoteCoreProxy", () => {
         onMessage: (next) => { handler = next; },
       });
 
+      deliverSync(handler);
       const pending = raw.setWithAckOptions("url", "/api", { timeoutMs: 10 });
       const requestId = send.mock.calls.at(-1)?.[0]?.id as string;
 
@@ -1277,6 +1282,7 @@ describe("RemoteCoreProxy", () => {
     };
 
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
+    deliverSync(handler);
 
     const sentBefore = send.mock.calls.length;
     const badPending = proxy.invoke("doFetch", 1n);
@@ -1382,6 +1388,7 @@ describe("RemoteCoreProxy", () => {
     };
 
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, firstClient);
+    deliverSync(firstHandler);
     const staleInvoke = proxy.invoke("doFetch");
     const staleRequestId = firstSend.mock.calls.at(-1)?.[0]?.id as string;
 
@@ -1398,6 +1405,7 @@ describe("RemoteCoreProxy", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     proxy.reconnect(secondClient);
+    deliverSync(secondHandler);
 
     // Late return from the first transport must be ignored after reconnect.
     firstHandler!({ type: "return", id: staleRequestId, value: "stale" });
@@ -1436,14 +1444,18 @@ describe("RemoteCoreProxy", () => {
     // Late sync from the previous transport must be ignored completely.
     firstHandler!({ type: "sync", values: {}, capabilities: {} });
 
+    // Still pre-sync on the second transport, so the call waits in the queue.
+    // Had the stale sync been processed, it would have rejected right here
+    // (the stale response advertises no setAck).
     const pending = proxy.setWithAck("url", "/after-reconnect");
-    const requestId = secondSend.mock.calls.at(-1)?.[0]?.id as string;
+    expect(secondSend.mock.calls.map(([msg]) => msg.type)).toEqual(["sync"]);
 
     secondHandler!({
       type: "sync",
       values: { value: null, loading: false },
       capabilities: { setAck: true },
     });
+    const requestId = secondSend.mock.calls.at(-1)?.[0]?.id as string;
     secondHandler!({ type: "return", id: requestId, value: undefined });
 
     await expect(pending).resolves.toBeUndefined();
@@ -1582,16 +1594,18 @@ describe("RemoteCoreProxy", () => {
 
   it("invoke() on a closed transport rejects without leaking pending entries", async () => {
     let closed = false;
+    let handler: ((msg: ServerMessage) => void) | null = null;
     const client: ClientTransport = {
       send: (msg) => {
         if (closed) throw new Error("connection is closed");
       },
-      onMessage: () => {},
+      onMessage: (h) => { handler = h; },
     };
 
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
+    deliverSync(handler);
 
-    // Simulate transport closing after construction.
+    // Simulate transport closing after the handshake.
     closed = true;
     const p = proxy.invoke("doFetch");
 
@@ -1608,15 +1622,17 @@ describe("RemoteCoreProxy", () => {
     // internal transport on a send failure so reconnect() can attach a
     // replacement — otherwise the proxy would be permanently stuck.
     let failing = false;
+    let failingHandler: ((msg: ServerMessage) => void) | null = null;
     const failingClient: ClientTransport = {
       send: () => {
         if (failing) throw new Error("connection is closed");
       },
-      onMessage: () => {},
+      onMessage: (h) => { failingHandler = h; },
       // Note: no onClose — this is the exact scenario the bug cares about.
     };
 
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, failingClient);
+    deliverSync(failingHandler);
 
     // Flip to failing after the initial sync; the next user-triggered send
     // should fail and clear the internal transport.
@@ -1629,12 +1645,14 @@ describe("RemoteCoreProxy", () => {
     // reconnect() must succeed — this was the bug: the proxy used to treat
     // itself as still connected and reject reconnect() outright.
     const sent: ClientMessage[] = [];
+    let recoveredHandler: ((msg: ServerMessage) => void) | null = null;
     const recoveredClient: ClientTransport = {
       send: (msg) => { sent.push(msg); },
-      onMessage: () => {},
+      onMessage: (h) => { recoveredHandler = h; },
     };
 
     expect(() => (proxy as RemoteCoreProxy).reconnect(recoveredClient)).not.toThrow();
+    deliverSync(recoveredHandler);
 
     // The freshly attached transport is used for later sends. invoke() on
     // the recovered transport stays pending (no response) — just confirm
@@ -1682,6 +1700,7 @@ describe("RemoteCoreProxy", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
+    deliverSync(handler);
     const pending = proxy.setWithAck("url", "/api/ack");
     const requestId = send.mock.calls.at(-1)?.[0]?.id as string;
 
@@ -1919,14 +1938,17 @@ describe("RemoteCoreProxy", () => {
 
   describe("maxPendingInvocations", () => {
     it("rejects new invoke once pending reaches the limit", async () => {
-      // Hanging transport: messages go out but no response ever comes back.
+      // Hanging transport: after the handshake, messages go out but no
+      // response ever comes back.
+      let handler: ((msg: ServerMessage) => void) | null = null;
       const client: ClientTransport = {
         send: () => {},
-        onMessage: () => {},
+        onMessage: (h) => { handler = h; },
       };
       const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, {
         maxPendingInvocations: 2,
       });
+      deliverSync(handler);
 
       const first = proxy.invoke("doFetch");
       const second = proxy.invoke("doFetch");
@@ -1953,6 +1975,7 @@ describe("RemoteCoreProxy", () => {
       const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, {
         maxPendingInvocations: 1,
       });
+      deliverSync(clientHandler);
 
       const first = proxy.invoke("doFetch");
       await expect(proxy.invoke("doFetch"))
@@ -2106,7 +2129,7 @@ describe("RemoteCoreProxy", () => {
       }
     });
 
-    it("default 'eager' path: pre-sync setWithAck rejects with the trigger PROTOCOL_ERROR (not SET_ACK_UNSUPPORTED) when sync carries a protocol mismatch AND setAck: false", async () => {
+    it("'eager' path: pre-sync setWithAck rejects with the trigger PROTOCOL_ERROR (not SET_ACK_UNSUPPORTED) when sync carries a protocol mismatch AND setAck: false", async () => {
       // Regression for the spec-conformance gap where the sync handler
       // ran `_rejectUnsupportedSetAckPending` before
       // `_compareDeclarationFingerprint`, so a pre-sync `setWithAck` (in
@@ -2125,8 +2148,8 @@ describe("RemoteCoreProxy", () => {
       };
 
       try {
-        // Default `preSyncBehavior: "eager"` — setWithAck lands in `_pending` immediately.
-        const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
+        // `preSyncBehavior: "eager"` — setWithAck lands in `_pending` immediately.
+        const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, { preSyncBehavior: "eager" });
         const pending = proxy.setWithAck("url", "/api");
 
         // Producer disagrees on `protocol` AND omits `setAck`. Without the

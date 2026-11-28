@@ -248,6 +248,24 @@ describe("locally-synthesized errors carry a code (vector 30)", () => {
       expect(error).toMatchObject({ code: "WC_BINDABLE_TERMINAL_FAILURE", cause: "ECONNRESET" });
       expect(error.message).toContain("ECONNRESET");
     });
+
+    it("survives a thrown value that cannot be stringified", async () => {
+      let handler: ((msg: ServerMessage) => void) | null = null;
+      const state = { fail: false };
+      const hostile = { toString() { throw new Error("no string for you"); } };
+      const client: ClientTransport = {
+        send: () => { if (state.fail) throw hostile; },
+        onMessage: (h) => { handler = h; },
+      };
+      const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, { logger: silent });
+      deliverSync(handler);
+      state.fail = true;
+
+      const error = await caught(proxy.invoke("doFetch"));
+
+      expect(error).toMatchObject({ code: "WC_BINDABLE_TERMINAL_FAILURE", cause: hostile });
+      expect(error.message).toContain("unknown error");
+    });
   });
 
   describe("implementation-defined limit", () => {

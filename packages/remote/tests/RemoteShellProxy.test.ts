@@ -229,6 +229,44 @@ describe("RemoteShellProxy", () => {
     });
   });
 
+  it("treats a throw payload that JSON.stringify refuses as non-serializable", () => {
+    class ThrowCore extends EventTarget {
+      static wcBindable: WcBindableDeclaration = {
+        protocol: "wc-bindable",
+        version: 1,
+        properties: [],
+        commands: [{ name: "boom" }],
+      };
+      boom(): never {
+        throw new Error("fine on its own");
+      }
+    }
+
+    const send = vi.fn();
+    let handler: ((msg: ClientMessage) => void) | null = null;
+    const server: ServerTransport = { send, onMessage: (h) => { handler = h; } };
+    new RemoteShellProxy(new ThrowCore(), server);
+
+    const stringifySpy = vi.spyOn(JSON, "stringify").mockImplementationOnce(() => {
+      throw new RangeError("Maximum call stack size exceeded");
+    });
+    try {
+      handler!({ type: "cmd", name: "boom", id: "stringify-throws", args: [] });
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(send).toHaveBeenCalledWith({
+      type: "throw",
+      id: "stringify-throws",
+      error: {
+        name: "RemoteShellProxyError",
+        message: "Thrown value is not JSON-serializable",
+        code: "WC_BINDABLE_REMOTE_THROW",
+      },
+    });
+  });
+
   it("treats monkey-patched non-string JSON.stringify results as non-serializable", () => {
     class BoomCore extends EventTarget {
       static wcBindable: WcBindableDeclaration = {
