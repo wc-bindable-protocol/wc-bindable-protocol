@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { createRemoteCoreProxy } from "../src/RemoteCoreProxy.js";
 import { WebSocketClientTransport } from "../src/transport/WebSocketClientTransport.js";
 import { WebSocketServerTransport } from "../src/transport/WebSocketServerTransport.js";
 import type { WebSocketLike } from "../src/transport/WebSocketServerTransport.js";
@@ -160,13 +161,9 @@ describe("WebSocketClientTransport", () => {
 
     fire("message", JSON.stringify({ type: "update", name: "" }));
     fire("message", JSON.stringify({ type: "update", name: "__proto__" }));
-    fire(
-      "message",
-      '{"type":"sync","values":{"__proto__":{"polluted":true}}}',
-    );
 
     expect(handler).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledTimes(2);
     expect(warn).toHaveBeenNthCalledWith(
       1,
       "WebSocketClientTransport: ignoring invalid server message",
@@ -177,14 +174,48 @@ describe("WebSocketClientTransport", () => {
       "WebSocketClientTransport: ignoring invalid server message",
       expect.any(Error),
     );
-    expect(warn).toHaveBeenNthCalledWith(
-      3,
-      "WebSocketClientTransport: ignoring invalid server message",
-      expect.any(Error),
-    );
+
+    warn.mockRestore();
+  });
+
+  it("hands a malformed sync on to the handler instead of dropping it", () => {
+    // Dropping it would leave the proxy waiting for an answer the producer
+    // has already given. The proxy validates the envelope and ends the
+    // channel (CONFORMANCE.md vector 23).
+    const { ws, fire } = createMockWebSocket(1);
+    const transport = new WebSocketClientTransport(ws);
+    const handler = vi.fn();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    transport.onMessage(handler);
+    fire("message", JSON.stringify({ type: "sync" }));
+    fire("message", '{"type":"sync","values":{"__proto__":{"polluted":true}}}');
+
+    expect(handler).toHaveBeenCalledTimes(2);
+    expect(handler).toHaveBeenNthCalledWith(1, { type: "sync" });
+    expect(warn).not.toHaveBeenCalled();
     expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
 
     warn.mockRestore();
+  });
+
+  it("a sync whose values hold a reserved name ends the channel without touching any prototype", () => {
+    const { ws, fire } = createMockWebSocket(1);
+    const transport = new WebSocketClientTransport(ws);
+    const error = vi.fn();
+    const proxy = createRemoteCoreProxy(
+      { protocol: "wc-bindable", version: 1, properties: [{ name: "value", event: "e" }], inputs: [{ name: "url" }] },
+      transport,
+      { logger: { warn: vi.fn(), error } },
+    );
+
+    fire("message", '{"type":"sync","values":{"__proto__":{"polluted":true}}}');
+
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("reserved name"));
+    let thrown: (Error & { code?: unknown }) | undefined;
+    try { proxy.set("url", "/x"); } catch (e) { thrown = e as Error & { code?: unknown }; }
+    expect(thrown).toMatchObject({ code: "WC_BINDABLE_TERMINAL_FAILURE" });
   });
 
   it("onClose fires on close event", () => {

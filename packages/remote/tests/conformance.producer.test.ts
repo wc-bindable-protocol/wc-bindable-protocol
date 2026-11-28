@@ -252,12 +252,10 @@ describe("vector 9: setWithAck does not resolve before the assignment runs", () 
 describe("vector 21: duplicate pending id rejection (producer side)", () => {
   /*
    * The vector defines two conformant responses: (a) log and drop the later
-   * message, (b) take the channel to TerminalFailure. `RemoteShellProxy` keeps
-   * no table of the ids it has not answered yet, so it takes neither: it runs
-   * the later message and answers it. The tests below are written against the
-   * "Both paths" expectations and against path (a), the default the vector
-   * says an implementation SHOULD prefer; the ones the shell does not satisfy
-   * are declared with `it.fails`.
+   * message, (b) take the channel to TerminalFailure. `RemoteShellProxy`
+   * takes path (a), the default the vector says an implementation SHOULD
+   * prefer. The tests below are written against the "Both paths" expectations
+   * and against path (a).
    */
   class SlowProducer extends EventTarget {
     static wcBindable = {
@@ -291,29 +289,25 @@ describe("vector 21: duplicate pending id rejection (producer side)", () => {
   /** Long enough for `slow()` and for any duplicate handling to finish. */
   const settle = () => vi.advanceTimersByTimeAsync(1_000);
 
-  // Divergence: slow() runs twice.
-  it.fails("vector 21, both paths: the later message is not executed — slow() runs once", async () => {
+  it("vector 21, both paths: the later message is not executed — slow() runs once", async () => {
     const { core } = sendDuplicates();
     await settle();
     expect(core.invocations).toBe(1);
   });
 
-  // Divergence: two envelopes carry "dup-1"; the second answers the later message.
-  it.fails("vector 21, both paths: no return or throw answers the later message — at most one envelope carries the id", async () => {
+  it("vector 21, both paths: no return or throw answers the later message — at most one envelope carries the id", async () => {
     const { transport } = sendDuplicates();
     await settle();
     expect(transport.repliesTo("dup-1").length).toBeLessThanOrEqual(1);
   });
 
-  // Divergence: two identical `return` envelopes are sent.
-  it.fails("vector 21, path (a): exactly one return, the original's, is sent on the wire", async () => {
+  it("vector 21, path (a): exactly one return, the original's, is sent on the wire", async () => {
     const { transport } = sendDuplicates();
     await settle();
     expect(transport.sentMessages).toEqual([{ type: "return", id: "dup-1", value: "first-done" }]);
   });
 
-  // Divergence: nothing is logged.
-  it.fails("vector 21, path (a): a warning names the duplicate id", async () => {
+  it("vector 21, path (a): a warning names the duplicate id", async () => {
     const { logger } = sendDuplicates();
     await settle();
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("dup-1"));
@@ -341,8 +335,7 @@ describe("vector 21: duplicate pending id rejection (producer side)", () => {
 
   // The rule covers an id-bearing `set` as well as a `cmd` (the vector's
   // summary row, and the id-constraints bullet of the spec).
-  // Divergence: the setter runs.
-  it.fails("vector 21: an id-bearing set that reuses a pending id is not executed", async () => {
+  it("vector 21: an id-bearing set that reuses a pending id is not executed", async () => {
     const core = new SlowProducer();
     const { transport } = activeShell(core);
     transport.emitInbound({ type: "cmd", name: "slow", id: "dup-1", args: [] });
@@ -351,9 +344,9 @@ describe("vector 21: duplicate pending id rejection (producer side)", () => {
     expect(core.assigned).toEqual([]);
   });
 
-  // Divergence: the set is acknowledged at once with `{ type: "return", id: "dup-1" }`,
-  // which a consumer would take as the reply to the pending slow().
-  it.fails("vector 21: an id-bearing set that reuses a pending id is not answered", async () => {
+  // An acknowledgement here would carry the id of the pending slow(), and a
+  // consumer would take it as that call's reply.
+  it("vector 21: an id-bearing set that reuses a pending id is not answered", async () => {
     const core = new SlowProducer();
     const { transport } = activeShell(core);
     transport.emitInbound({ type: "cmd", name: "slow", id: "dup-1", args: [] });

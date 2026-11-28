@@ -2343,4 +2343,48 @@ describe("RemoteCoreProxy", () => {
       expect((e2 as { code?: string }).code).toBe("WC_BINDABLE_TERMINAL_FAILURE");
     });
   });
+
+  describe("inbound messages a transport should not have handed over", () => {
+    function setup() {
+      let deliver: ((msg: ServerMessage) => void) | null = null;
+      const client: ClientTransport = {
+        send: () => {},
+        onMessage: (h) => { deliver = h; },
+      };
+      const warn = vi.fn();
+      const error = vi.fn();
+      const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, { logger: { warn, error } });
+      return { proxy, warn, error, deliver: (msg: unknown) => deliver!(msg as ServerMessage) };
+    }
+
+    it("ignores a message that is not an object, with a warning, and stays usable", () => {
+      const { proxy, warn, error, deliver } = setup();
+
+      for (const junk of [null, undefined, "sync", 42]) {
+        expect(() => deliver(junk)).not.toThrow();
+      }
+      expect(warn).toHaveBeenCalledTimes(4);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("not an object"));
+      expect(error).not.toHaveBeenCalled();
+
+      // Still waiting for its sync: a well-formed one is accepted as usual.
+      deliver({ type: "sync", values: { value: "ready" } });
+      expect((proxy as unknown as { value: unknown }).value).toBe("ready");
+    });
+
+    it("ends the channel on a sync whose fingerprint has a field of the wrong type", async () => {
+      const { proxy, error, deliver } = setup();
+      const queued = proxy.invoke("doFetch");
+
+      deliver({
+        type: "sync",
+        values: {},
+        declarationFingerprint: { protocol: "wc-bindable", version: 1, properties: ["value"], inputs: "url", commands: [] },
+      });
+
+      await expect(queued).rejects.toMatchObject({ code: "WC_BINDABLE_PROTOCOL_ERROR" });
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("`declarationFingerprint.inputs`"));
+      expect(() => proxy.set("url", "/x")).toThrow(expect.objectContaining({ code: "WC_BINDABLE_TERMINAL_FAILURE" }));
+    });
+  });
 });

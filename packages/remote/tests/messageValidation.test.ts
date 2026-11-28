@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  describeMalformedSync,
   isClientMessage,
   isServerMessage,
   isReservedRemoteName,
@@ -105,5 +106,57 @@ describe("messageValidation", () => {
     expect(isServerMessage({ type: "throw", id: "2", error: "boom" })).toBe(true);
     expect(isServerMessage({ type: "return", id: 1 })).toBe(false);
     expect(isServerMessage({ type: "throw", id: 2 })).toBe(false);
+  });
+
+  describe("describeMalformedSync", () => {
+    const fingerprint = { protocol: "wc-bindable", version: 1, properties: ["value"], inputs: [], commands: [] };
+
+    it("returns null for a well-formed sync, with or without the optional fields", () => {
+      expect(describeMalformedSync({ type: "sync", values: {} })).toBeNull();
+      expect(describeMalformedSync({
+        type: "sync",
+        values: { value: 1 },
+        capabilities: { setAck: true },
+        getterFailures: [],
+        undefinedProperties: ["loading"],
+        declarationFingerprint: fingerprint,
+      })).toBeNull();
+    });
+
+    it("accepts a fingerprint without `protocol`: a legacy emitter, not a malformed one", () => {
+      const { protocol: _protocol, ...legacy } = fingerprint;
+      expect(describeMalformedSync({ type: "sync", values: {}, declarationFingerprint: legacy })).toBeNull();
+    });
+
+    it("ignores unknown sibling fields on the envelope and on the nested metadata objects", () => {
+      expect(describeMalformedSync({
+        type: "sync",
+        values: {},
+        future: 1,
+        capabilities: { setAck: true, future: "x" },
+        declarationFingerprint: { ...fingerprint, future: [] },
+      })).toBeNull();
+    });
+
+    it("names the field that is wrong", () => {
+      const cases: Array<[unknown, string]> = [
+        [null, "the envelope is not an object"],
+        [{ type: "sync" }, "`values` is missing"],
+        [{ type: "sync", values: [] }, "`values` is missing or is not an object"],
+        [{ type: "sync", values: JSON.parse('{"__proto__":1}') }, '`values` holds the reserved name "__proto__"'],
+        [{ type: "sync", values: {}, capabilities: [] }, "`capabilities`"],
+        [{ type: "sync", values: {}, getterFailures: "value" }, "`getterFailures`"],
+        [{ type: "sync", values: {}, undefinedProperties: [1] }, "`undefinedProperties`"],
+        [{ type: "sync", values: {}, declarationFingerprint: "x" }, "`declarationFingerprint` is not an object"],
+        [{ type: "sync", values: {}, declarationFingerprint: { ...fingerprint, protocol: 1 } }, "`declarationFingerprint.protocol`"],
+        [{ type: "sync", values: {}, declarationFingerprint: { ...fingerprint, version: "1" } }, "`declarationFingerprint.version`"],
+        [{ type: "sync", values: {}, declarationFingerprint: { ...fingerprint, properties: undefined } }, "`declarationFingerprint.properties`"],
+        [{ type: "sync", values: {}, declarationFingerprint: { ...fingerprint, inputs: [1] } }, "`declarationFingerprint.inputs`"],
+        [{ type: "sync", values: {}, declarationFingerprint: { ...fingerprint, commands: "run" } }, "`declarationFingerprint.commands`"],
+      ];
+      for (const [envelope, expected] of cases) {
+        expect(describeMalformedSync(envelope)).toContain(expected);
+      }
+    });
   });
 });
