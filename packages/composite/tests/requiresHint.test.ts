@@ -38,7 +38,7 @@ const sources = () => new Map([["sock", socket], ["other", other]]);
 const requiresOf = (declaration: WcBindableDeclaration) =>
   Object.fromEntries((declaration.commands ?? []).map((c) => [c.name, c.requires]));
 
-describe("composed requires hint", () => {
+describe("C54: composed requires hint", () => {
   it("rewrites every name to the composed name of the same source member", () => {
     const { declaration } = planComposition(sources(), "all-prefixed", { localFacade: false });
 

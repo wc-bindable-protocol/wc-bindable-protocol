@@ -1,0 +1,1049 @@
+/**
+ * Conformance vectors for the producer side of `@wc-bindable/remote`: the
+ * producer-side shell (`RemoteShellProxy`), the reference WebSocket transports
+ * and the Extension 1 applier profile, for which the shell is a relaying
+ * applier.
+ *
+ * Each `describe` implements one vector of CONFORMANCE.md — its Setup, Action
+ * and Expected, in that order. Vectors: 9, 21, 22, 26, AP1, AP2, AP3.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRemoteCoreProxy } from "../src/RemoteCoreProxy.js";
+import { RemoteShellProxy, type RemoteShellProxyOptions } from "../src/RemoteShellProxy.js";
+import type { ClientMessage, ServerMessage, ServerTransport } from "../src/types.js";
+import { WebSocketClientTransport } from "../src/transport/WebSocketClientTransport.js";
+import { WebSocketServerTransport, type WebSocketLike } from "../src/transport/WebSocketServerTransport.js";
+import { MockBrowserWebSocket, flush } from "./_helpers.js";
+
+const silentLogger = () => ({ warn: vi.fn(), error: vi.fn() });
+
+/** What `JSON.stringify` + `JSON.parse` leave of a message: its form on the wire. */
+const onWire = <T>(message: T): T => JSON.parse(JSON.stringify(message)) as T;
+
+/**
+ * The `RecordingTransport` of the vectors' pseudocode: a `ServerTransport`
+ * that hands inbound messages to the shell by reference and records what the
+ * shell sends, in wire form.
+ */
+class RecordingTransport implements ServerTransport {
+  sentMessages: ServerMessage[] = [];
+  disposeCalls = 0;
+  private _handler: ((message: ClientMessage) => void) | null = null;
+
+  send(message: ServerMessage): void {
+    this.sentMessages.push(onWire(message));
+  }
+  onMessage(handler: (message: ClientMessage) => void): void {
+    this._handler = handler;
+  }
+  onClose(_handler: () => void): void {
+    /* the tests never close the transport themselves */
+  }
+  dispose(): void {
+    this.disposeCalls++;
+  }
+  /** Deliver one inbound message. Malformed shapes are allowed on purpose. */
+  emitInbound(message: unknown): void {
+    this._handler?.(message as ClientMessage);
+  }
+  /** Envelopes sent so far that carry `id`. */
+  repliesTo(id: string): ServerMessage[] {
+    return this.sentMessages.filter((m) => (m as { id?: unknown }).id === id);
+  }
+}
+
+/** A shell over a `RecordingTransport`. */
+function recordingShell(core: EventTarget, options: RemoteShellProxyOptions = {}) {
+  const transport = new RecordingTransport();
+  const logger = silentLogger();
+  const shell = new RemoteShellProxy(core, transport, { logger, ...options });
+  return { transport, logger, shell };
+}
+
+/**
+ * A shell in Active state: it has answered a `sync` request. The recorded
+ * `sync` response is cleared so the tests see only what follows.
+ */
+function activeShell(core: EventTarget, options: RemoteShellProxyOptions = {}) {
+  const created = recordingShell(core, options);
+  created.transport.emitInbound({ type: "sync" });
+  expect(created.transport.sentMessages.map((m) => m.type)).toEqual(["sync"]);
+  created.transport.sentMessages = [];
+  return created;
+}
+
+/**
+ * A shell behind the reference `WebSocketServerTransport` on a mock socket:
+ * inbound traffic is text frames, and what the shell sends is read back from
+ * the frames written to the socket.
+ */
+function wireShell(core: EventTarget, options: RemoteShellProxyOptions = {}) {
+  const logger = silentLogger();
+  const ws = new MockBrowserWebSocket(WebSocket.OPEN);
+  const transport = new WebSocketServerTransport(ws as unknown as WebSocketLike, { logger });
+  const shell = new RemoteShellProxy(core, transport, { logger, ...options });
+  return {
+    ws,
+    logger,
+    shell,
+    /** Deliver one text frame carrying `message`, as the consumer's socket would. */
+    frame: (message: unknown) => ws.emit("message", { data: JSON.stringify(message) }),
+    /** Every envelope the shell has written to the socket. */
+    wire: () => ws.sent.map((data) => JSON.parse(data) as ServerMessage),
+  };
+}
+
+/**
+ * The reference WebSocket transports over two mock sockets. A frame written to
+ * one socket reaches the other exactly once, as on a WebSocket: in a microtask
+ * after the write, or — with `auto: false` — when the test calls `deliverUp()`
+ * (client → server) / `deliverDown()` (server → client).
+ */
+function socketPair(options: { auto?: boolean } = {}) {
+  const logger = silentLogger();
+  const clientWs = new MockBrowserWebSocket(WebSocket.OPEN);
+  const serverWs = new MockBrowserWebSocket(WebSocket.OPEN);
+  let up = 0;
+  let down = 0;
+  const deliverUp = () => {
+    while (up < clientWs.sent.length) serverWs.emit("message", { data: clientWs.sent[up++] });
+  };
+  const deliverDown = () => {
+    while (down < serverWs.sent.length) clientWs.emit("message", { data: serverWs.sent[down++] });
+  };
+  if (options.auto !== false) {
+    const writeUp = clientWs.send.bind(clientWs);
+    clientWs.send = (data: string) => { writeUp(data); queueMicrotask(deliverUp); };
+    const writeDown = serverWs.send.bind(serverWs);
+    serverWs.send = (data: string) => { writeDown(data); queueMicrotask(deliverDown); };
+  }
+  return {
+    logger,
+    clientWs,
+    serverWs,
+    deliverUp,
+    deliverDown,
+    clientTransport: new WebSocketClientTransport(clientWs as unknown as WebSocket, { logger }),
+    serverTransport: new WebSocketServerTransport(serverWs as unknown as WebSocketLike, { logger }),
+    /** Frames the consumer side has written, parsed. */
+    upstream: () => clientWs.sent.map((data) => JSON.parse(data) as ClientMessage),
+    /** Frames the producer side has written, parsed. */
+    downstream: () => serverWs.sent.map((data) => JSON.parse(data) as ServerMessage),
+  };
+}
+
+// ---------------------------------------------------------------------------
+
+describe("vector 9: setWithAck does not resolve before the assignment runs", () => {
+  class Core extends EventTarget {
+    static wcBindable = {
+      protocol: "wc-bindable" as const,
+      version: 1 as const,
+      properties: [],
+      inputs: [{ name: "x" }],
+    };
+    _x: unknown;
+    _lastAssignment: number | undefined;
+    events: string[] = [];
+    set x(v: unknown) {
+      this._x = v;
+      this._lastAssignment = performance.now();
+      this.events.push("assign");
+    }
+    get x(): unknown { return this._x; }
+  }
+
+  it("end to end: the assignment is not later than the resolution (tAssign <= tResolve)", async () => {
+    const { clientTransport, serverTransport, logger } = socketPair();
+    const core = new Core();
+    new RemoteShellProxy(core, serverTransport, { logger });
+    const proxy = createRemoteCoreProxy(Core.wcBindable, clientTransport, { logger });
+
+    const t0 = performance.now();
+    await proxy.setWithAck("x", 42);
+    const tResolve = performance.now();
+    core.events.push("resolve");
+    const tAssign = core._lastAssignment;
+
+    expect(core.x).toBe(42);
+    expect(tAssign).toBeTypeOf("number");
+    expect(tAssign!).toBeGreaterThanOrEqual(t0);
+    expect(tAssign!).toBeLessThanOrEqual(tResolve);
+    // The same order without a clock: two timestamps can be equal.
+    expect(core.events).toEqual(["assign", "resolve"]);
+    // Nothing was dropped or repaired on the way.
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("end to end: stays pending after send(), until the setter has run, and until the ack frame arrives", async () => {
+    const { clientTransport, serverTransport, logger, deliverUp, deliverDown, upstream, downstream } = socketPair({ auto: false });
+    const core = new Core();
+    new RemoteShellProxy(core, serverTransport, { logger });
+    const proxy = createRemoteCoreProxy(Core.wcBindable, clientTransport, { logger });
+    deliverUp(); // sync request
+    deliverDown(); // sync response: the proxy is Active
+
+    let state = "pending";
+    const settled = proxy.setWithAck("x", 42).then(
+      () => { state = "resolved"; core.events.push("resolve"); },
+      () => { state = "rejected"; },
+    );
+
+    // send() has completed — the frame is on the consumer's socket — but the
+    // producer has not seen it: not resolved optimistically or on send().
+    await flush();
+    const sent = upstream().at(-1) as Extract<ClientMessage, { type: "set" }>;
+    expect(sent).toMatchObject({ type: "set", name: "x", value: 42 });
+    expect(core.events).toEqual([]);
+    expect(state).toBe("pending");
+
+    // The shell has run the setter and written its ack, which has not arrived.
+    deliverUp();
+    await flush();
+    expect(core.events).toEqual(["assign"]);
+    expect(downstream().at(-1)).toEqual({ type: "return", id: sent.id });
+    expect(state).toBe("pending");
+
+    deliverDown();
+    await settled;
+    expect(state).toBe("resolved");
+    expect(core.events).toEqual(["assign", "resolve"]);
+  });
+
+  it("producer side: the return envelope is sent only after the assignment has executed", () => {
+    const core = new Core();
+    const assignedWhenSent: unknown[] = [];
+    const sent: ServerMessage[] = [];
+    let deliver: (message: ClientMessage) => void = () => {};
+    const transport: ServerTransport = {
+      send: (message) => { assignedWhenSent.push(core.x); sent.push(onWire(message)); },
+      onMessage: (handler) => { deliver = handler; },
+    };
+    new RemoteShellProxy(core, transport, { logger: silentLogger() });
+
+    deliver({ type: "set", name: "x", value: 42, id: "ack-1" });
+
+    expect(sent).toEqual([{ type: "return", id: "ack-1" }]);
+    expect(assignedWhenSent).toEqual([42]);
+  });
+
+  it("negative companion: a setter that throws rejects the promise, and the producer sends a throw with the same id", async () => {
+    class Refusing extends EventTarget {
+      static wcBindable = Core.wcBindable;
+      set x(_v: unknown) { throw new RangeError("x refuses 42"); }
+    }
+    const { clientTransport, serverTransport, logger, upstream, downstream } = socketPair();
+    new RemoteShellProxy(new Refusing(), serverTransport, { logger });
+    const proxy = createRemoteCoreProxy(Refusing.wcBindable, clientTransport, { logger });
+
+    await expect(proxy.setWithAck("x", 42)).rejects.toMatchObject({ name: "RangeError", message: "x refuses 42" });
+
+    const sent = upstream().find((m) => m.type === "set") as Extract<ClientMessage, { type: "set" }>;
+    expect(sent.id).toEqual(expect.any(String));
+    expect(downstream().filter((m) => (m as { id?: unknown }).id === sent.id)).toEqual([
+      { type: "throw", id: sent.id, error: expect.objectContaining({ name: "RangeError", message: "x refuses 42" }) },
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 21: duplicate pending id rejection (producer side)", () => {
+  /*
+   * The vector defines two conformant responses: (a) log and drop the later
+   * message, (b) take the channel to TerminalFailure. `RemoteShellProxy` keeps
+   * no table of the ids it has not answered yet, so it takes neither: it runs
+   * the later message and answers it. The tests below are written against the
+   * "Both paths" expectations and against path (a), the default the vector
+   * says an implementation SHOULD prefer; the ones the shell does not satisfy
+   * are declared with `it.fails`.
+   */
+  class SlowProducer extends EventTarget {
+    static wcBindable = {
+      protocol: "wc-bindable" as const,
+      version: 1 as const,
+      properties: [],
+      inputs: [{ name: "x" }],
+      commands: [{ name: "slow", async: true }],
+    };
+    invocations = 0;
+    assigned: unknown[] = [];
+    set x(v: unknown) { this.assigned.push(v); }
+    async slow(): Promise<string> {
+      this.invocations++;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return "first-done";
+    }
+  }
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** Two `cmd` envelopes with the same id, the second while the first is pending. */
+  function sendDuplicates() {
+    const core = new SlowProducer();
+    const created = activeShell(core);
+    created.transport.emitInbound({ type: "cmd", name: "slow", id: "dup-1", args: [] });
+    created.transport.emitInbound({ type: "cmd", name: "slow", id: "dup-1", args: [] });
+    return { core, ...created };
+  }
+  /** Long enough for `slow()` and for any duplicate handling to finish. */
+  const settle = () => vi.advanceTimersByTimeAsync(1_000);
+
+  // Divergence: slow() runs twice.
+  it.fails("vector 21, both paths: the later message is not executed — slow() runs once", async () => {
+    const { core } = sendDuplicates();
+    await settle();
+    expect(core.invocations).toBe(1);
+  });
+
+  // Divergence: two envelopes carry "dup-1"; the second answers the later message.
+  it.fails("vector 21, both paths: no return or throw answers the later message — at most one envelope carries the id", async () => {
+    const { transport } = sendDuplicates();
+    await settle();
+    expect(transport.repliesTo("dup-1").length).toBeLessThanOrEqual(1);
+  });
+
+  // Divergence: two identical `return` envelopes are sent.
+  it.fails("vector 21, path (a): exactly one return, the original's, is sent on the wire", async () => {
+    const { transport } = sendDuplicates();
+    await settle();
+    expect(transport.sentMessages).toEqual([{ type: "return", id: "dup-1", value: "first-done" }]);
+  });
+
+  // Divergence: nothing is logged.
+  it.fails("vector 21, path (a): a warning names the duplicate id", async () => {
+    const { logger } = sendDuplicates();
+    await settle();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("dup-1"));
+  });
+
+  it("path (a): the original entry is left to its natural settlement", async () => {
+    const { transport } = sendDuplicates();
+    // Nothing settles it while slow() is still running ...
+    await vi.advanceTimersByTimeAsync(99);
+    expect(transport.sentMessages).toEqual([]);
+    // ... and it then completes with its own result, never with a throw.
+    await settle();
+    expect(transport.repliesTo("dup-1")[0]).toEqual({ type: "return", id: "dup-1", value: "first-done" });
+    expect(transport.sentMessages.filter((m) => m.type === "throw")).toEqual([]);
+  });
+
+  it("the channel is not torn down: this is not the TerminalFailure path (b)", async () => {
+    const { transport } = sendDuplicates();
+    await settle();
+    expect(transport.disposeCalls).toBe(0);
+    transport.emitInbound({ type: "cmd", name: "slow", id: "later", args: [] });
+    await settle();
+    expect(transport.repliesTo("later")).toEqual([{ type: "return", id: "later", value: "first-done" }]);
+  });
+
+  // The rule covers an id-bearing `set` as well as a `cmd` (the vector's
+  // summary row, and the id-constraints bullet of the spec).
+  // Divergence: the setter runs.
+  it.fails("vector 21: an id-bearing set that reuses a pending id is not executed", async () => {
+    const core = new SlowProducer();
+    const { transport } = activeShell(core);
+    transport.emitInbound({ type: "cmd", name: "slow", id: "dup-1", args: [] });
+    transport.emitInbound({ type: "set", name: "x", value: 1, id: "dup-1" });
+    await settle();
+    expect(core.assigned).toEqual([]);
+  });
+
+  // Divergence: the set is acknowledged at once with `{ type: "return", id: "dup-1" }`,
+  // which a consumer would take as the reply to the pending slow().
+  it.fails("vector 21: an id-bearing set that reuses a pending id is not answered", async () => {
+    const core = new SlowProducer();
+    const { transport } = activeShell(core);
+    transport.emitInbound({ type: "cmd", name: "slow", id: "dup-1", args: [] });
+    transport.emitInbound({ type: "set", name: "x", value: 1, id: "dup-1" });
+    // While slow() is pending, an envelope with its id would settle it.
+    await vi.advanceTimersByTimeAsync(99);
+    expect(transport.repliesTo("dup-1")).toEqual([]);
+    await settle();
+    expect(transport.repliesTo("dup-1")).toEqual([{ type: "return", id: "dup-1", value: "first-done" }]);
+  });
+
+  it("only the pending window is protected: an id reused after its reply is an ordinary new call", async () => {
+    const core = new SlowProducer();
+    const { transport } = activeShell(core);
+    transport.emitInbound({ type: "cmd", name: "slow", id: "reused", args: [] });
+    await settle();
+    transport.emitInbound({ type: "cmd", name: "slow", id: "reused", args: [] });
+    await settle();
+    expect(core.invocations).toBe(2);
+    expect(transport.repliesTo("reused")).toEqual([
+      { type: "return", id: "reused", value: "first-done" },
+      { type: "return", id: "reused", value: "first-done" },
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 22: empty-string id rejection (producer side)", () => {
+  class Producer extends EventTarget {
+    static wcBindable = {
+      protocol: "wc-bindable" as const,
+      version: 1 as const,
+      properties: [],
+      inputs: [{ name: "x" }],
+      commands: [{ name: "doThing" }],
+    };
+    assigned: unknown[] = [];
+    doThingReads = 0;
+    doThingCalls = 0;
+    set x(v: unknown) { this.assigned.push(v); }
+    // An accessor, so that even looking the method up is visible.
+    get doThing(): () => string {
+      this.doThingReads++;
+      return () => { this.doThingCalls++; return "done"; };
+    }
+  }
+
+  function expectUntouched(core: Producer) {
+    expect(core.doThingCalls).toBe(0);
+    expect(core.doThingReads).toBe(0);
+    expect(core.assigned).toEqual([]);
+  }
+
+  it("logs and drops each message, sends no reply, leaves the Core alone and keeps the transport open", () => {
+    const core = new Producer();
+    const { transport, logger } = activeShell(core);
+
+    transport.emitInbound({ type: "cmd", name: "doThing", id: "", args: [] });
+    transport.emitInbound({ type: "set", name: "x", value: 1, id: "" });
+    transport.emitInbound({ type: "cmd", name: "doThing", id: 42, args: [] }); // non-string
+
+    // Log + drop: one diagnostic per message, and no envelope at all — in
+    // particular no `throw`.
+    expect(logger.warn).toHaveBeenCalledTimes(3);
+    expect(transport.sentMessages).toEqual([]);
+    expectUntouched(core);
+
+    // The transport stays open: nothing disposed it, and well-formed traffic
+    // that follows is served.
+    expect(transport.disposeCalls).toBe(0);
+    transport.emitInbound({ type: "cmd", name: "doThing", id: "ok-1", args: [] });
+    transport.emitInbound({ type: "set", name: "x", value: 2, id: "ok-2" });
+    expect(transport.sentMessages).toEqual([
+      { type: "return", id: "ok-1", value: "done" },
+      { type: "return", id: "ok-2" },
+    ]);
+    expect(core.assigned).toEqual([2]);
+  });
+
+  it.each([
+    ["cmd, id null", { type: "cmd", name: "doThing", id: null, args: [] }],
+    ["cmd, id 0", { type: "cmd", name: "doThing", id: 0, args: [] }],
+    ["cmd, id false", { type: "cmd", name: "doThing", id: false, args: [] }],
+    ["cmd, id an object", { type: "cmd", name: "doThing", id: { toString: () => "x" }, args: [] }],
+    ["cmd, no id key", { type: "cmd", name: "doThing", args: [] }],
+    ["set, id a number", { type: "set", name: "x", value: 1, id: 42 }],
+    ["set, id null", { type: "set", name: "x", value: 1, id: null }],
+    ["set, id 0", { type: "set", name: "x", value: 1, id: 0 }],
+    ["set, id false", { type: "set", name: "x", value: 1, id: false }],
+    ["set, id an array", { type: "set", name: "x", value: 1, id: ["a"] }],
+  ])("an id that is not a non-empty string is malformed too (%s)", (_label, message) => {
+    const core = new Producer();
+    const { transport, logger } = activeShell(core);
+
+    transport.emitInbound(message);
+
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(transport.sentMessages).toEqual([]);
+    expectUntouched(core);
+    expect(transport.disposeCalls).toBe(0);
+  });
+
+  it("the same frames through the reference WebSocket server transport: dropped with a log, no reply, socket still served", () => {
+    const core = new Producer();
+    const { ws, logger, frame, wire } = wireShell(core);
+    frame({ type: "sync" }); // Active state
+    expect(wire().map((m) => m.type)).toEqual(["sync"]);
+    const afterSync = () => wire().slice(1);
+
+    frame({ type: "cmd", name: "doThing", id: "", args: [] });
+    frame({ type: "set", name: "x", value: 1, id: "" });
+    frame({ type: "cmd", name: "doThing", id: 42, args: [] });
+
+    // The transport's frame validation and the shell share one logger here;
+    // whichever layer drops a frame logs it.
+    expect(logger.warn).toHaveBeenCalledTimes(3);
+    expect(afterSync()).toEqual([]);
+    expectUntouched(core);
+
+    expect(ws.listenerCount("message")).toBe(1);
+    frame({ type: "cmd", name: "doThing", id: "ok-1", args: [] });
+    expect(afterSync()).toEqual([{ type: "return", id: "ok-1", value: "done" }]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 26: transport at-most-once delivery (reference WebSocket adapters)", () => {
+  /*
+   * The vector has two satisfaction modes. The reference adapters use Mode B,
+   * at-most-once by construction: their medium is a WebSocket, which delivers
+   * each accepted frame exactly once, and the adapters are a pass-through —
+   * one socket frame per accepted `send()`, one handler call per socket frame,
+   * and no retry, replay or de-duplication layer. They put no sequence number
+   * on the wire, so they could not tell a duplicated frame from an envelope
+   * the peer sent twice; Mode A's duplicate injection therefore does not
+   * apply. These tests are the runtime form of Mode B's inspection: the mock
+   * socket behaves as a WebSocket does (it never duplicates), and each test
+   * checks that no path of the adapter writes or delivers a frame twice.
+   */
+  const clientMessages: ClientMessage[] = [
+    { type: "sync" },
+    { type: "set", name: "count", value: 1 },
+    { type: "set", name: "count", value: 1 }, // sent twice on purpose: two sends
+    { type: "cmd", name: "f", id: "c-1", args: [{ k: 1 }, null] },
+  ];
+  const serverMessages: ServerMessage[] = [
+    { type: "sync", values: { value: 1 } },
+    { type: "update", name: "value", value: 2 },
+    { type: "update", name: "value", value: 2 }, // sent twice on purpose: two sends
+    { type: "return", id: "c-1", value: "done" },
+  ];
+  const frames = (messages: unknown[]) => messages.map((m) => JSON.stringify(m));
+
+  /** An EventEmitter-style socket (the `ws` library's `on`), with no DOM listener API. */
+  function emitterSocket() {
+    const listeners: Array<(data: unknown) => void> = [];
+    return {
+      send: (_data: string) => {},
+      on: (type: "message" | "close" | "error", listener: (data: unknown) => void) => {
+        if (type === "message") listeners.push(listener);
+      },
+      frame: (data: string) => { for (const listener of [...listeners]) listener(data); },
+      listenerCount: () => listeners.length,
+    };
+  }
+
+  /**
+   * A socket that offers both listener APIs, as the `ws` library does. One
+   * inbound frame reaches the listeners of both.
+   */
+  function dualApiSocket() {
+    const eventListeners: Array<(event: { data: unknown }) => void> = [];
+    const emitterListeners: Array<(data: unknown) => void> = [];
+    return {
+      send: (_data: string) => {},
+      addEventListener: (type: string, listener: (event: { data: unknown }) => void) => {
+        if (type === "message") eventListeners.push(listener);
+      },
+      on: (type: string, listener: (data: unknown) => void) => {
+        if (type === "message") emitterListeners.push(listener);
+      },
+      frame: (data: string) => {
+        for (const listener of [...eventListeners]) listener({ data });
+        for (const listener of [...emitterListeners]) listener(data);
+      },
+    };
+  }
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("client send path: one socket frame per accepted send(), the envelope and nothing else, never replayed", () => {
+    vi.useFakeTimers();
+    const ws = new MockBrowserWebSocket(WebSocket.OPEN);
+    const transport = new WebSocketClientTransport(ws as unknown as WebSocket, { logger: silentLogger() });
+
+    for (const message of clientMessages) transport.send(message);
+
+    // Frame N is exactly envelope N: no framing or de-duplication token added.
+    expect(ws.sent).toEqual(frames(clientMessages));
+    // No retry is scheduled, and neither time nor a socket event replays one.
+    expect(vi.getTimerCount()).toBe(0);
+    ws.emit("open");
+    vi.advanceTimersByTime(60_000);
+    expect(ws.sent).toEqual(frames(clientMessages));
+  });
+
+  it("client send path: frames buffered before the socket opens are flushed once", () => {
+    vi.useFakeTimers();
+    const ws = new MockBrowserWebSocket(WebSocket.CONNECTING);
+    const transport = new WebSocketClientTransport(ws as unknown as WebSocket, { logger: silentLogger() });
+
+    for (const message of clientMessages) transport.send(message);
+    expect(ws.sent).toEqual([]);
+
+    ws.readyState = WebSocket.OPEN;
+    ws.emit("open");
+    expect(ws.sent).toEqual(frames(clientMessages));
+
+    ws.emit("open"); // a second open event must not flush again
+    vi.advanceTimersByTime(60_000);
+    expect(ws.sent).toEqual(frames(clientMessages));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("client send path: a send() that was not accepted is never delivered later", () => {
+    vi.useFakeTimers();
+    // Refused by the socket: send() throws, so the message was not accepted.
+    class RefusingOnce extends MockBrowserWebSocket {
+      refuse = true;
+      override send(data: string): void {
+        if (this.refuse) { this.refuse = false; throw new Error("socket refused the frame"); }
+        super.send(data);
+      }
+    }
+    const refusing = new RefusingOnce(WebSocket.OPEN);
+    const transport = new WebSocketClientTransport(refusing as unknown as WebSocket, { logger: silentLogger() });
+    expect(() => transport.send({ type: "set", name: "count", value: 1 })).toThrow("socket refused the frame");
+    transport.send({ type: "set", name: "count", value: 2 });
+    vi.advanceTimersByTime(60_000);
+    expect(refusing.sent).toEqual(frames([{ type: "set", name: "count", value: 2 }]));
+
+    // Buffered, then the connection failed before it opened: the buffer is
+    // discarded and a later open event does not resurrect it.
+    const failing = new MockBrowserWebSocket(WebSocket.CONNECTING);
+    const buffered = new WebSocketClientTransport(failing as unknown as WebSocket, { logger: silentLogger() });
+    buffered.send({ type: "set", name: "count", value: 3 });
+    failing.emit("close");
+    failing.emit("open");
+    vi.advanceTimersByTime(60_000);
+    expect(failing.sent).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("client onMessage path: one handler call per socket frame, also after the handler is replaced", () => {
+    const ws = new MockBrowserWebSocket(WebSocket.OPEN);
+    const transport = new WebSocketClientTransport(ws as unknown as WebSocket, { logger: silentLogger() });
+    const first = vi.fn();
+    const second = vi.fn();
+
+    transport.onMessage(first);
+    for (const data of frames(serverMessages)) ws.emit("message", { data });
+    expect(first.mock.calls.map(([message]) => message)).toEqual(serverMessages);
+
+    transport.onMessage(second);
+    expect(ws.listenerCount("message")).toBe(1);
+    ws.emit("message", { data: JSON.stringify(serverMessages[1]) });
+    expect(first).toHaveBeenCalledTimes(serverMessages.length);
+    expect(second.mock.calls).toEqual([[serverMessages[1]]]);
+  });
+
+  it("server send path: one socket frame per accepted send(), the envelope and nothing else, never replayed", () => {
+    vi.useFakeTimers();
+    const ws = new MockBrowserWebSocket(WebSocket.OPEN);
+    const transport = new WebSocketServerTransport(ws as unknown as WebSocketLike, { logger: silentLogger() });
+
+    for (const message of serverMessages) transport.send(message);
+
+    expect(ws.sent).toEqual(frames(serverMessages));
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    expect(ws.sent).toEqual(frames(serverMessages));
+
+    // Refused by the socket: not accepted, and not retried.
+    const refused: string[] = [];
+    let refuse = true;
+    const refusing = new WebSocketServerTransport({
+      send: (data: string) => {
+        if (refuse) { refuse = false; throw new Error("socket refused the frame"); }
+        refused.push(data);
+      },
+    }, { logger: silentLogger() });
+    expect(() => refusing.send({ type: "update", name: "value", value: 1 })).toThrow("socket refused the frame");
+    refusing.send({ type: "update", name: "value", value: 2 });
+    vi.advanceTimersByTime(60_000);
+    expect(refused).toEqual(frames([{ type: "update", name: "value", value: 2 }]));
+  });
+
+  it("server onMessage path: one handler call per socket frame on a DOM-style socket, also after the handler is replaced", () => {
+    const ws = new MockBrowserWebSocket(WebSocket.OPEN);
+    const transport = new WebSocketServerTransport(ws as unknown as WebSocketLike, { logger: silentLogger() });
+    const first = vi.fn();
+    const second = vi.fn();
+
+    transport.onMessage(first);
+    for (const data of frames(clientMessages)) ws.emit("message", { data });
+    expect(first.mock.calls.map(([message]) => message)).toEqual(clientMessages);
+
+    transport.onMessage(second);
+    expect(ws.listenerCount("message")).toBe(1);
+    ws.emit("message", { data: JSON.stringify(clientMessages[1]) });
+    expect(first).toHaveBeenCalledTimes(clientMessages.length);
+    expect(second.mock.calls).toEqual([[clientMessages[1]]]);
+  });
+
+  it("server onMessage path: one handler call per socket frame on an EventEmitter-style socket, also after the handler is replaced", () => {
+    const ws = emitterSocket();
+    const transport = new WebSocketServerTransport(ws, { logger: silentLogger() });
+    const first = vi.fn();
+    const second = vi.fn();
+
+    transport.onMessage(first);
+    for (const data of frames(clientMessages)) ws.frame(data);
+    expect(first.mock.calls.map(([message]) => message)).toEqual(clientMessages);
+
+    transport.onMessage(second);
+    expect(ws.listenerCount()).toBe(1);
+    ws.frame(JSON.stringify(clientMessages[1]));
+    expect(first).toHaveBeenCalledTimes(clientMessages.length);
+    expect(second.mock.calls).toEqual([[clientMessages[1]]]);
+  });
+
+  it("server onMessage path: a socket that offers both listener APIs is subscribed through one of them only", () => {
+    const ws = dualApiSocket();
+    const transport = new WebSocketServerTransport(ws as unknown as WebSocketLike, { logger: silentLogger() });
+    const handler = vi.fn();
+
+    transport.onMessage(handler);
+    for (const data of frames(clientMessages)) ws.frame(data);
+
+    expect(handler.mock.calls.map(([message]) => message)).toEqual(clientMessages);
+  });
+
+  it("both adapters wired together: each accepted send() reaches the peer's onMessage exactly once, in order and unchanged", () => {
+    const { clientTransport, serverTransport, deliverUp, deliverDown } = socketPair({ auto: false });
+    const atServer = vi.fn();
+    const atClient = vi.fn();
+    serverTransport.onMessage(atServer);
+    clientTransport.onMessage(atClient);
+
+    for (const message of clientMessages) clientTransport.send(message);
+    for (const message of serverMessages) serverTransport.send(message);
+    deliverUp();
+    deliverDown();
+
+    // Two identical envelopes are two accepted sends, so two deliveries: the
+    // adapters neither duplicate nor coalesce.
+    expect(atServer.mock.calls.map(([message]) => message)).toEqual(clientMessages);
+    expect(atClient.mock.calls.map(([message]) => message)).toEqual(serverMessages);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("AP1: inputs are applied through the property, never the hinted attribute", () => {
+  /*
+   * The applier is the producer-side shell: "apply v" is an inbound `set` for
+   * the input, with or without an `id`.
+   */
+  const declaration = {
+    protocol: "wc-bindable" as const,
+    version: 1 as const,
+    properties: [],
+    inputs: [{ name: "open", attribute: "open" }],
+  };
+
+  // (a) A target that does not reflect the property to the attribute.
+  class Plain extends HTMLElement {
+    static wcBindable = declaration;
+    received: unknown[] = [];
+    set open(v: unknown) { this.received.push(v); }
+    get open(): unknown { return this.received.at(-1); }
+  }
+
+  // (b) A target that reflects in its own encoding: "on" / "off".
+  class OnOff extends HTMLElement {
+    static wcBindable = declaration;
+    #open = false;
+    set open(v: unknown) {
+      this.#open = Boolean(v);
+      this.setAttribute("open", this.#open ? "on" : "off");
+    }
+    get open(): boolean { return this.#open; }
+  }
+
+  customElements.define("ap1-plain", Plain);
+  customElements.define("ap1-on-off", OnOff);
+
+  const steps: unknown[] = [false, true, { a: 1 }, null];
+
+  /** Every write, rewrite or removal of an attribute of `element`, from now on. */
+  function attributeMutations(element: Element): () => MutationRecord[] {
+    const records: MutationRecord[] = [];
+    const observer = new MutationObserver((batch) => { records.push(...batch); });
+    observer.observe(element, { attributes: true, attributeOldValue: true });
+    return () => { records.push(...observer.takeRecords()); return records; };
+  }
+
+  describe.each([
+    ["set", false],
+    ["set with an id", true],
+  ])("applied by an inbound %s", (_label, acknowledged) => {
+    function apply(transport: RecordingTransport, value: unknown, step: number) {
+      transport.emitInbound(
+        acknowledged
+          ? { type: "set", name: "open", value, id: `step-${step}` }
+          : { type: "set", name: "open", value },
+      );
+    }
+    /** Each step was applied and none was refused. */
+    function expectApplied(transport: RecordingTransport) {
+      expect(transport.sentMessages).toEqual(
+        acknowledged ? steps.map((_value, step) => ({ type: "return", id: `step-${step}` })) : [],
+      );
+    }
+
+    it("(a) a target that does not reflect: the attribute never appears and the setter receives each value", () => {
+      const target = new Plain();
+      const { transport } = recordingShell(target);
+      const mutations = attributeMutations(target);
+
+      steps.forEach((value, step) => {
+        apply(transport, value, step);
+        expect(target.hasAttribute("open")).toBe(false);
+      });
+
+      expect(target.received).toEqual(steps);
+      expect(mutations()).toEqual([]);
+      expectApplied(transport);
+    });
+
+    it("(a′) an authored attribute is neither rewritten nor removed", () => {
+      const host = document.createElement("div");
+      host.innerHTML = '<ap1-plain open="authored"></ap1-plain>';
+      const target = host.firstElementChild as Plain;
+      expect(target).toBeInstanceOf(Plain);
+      const { transport } = recordingShell(target);
+      const mutations = attributeMutations(target);
+
+      steps.forEach((value, step) => {
+        apply(transport, value, step);
+        expect(target.getAttribute("open")).toBe("authored");
+      });
+
+      expect(target.received).toEqual(steps);
+      expect(mutations()).toEqual([]);
+      expectApplied(transport);
+    });
+
+    it("(b) a target that reflects: the attribute only ever holds the target's own encoding", () => {
+      const target = new OnOff();
+      const { transport } = recordingShell(target);
+      const setAttribute = vi.spyOn(target, "setAttribute");
+      const mutations = attributeMutations(target);
+
+      steps.forEach((value, step) => {
+        apply(transport, value, step);
+        const attribute = target.getAttribute("open");
+        expect(["on", "off"]).toContain(attribute);
+        expect(attribute).toBe(value ? "on" : "off");
+      });
+
+      // The only attribute writes are the target's own, one per assignment:
+      // the applier added none before, between or after them.
+      expect(setAttribute.mock.calls).toEqual([["open", "off"], ["open", "on"], ["open", "on"], ["open", "off"]]);
+      expect(mutations().map((record) => [record.attributeName, record.oldValue])).toEqual([
+        ["open", null],
+        ["open", "off"],
+        ["open", "on"],
+        ["open", "on"],
+      ]);
+      expectApplied(transport);
+    });
+  });
+
+  /*
+   * Sub-case (c) — apply to an element that has not been upgraded, then let it
+   * upgrade — needs a real custom element upgrade, which happy-dom does not
+   * implement, and it cannot be mapped onto this applier as written: the shell
+   * reads `core.constructor.wcBindable` when it is constructed, and an element
+   * that has not been upgraded has none. What can be observed here is that the
+   * shell refuses such a target and writes nothing to it.
+   */
+  it("sub-case (c), before the upgrade: a shell cannot be attached to an element that is not upgraded, and writes no attribute to it", () => {
+    const target = document.createElement("ap1-not-defined");
+    const transport = new RecordingTransport();
+    const mutations = attributeMutations(target);
+
+    expect(() => new RemoteShellProxy(target, transport, { logger: silentLogger() })).toThrow(/wcBindable/);
+    // No shell is listening, so nothing is applied before the upgrade.
+    transport.emitInbound({ type: "set", name: "open", value: "x" });
+
+    expect(target.hasAttribute("open")).toBe(false);
+    expect(mutations()).toEqual([]);
+    expect(Object.hasOwn(target, "open")).toBe(false);
+    expect(transport.sentMessages).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("AP2: undefined — a relaying applier passes it through", () => {
+  /*
+   * Only the relay row of AP2 applies. `RemoteShellProxy` is a relaying
+   * applier: it keeps no bindings and evaluates no source expression, so it
+   * has no "previous evaluation" to decide from. The binding-applier rows
+   * (first evaluation, a missing source key, hydration, a value the target
+   * already held, a removed binding) are not tested here.
+   *
+   * The shell is handed `undefined` by an inbound `set` whose `value` is
+   * `undefined` (a transport that does not serialize) or absent (the same
+   * message after JSON). A conformant consumer-side proxy sends neither
+   * (vector 40); older consumers did.
+   */
+  const declaration = {
+    protocol: "wc-bindable" as const,
+    version: 1 as const,
+    properties: [],
+    inputs: [{ name: "v" }],
+  };
+  class Rec extends EventTarget {
+    static wcBindable = declaration;
+    calls: unknown[] = [];
+    set v(x: unknown) { this.calls.push(x); }
+  }
+  class RecElement extends HTMLElement {
+    static wcBindable = declaration;
+    calls: unknown[] = [];
+    set v(x: unknown) { this.calls.push(x); }
+  }
+  customElements.define("ap2-rec", RecElement);
+
+  describe.each([
+    ["an EventTarget", () => new Rec()],
+    ["an HTMLElement", () => new RecElement()],
+  ])("target: %s", (_label, create) => {
+    it.each([
+      ["value: undefined", { type: "set", name: "v", value: undefined }, []],
+      ["no value key", { type: "set", name: "v" }, []],
+      ["value: undefined, with an id", { type: "set", name: "v", value: undefined, id: "a" }, [{ type: "return", id: "a" }]],
+      ["no value key, with an id", { type: "set", name: "v", id: "a" }, [{ type: "return", id: "a" }]],
+    ])("handed undefined once (%s), the setter receives undefined exactly once", (_form, message, replies) => {
+      const target = create();
+      const { transport } = recordingShell(target);
+
+      transport.emitInbound(message);
+
+      expect(target.calls).toHaveLength(1);
+      expect(target.calls[0]).toBeUndefined();
+      expect(transport.sentMessages).toEqual(replies);
+    });
+
+    it("handed undefined once in a text frame, the setter receives undefined exactly once", () => {
+      const target = create();
+      const { frame } = wireShell(target);
+
+      frame({ type: "set", name: "v" });
+
+      expect(target.calls).toHaveLength(1);
+      expect(target.calls[0]).toBeUndefined();
+    });
+
+    it("applies every value it is handed, unchanged and in order: no substitute for undefined, and none skipped", () => {
+      const target = create();
+      const { transport } = recordingShell(target);
+      const handed = ["a", undefined, undefined, null, "", false, 0, "undefined"];
+
+      for (const value of handed) transport.emitInbound({ type: "set", name: "v", value });
+
+      expect(target.calls).toStrictEqual(handed);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("AP3: commands — arguments pass through unchanged; completion is propagated", () => {
+  /*
+   * The applier is the producer-side shell behind the reference WebSocket
+   * server transport: "invoke f with a, b" is a `cmd` text frame, the
+   * arguments are the values reconstructed from `cmd.args`, and the completion
+   * is the `return` / `throw` envelope written to the socket.
+   */
+  class Cmd extends EventTarget {
+    static wcBindable = {
+      protocol: "wc-bindable" as const,
+      version: 1 as const,
+      properties: [],
+      commands: [{ name: "f" }, { name: "g", async: true }],
+    };
+    last: { self: unknown; args: unknown[] } | undefined;
+    result: (() => unknown) | undefined;
+    f(_a?: unknown, _b?: unknown): unknown {
+      // `arguments`, as in the vector: what was passed, whatever f declares.
+      this.last = { self: this, args: [...arguments] };
+      return this.result?.();
+    }
+    g(): unknown { return "plain"; } // declared async, returns a plain value
+  }
+
+  describe("arguments", () => {
+    /*
+     * The vector's fourth row — `passed, undefined`, with `args[0] === passed`
+     * — does not apply across Extension 2: object identity does not survive
+     * the wire and `cmd.args` cannot carry `undefined` (vectors 40 and 42).
+     * Its wire counterpart is used instead: an object and a `null`, which must
+     * arrive as an equal object and as `null`.
+     */
+    it.each([
+      ["no arguments", []],
+      ["one argument (the method declares two parameters)", [1]],
+      ["three arguments", [1, 2, 3]],
+      ["an object and null", [{ k: 1 }, null]],
+      ["one of each JSON type", ["1", 1, true, null, [1, [2]], { a: { b: [] } }]],
+    ])("invoked with %s, the method receives those arguments — same count, order and values — and this is the target", (_label, args) => {
+      const target = new Cmd();
+      expect(target.f.length).toBe(2);
+      const { frame } = wireShell(target);
+
+      frame({ type: "cmd", name: "f", id: "call", args });
+
+      expect(target.last!.args.length).toBe(args.length);
+      expect(target.last!.args).toStrictEqual(args);
+      expect(target.last!.self).toBe(target);
+    });
+  });
+
+  describe("completion", () => {
+    const thrown = { name: "TypeError", message: "thrown by f" };
+    const rejected = { name: "RangeError", message: "rejected by f" };
+
+    it.each([
+      ["a function that throws", () => { throw new TypeError(thrown.message); }, { type: "throw", id: "call", error: expect.objectContaining(thrown) }],
+      ["a function that returns a rejected Promise", () => Promise.reject(new RangeError(rejected.message)), { type: "throw", id: "call", error: expect.objectContaining(rejected) }],
+      ["a function that returns a non-Promise thenable resolving to 7", () => ({ then: (resolve: (value: unknown) => void) => { resolve(7); } }), { type: "return", id: "call", value: 7 }],
+      ['a function that returns "v"', () => "v", { type: "return", id: "call", value: "v" }],
+    ])("with target.result set to %s, the shell sends exactly one envelope carrying that completion", async (_label, result, envelope) => {
+      const target = new Cmd();
+      target.result = result;
+      const { frame, wire } = wireShell(target);
+
+      frame({ type: "cmd", name: "f", id: "call", args: [] });
+      await flush();
+
+      expect(wire()).toEqual([envelope]);
+    });
+
+    it('invoking g, declared async but returning a plain value, yields "plain"', async () => {
+      const { frame, wire } = wireShell(new Cmd());
+
+      frame({ type: "cmd", name: "g", id: "call", args: [] });
+      await flush();
+
+      expect(wire()).toEqual([{ type: "return", id: "call", value: "plain" }]);
+    });
+
+    it("end to end: invoke() rejects for the throw and the rejection, resolves with 7 for the thenable, with \"v\", and with \"plain\" for g", async () => {
+      const target = new Cmd();
+      const { clientTransport, serverTransport, logger } = socketPair();
+      new RemoteShellProxy(target, serverTransport, { logger });
+      const proxy = createRemoteCoreProxy(Cmd.wcBindable, clientTransport, { logger });
+
+      target.result = () => { throw new TypeError(thrown.message); };
+      await expect(proxy.invoke("f")).rejects.toMatchObject(thrown);
+
+      target.result = () => Promise.reject(new RangeError(rejected.message));
+      await expect(proxy.invoke("f")).rejects.toMatchObject(rejected);
+
+      target.result = () => ({ then: (resolve: (value: unknown) => void) => { resolve(7); } });
+      await expect(proxy.invoke("f")).resolves.toBe(7);
+
+      target.result = () => "v";
+      await expect(proxy.invoke("f", 1, 2, 3)).resolves.toBe("v");
+      expect(target.last!.args).toStrictEqual([1, 2, 3]);
+      expect(target.last!.self).toBe(target);
+
+      await expect(proxy.invoke("g")).resolves.toBe("plain");
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+  });
+});

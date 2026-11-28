@@ -54,7 +54,7 @@ const bindableClassSource = (tag: string, initial: string) => `
   }
 `;
 
-test("a connected element is upgraded in place and binds, preserving node identity", async ({ page }) => {
+test("vector 38: a connected element is upgraded in place and binds, preserving node identity", async ({ page }) => {
   const result = await page.evaluate(async ({ src }) => {
     const tag = "late-connected";
     document.getElementById("root")!.innerHTML = `<${tag}></${tag}>`;
@@ -101,7 +101,7 @@ test("a connected element is upgraded in place and binds, preserving node identi
   ]);
 });
 
-test("a detached element is upgraded by customElements.upgrade() and binds", async ({ page }) => {
+test("vector 38: a detached element is upgraded by customElements.upgrade() and binds", async ({ page }) => {
   const result = await page.evaluate(async ({ src }) => {
     const tag = "late-detached";
     const el = document.createElement(tag);  // never appended
@@ -130,7 +130,7 @@ test("a detached element is upgraded by customElements.upgrade() and binds", asy
   ]);
 });
 
-test("[\"define\", \"connect\"] defers discovery and then the initial read", async ({ page }) => {
+test("vector 39: [\"define\", \"connect\"] defers discovery and then the initial read", async ({ page }) => {
   const result = await page.evaluate(async ({ src }) => {
     const tag = "late-composed";
     const el = document.createElement(tag);
@@ -159,7 +159,7 @@ test("[\"define\", \"connect\"] defers discovery and then the initial read", asy
   expect(result.updates).toEqual([["value", "at-connection"]]);
 });
 
-test("cleanup while the wait is pending registers nothing after a later define()", async ({ page }) => {
+test("vector 38: cleanup while the wait is pending registers nothing after a later define()", async ({ page }) => {
   const result = await page.evaluate(async ({ src }) => {
     const tag = "late-cancelled";
     const el = document.createElement(tag);
@@ -187,7 +187,7 @@ test("cleanup while the wait is pending registers nothing after a later define()
   expect(result.threwOnSecondUnbind).toBe(false);
 });
 
-test("one whenDefined() wait per tag, and every bind on it still registers", async ({ page }) => {
+test("vector 38: one whenDefined() wait per tag, and every bind on it still registers", async ({ page }) => {
   const result = await page.evaluate(async ({ src }) => {
     const tag = "late-pooled";
     const first = document.createElement(tag);
@@ -229,7 +229,7 @@ test("one whenDefined() wait per tag, and every bind on it still registers", asy
   expect(result.updates).toEqual(["second:value=pooled", "third:value=pooled"]);
 });
 
-test("a throwing bind reports on its own rejection without stopping a sibling", async ({ page }) => {
+test("vector 38: a throwing bind reports on its own rejection without stopping a sibling", async ({ page }) => {
   const result = await page.evaluate(async ({ src }) => {
     const tag = "late-throwing";
     const throwing = document.createElement(tag);
@@ -262,7 +262,7 @@ test("a throwing bind reports on its own rejection without stopping a sibling", 
   expect(result.errors.uncaught).toEqual([]);
 });
 
-test("a reserved hyphenated name produces no unhandled rejection", async ({ page }) => {
+test("vector 39: a reserved hyphenated name produces no unhandled rejection", async ({ page }) => {
   const result = await page.evaluate(async () => {
     // `font-face` clears the `-` gate but is not a valid custom element
     // name, so `whenDefined()` returns a rejected promise. Leaving that
@@ -287,7 +287,7 @@ test("a reserved hyphenated name produces no unhandled rejection", async ({ page
   expect(result.errors.uncaught).toEqual([]);
 });
 
-test("the default modes still skip a not-yet-upgraded element permanently", async ({ page }) => {
+test("vector 39: the default modes still skip a not-yet-upgraded element permanently", async ({ page }) => {
   const result = await page.evaluate(async ({ src }) => {
     const tag = "late-default";
     const el = document.createElement(tag);
@@ -317,7 +317,7 @@ test("the default modes still skip a not-yet-upgraded element permanently", asyn
   expect(result.unknown).toEqual([]);
 });
 
-test("an already-defined element binds in the same synchronous frame", async ({ page }) => {
+test("vector 39: an already-defined element binds in the same synchronous frame", async ({ page }) => {
   const result = await page.evaluate(async ({ src }) => {
     const tag = "already-defined";
     customElements.define(tag, eval(`(${src})`));
