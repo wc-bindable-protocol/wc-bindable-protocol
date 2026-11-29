@@ -5,7 +5,7 @@ import { createRemoteCoreProxy } from "../src/RemoteCoreProxy.js";
 import type { RemoteCoreProxy, RemoteCoreProxyOptions } from "../src/RemoteCoreProxy.js";
 import { WebSocketClientTransport } from "../src/transport/WebSocketClientTransport.js";
 import type { ClientMessage, ClientTransport, ServerMessage } from "../src/types.js";
-import { MockBrowserWebSocket } from "./_helpers.js";
+import { BASELINE_CAPABILITIES, MockBrowserWebSocket, baselineSync } from "./_helpers.js";
 
 // CONFORMANCE.md vectors for the consumer-side proxy of @wc-bindable/remote:
 // 5, 6, 10, 16, 18, 23, 24, 25, 27, 28, 29, 31, 32, 34, 35, 36, 37.
@@ -45,7 +45,6 @@ type CmdMessage = Extract<ClientMessage, { type: "cmd" }>;
 const PROTOCOL_ERROR = "WC_BINDABLE_PROTOCOL_ERROR";
 const TERMINAL_FAILURE = "WC_BINDABLE_TERMINAL_FAILURE";
 const DISPOSED = "WC_BINDABLE_DISPOSED";
-const SET_ACK_UNSUPPORTED = "WC_BINDABLE_SET_ACK_UNSUPPORTED";
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
@@ -149,12 +148,13 @@ const sets = (harness: Harness) => harness.outboundMessages().filter((m): m is S
 const cmds = (harness: Harness) => harness.outboundMessages().filter((m): m is CmdMessage => m.type === "cmd");
 const ackSets = (harness: Harness) => sets(harness).filter((m) => m.id !== undefined);
 
-/** A well-formed `sync` response from a current producer. */
-const syncResponse = (values: Record<string, unknown> = {}) => ({
-  type: "sync",
-  values,
-  capabilities: { setAck: true },
-});
+/**
+ * A well-formed `sync` response from a producer whose declaration is
+ * `declaration`: `values`, the baseline capabilities and the fingerprint
+ * (SPEC-extensions.md § Wire baseline). `overrides` replaces fields; a key
+ * set to `undefined` is removed.
+ */
+const syncResponse = baselineSync;
 
 const read = (proxy: RemoteCoreProxy, name: string): unknown => (proxy as unknown as Record<string, unknown>)[name];
 
@@ -213,7 +213,7 @@ describe("vector 5: before the sync response, `name in proxy` is false for a dec
   it("becomes true once the sync response carries the name in `values`", async () => {
     const { proxy, transport } = open(declaration);
 
-    transport.emitInbound({ type: "sync", values: { value: 1 }, capabilities: { setAck: true, undefinedProperties: true } });
+    transport.emitInbound(syncResponse(declaration, { value: 1 }));
     await flush();
 
     expect("value" in proxy).toBe(true);
@@ -223,25 +223,17 @@ describe("vector 5: before the sync response, `name in proxy` is false for a dec
   it("becomes true once the sync response lists the name in `undefinedProperties`", async () => {
     const { proxy, transport } = open(declaration);
 
-    transport.emitInbound({
-      type: "sync",
-      values: {},
-      undefinedProperties: ["value"],
-      capabilities: { setAck: true, undefinedProperties: true },
-    });
+    transport.emitInbound(syncResponse(declaration, {}, { undefinedProperties: ["value"] }));
     await flush();
 
     expect("value" in proxy).toBe(true);
     expect(read(proxy, "value")).toBeUndefined();
   });
 
-  it.each([
-    ["a producer that advertises undefinedProperties", { setAck: true, undefinedProperties: true }],
-    ["a legacy producer without capabilities", undefined],
-  ])("stays false when the sync response omits the name from both (%s)", async (_label, capabilities) => {
+  it("stays false when the sync response omits the name from both", async () => {
     const { proxy, transport } = open(declaration);
 
-    transport.emitInbound({ type: "sync", values: { other: "present" }, ...(capabilities ? { capabilities } : {}) });
+    transport.emitInbound(syncResponse(declaration, { other: "present" }));
     await flush();
 
     expect("value" in proxy).toBe(false);
@@ -255,7 +247,7 @@ describe("vector 5: before the sync response, `name in proxy` is false for a dec
     // Nothing is delivered early: `in` is false, so bind() skips its own read.
     expect(calls).toEqual([]);
 
-    transport.emitInbound({ type: "sync", values: { value: 1 }, capabilities: { setAck: true, undefinedProperties: true } });
+    transport.emitInbound(syncResponse(declaration, { value: 1 }));
     await flush();
 
     expect(calls).toEqual([["value", 1]]);
@@ -270,7 +262,7 @@ describe("vector 6: an `update` with no `value` key delivers undefined, not null
   /** Sync completes with `value: 1`, a consumer binds, then the producer sends `{ type: "update", name: "value" }`. */
   async function absentValueUpdate() {
     const { proxy, transport } = open(declaration);
-    transport.emitInbound({ type: "sync", values: { value: 1 }, capabilities: { setAck: true, undefinedProperties: true } });
+    transport.emitInbound(syncResponse(declaration, { value: 1 }));
     await flush();
     const { calls } = observe(proxy);
     const callsBeforeUpdate = calls.slice();
@@ -286,12 +278,7 @@ describe("vector 6: an `update` with no `value` key delivers undefined, not null
     const { proxy, transport } = open(declaration);
     const { calls } = observe(proxy);
 
-    transport.emitInbound({
-      type: "sync",
-      values: {},
-      undefinedProperties: ["value"],
-      capabilities: { setAck: true, undefinedProperties: true },
-    });
+    transport.emitInbound(syncResponse(declaration, {}, { undefinedProperties: ["value"] }));
     await flush();
 
     return { proxy, calls };
@@ -330,25 +317,9 @@ describe("vector 6: an `update` with no `value` key delivers undefined, not null
     expect(calls[calls.length - 1][1]).toBe(undefined);
   });
 
-  // The third place the proxy turns a property into undefined: a producer
-  // without the `undefinedProperties` capability omits it from `values`.
-  it("legacy path — bind() receives undefined for a cached property a capability-less sync omits", async () => {
-    const { proxy, transport } = open(declaration);
-    transport.emitInbound({ type: "sync", values: { value: 1 } });
-    await flush();
-    const { calls } = observe(proxy);
-    calls.length = 0;
-
-    transport.emitInbound({ type: "sync", values: {} });
-    await flush();
-
-    expect(calls).toStrictEqual([["value", undefined]]);
-    expect(read(proxy, "value")).toBe(undefined);
-  });
-
   it("a null value stays null: only undefined is restored", async () => {
     const { proxy, transport } = open(declaration);
-    transport.emitInbound({ type: "sync", values: { value: 1 }, capabilities: { setAck: true, undefinedProperties: true } });
+    transport.emitInbound(syncResponse(declaration, { value: 1 }));
     await flush();
     const { calls } = observe(proxy);
     calls.length = 0;
@@ -365,7 +336,7 @@ describe("vector 6: an `update` with no `value` key delivers undefined, not null
   // gets the same value.
   it("the declared getter, applied to the dispatched event, returns undefined; the event's own detail stays null", async () => {
     const { proxy, transport } = open(declaration);
-    transport.emitInbound({ type: "sync", values: { value: 1 }, capabilities: { setAck: true, undefinedProperties: true } });
+    transport.emitInbound(syncResponse(declaration, { value: 1 }));
     await flush();
     const [descriptor] = (proxy.constructor as unknown as { wcBindable: WcBindableDeclaration }).wcBindable.properties;
     const seen: Array<{ detail: unknown; extracted: unknown }> = [];
@@ -388,107 +359,135 @@ describe("vector 6: an `update` with no `value` key delivers undefined, not null
 
 // ---------------------------------------------------------------------------
 
-describe("vector 10: setWithAck against a producer without `setAck` rejects locally and sends nothing", () => {
-  const declaration = declare({ properties: ["url"], inputs: ["url"], commands: ["fetch"] });
+/** The Setup vectors 10, 23 and 36 share: one setWithAck, one invoke and a fire-and-forget set, all before the sync response. */
+const handshakeDeclaration = declare({ properties: ["v"], inputs: ["url", "flag"], commands: ["fetch"] });
 
-  const legacySyncs: Array<[string, Record<string, unknown>]> = [
-    ["`capabilities` omitted entirely", { type: "sync", values: { url: "/api/default" } }],
-    ["`capabilities` without setAck", { type: "sync", values: { url: "/api/default" }, capabilities: {} }],
-    ["`setAck: false`", { type: "sync", values: { url: "/api/default" }, capabilities: { setAck: false } }],
+function callsBeforeSync(harness: Harness) {
+  const log = recordingLogger();
+  const proxy = createRemoteCoreProxy(handshakeDeclaration, harness.client, { logger: log.logger });
+  const order: string[] = [];
+  const p1 = watch(proxy.setWithAck("url", "/api/a"), order, "p1");
+  const p2 = watch(proxy.invoke("fetch"), order, "p2");
+  proxy.set("flag", true); // fire-and-forget
+  return { proxy, log, order, p1, p2 };
+}
+
+/** What a refused handshake looks like: the malformed-`sync` path, bullet by bullet. */
+async function expectHandshakeRefused(harness: Harness, { proxy, order, p1, p2 }: ReturnType<typeof callsBeforeSync>) {
+  // Both reject, in caller order, with the trigger code.
+  expect(order).toEqual(["p1:rejected", "p2:rejected"]);
+  expect(p1.error).toBeInstanceOf(Error);
+  expect(p1.error).toMatchObject({ code: PROTOCOL_ERROR });
+  expect(p2.error).toBeInstanceOf(Error);
+  expect(p2.error).toMatchObject({ code: PROTOCOL_ERROR });
+  // The proxy signalled teardown.
+  expect(harness.disposed).toBe(true);
+  // TerminalFailure: later calls fail with the terminal code, not the trigger code.
+  expect(thrownBy(() => proxy.set("flag", false))).toMatchObject({ code: TERMINAL_FAILURE });
+  const ack = await onReturn(proxy.setWithAck("url", "/api/b"));
+  expect(ack.state).toBe("rejected");
+  expect(ack.error).toMatchObject({ code: TERMINAL_FAILURE });
+  const invoked = await onReturn(proxy.invoke("fetch"));
+  expect(invoked.state).toBe("rejected");
+  expect(invoked.error).toMatchObject({ code: TERMINAL_FAILURE });
+  // None of the queued calls ever reached the wire.
+  expect(harness.outboundMessages()).toEqual([{ type: "sync" }]);
+}
+
+const HARNESSES: Array<[string, () => Harness]> = [
+  ["in-process transport", recordingTransport],
+  ["bundled WebSocketClientTransport", webSocketTransport],
+];
+
+describe("vector 10: a `sync` response without the baseline capabilities is refused", () => {
+  // What a producer that predates the supported wire format sends, or one
+  // that does not implement it. Everything else in the response is
+  // well-formed.
+  const without = (capabilities: unknown) => syncResponse(handshakeDeclaration, { v: 1 }, { capabilities });
+  const belowBaseline: Array<[string, unknown]> = [
+    ["`capabilities` omitted entirely", without(undefined)],
+    ["`capabilities` is empty", without({})],
+    ["`setAck` is absent", without({ undefinedProperties: true, getterFailures: true })],
+    ["`setAck` is false", without({ ...BASELINE_CAPABILITIES, setAck: false })],
+    ["`undefinedProperties` is absent", without({ setAck: true, getterFailures: true })],
+    ["`undefinedProperties` is false", without({ ...BASELINE_CAPABILITIES, undefinedProperties: false })],
+    ["`getterFailures` is absent", without({ setAck: true, undefinedProperties: true })],
+    ["`getterFailures` is false", without({ ...BASELINE_CAPABILITIES, getterFailures: false })],
+    ["a capability is truthy but not `true`", without({ ...BASELINE_CAPABILITIES, setAck: 1 })],
   ];
 
-  async function legacyPeer(sync: Record<string, unknown>) {
-    const opened = open(declaration);
-    opened.transport.emitInbound(sync);
-    await flush();
-    return opened;
+  for (const [harnessLabel, makeHarness] of HARNESSES) {
+    for (const [label, sync] of belowBaseline) {
+      it(`vector 10: rejects the queued calls with WC_BINDABLE_PROTOCOL_ERROR and tears down — ${label} (${harnessLabel})`, async () => {
+        const transport = makeHarness();
+        const scenario = callsBeforeSync(transport);
+
+        transport.emitInbound(sync);
+        await flush();
+
+        await expectHandshakeRefused(transport, scenario);
+      });
+    }
   }
 
-  it.each(legacySyncs)("returns an already-rejected Promise coded WC_BINDABLE_SET_ACK_UNSUPPORTED (%s)", async (_label, sync) => {
-    const { proxy, transport } = await legacyPeer(sync);
-    const outboundBefore = transport.outboundMessages();
+  it("the error and the log name the capability that is missing", async () => {
+    const transport = recordingTransport();
+    const scenario = callsBeforeSync(transport);
 
-    const outcome = await onReturn(proxy.setWithAck("url", "/api/users"));
-
-    expect(outcome.state).toBe("rejected");
-    expect(outcome.error).toBeInstanceOf(Error);
-    expect(outcome.error).toMatchObject({ code: SET_ACK_UNSUPPORTED });
-    // No id-bearing `set` — in fact nothing at all — went out for the call.
-    expect(ackSets(transport)).toEqual([]);
-    expect(transport.outboundMessages()).toEqual(outboundBefore);
-  });
-
-  it.each(legacySyncs)("setWithAckOptions is rejected the same way (%s)", async (_label, sync) => {
-    const { proxy, transport } = await legacyPeer(sync);
-
-    const outcome = await onReturn(proxy.setWithAckOptions("url", "/api/users", { timeoutMs: 0 }));
-
-    expect(outcome.state).toBe("rejected");
-    expect(outcome.error).toMatchObject({ code: SET_ACK_UNSUPPORTED });
-    expect(ackSets(transport)).toEqual([]);
-  });
-
-  it.each(legacySyncs)("fire-and-forget set() still works (%s)", async (_label, sync) => {
-    const { proxy, transport } = await legacyPeer(sync);
-
-    expect(thrownBy(() => proxy.set("url", "/api/users"))).toBeUndefined();
-
-    expect(transport.outboundMessages()).toEqual([
-      { type: "sync" },
-      { type: "set", name: "url", value: "/api/users" },
-    ]);
-  });
-
-  it.each(legacySyncs)("invoke() still works (%s)", async (_label, sync) => {
-    const { proxy, transport } = await legacyPeer(sync);
-
-    const result = watch(proxy.invoke("fetch"));
-    const [cmd] = cmds(transport);
-    expect(cmd).toMatchObject({ type: "cmd", name: "fetch", args: [] });
-    transport.emitInbound({ type: "return", id: cmd.id, value: { ok: true } });
+    transport.emitInbound(without({ setAck: true, getterFailures: true }));
     await flush();
 
-    expect(result).toMatchObject({ state: "resolved", value: { ok: true } });
+    expect((scenario.p1.error as Error).message).toContain("`capabilities.undefinedProperties` is not `true`");
+    expect(logText(scenario.log.errors).join("\n")).toContain("`capabilities.undefinedProperties` is not `true`");
   });
 
-  describe("pre-sync companion", () => {
-    it("queues a setWithAck issued before the sync response, and rejects it only once a legacy sync is processed", async () => {
-      const { proxy, transport } = open(declaration);
+  // The snapshot of a refused response is not applied.
+  it("nothing from the refused response reaches bind() or the cache", async () => {
+    const transport = recordingTransport();
+    const { proxy } = callsBeforeSync(transport);
+    const { calls } = observe(proxy);
 
-      const outcome = watch(proxy.setWithAck("url", "/api/users"));
-      await flush();
+    transport.emitInbound(without(undefined));
+    await flush();
 
-      // Queued, not optimistically sent, and not settled.
-      expect(transport.outboundMessages()).toEqual([{ type: "sync" }]);
-      expect(outcome.state).toBe("pending");
+    expect(calls).toEqual([]);
+    expect("v" in proxy).toBe(false);
+  });
 
-      transport.emitInbound({ type: "sync", values: { url: "/api/default" } });
-      await flush();
+  it("vector 10: a response that carries the baseline is accepted — the queued calls go out in caller order and settle on their own replies", async () => {
+    const transport = recordingTransport();
+    const { proxy, log, p1, p2 } = callsBeforeSync(transport);
 
-      expect(outcome.state).toBe("rejected");
-      expect(outcome.error).toMatchObject({ code: SET_ACK_UNSUPPORTED });
-      expect(ackSets(transport)).toEqual([]);
-    });
+    transport.emitInbound(syncResponse(handshakeDeclaration, { v: 1 }));
+    await flush();
 
-    it("queues it, sends it after a `setAck: true` sync, and resolves it on the producer's return", async () => {
-      const { proxy, transport } = open(declaration);
+    expect(log.errors).toEqual([]);
+    expect(transport.disposed).toBe(false);
+    const outbound = transport.outboundMessages().slice(1);
+    expect(outbound).toHaveLength(3);
+    expect(outbound[0]).toMatchObject({ type: "set", name: "url", value: "/api/a" });
+    expect(outbound[1]).toMatchObject({ type: "cmd", name: "fetch" });
+    expect(outbound[2]).toEqual({ type: "set", name: "flag", value: true });
+    expect(read(proxy, "v")).toBe(1);
 
-      const outcome = watch(proxy.setWithAck("url", "/api/users"));
-      await flush();
-      expect(transport.outboundMessages()).toEqual([{ type: "sync" }]);
-      expect(outcome.state).toBe("pending");
+    transport.emitInbound({ type: "return", id: (outbound[0] as SetMessage).id });
+    transport.emitInbound({ type: "return", id: (outbound[1] as CmdMessage).id, value: "fetched" });
+    await flush();
+    expect(p1).toMatchObject({ state: "resolved", value: undefined });
+    expect(p2).toMatchObject({ state: "resolved", value: "fetched" });
+  });
 
-      transport.emitInbound(syncResponse({ url: "/api/default" }));
-      await flush();
+  // The baseline is a floor, not a closed list: a later capability is additive.
+  it("a capability this consumer does not know is ignored", async () => {
+    const transport = recordingTransport();
+    const { log } = callsBeforeSync(transport);
 
-      const [set] = ackSets(transport);
-      expect(set).toMatchObject({ type: "set", name: "url", value: "/api/users" });
-      expect(outcome.state).toBe("pending");
+    transport.emitInbound(without({ ...BASELINE_CAPABILITIES, somethingNewer: true }));
+    await flush();
 
-      transport.emitInbound({ type: "return", id: set.id });
-      await flush();
-      expect(outcome).toMatchObject({ state: "resolved", value: undefined });
-    });
+    expect(log.errors).toEqual([]);
+    expect(transport.disposed).toBe(false);
+    expect(transport.outboundMessages()).toHaveLength(4);
   });
 });
 
@@ -497,44 +496,45 @@ describe("vector 10: setWithAck against a producer without `setAck` rejects loca
 describe("vector 16: the pre-sync queue is FIFO but not transactional", () => {
   const declaration = declare({ inputs: ["url", "badInput"], commands: ["fetch"] });
 
-  it("a queued setWithAck that rejects on sync arrival does not cancel the invoke queued after it", async () => {
+  it("a queued setWithAck that the producer rejects does not cancel the invoke queued after it", async () => {
     const { proxy, transport } = open(declaration);
     // PreSync: only the initial sync request has been sent.
     expect(transport.outboundMessages()).toEqual([{ type: "sync" }]);
 
     const settleOrder: string[] = [];
-    let setError: Coded | undefined;
-    const setPromise = proxy.setWithAck("url", "/api/users")
-      .then(() => settleOrder.push("setWithAck:resolved"))
-      .catch((error: Coded) => { setError = error; settleOrder.push("setWithAck:rejected"); });
-    const invokePromise = proxy.invoke("fetch")
-      .then(() => settleOrder.push("invoke:resolved"))
-      .catch(() => settleOrder.push("invoke:rejected"));
+    const setOutcome = watch(proxy.setWithAck("url", "/api/users"), settleOrder, "setWithAck");
+    const invokeOutcome = watch(proxy.invoke("fetch"), settleOrder, "invoke");
 
     expect(transport.outboundMessages()).toEqual([{ type: "sync" }]);
 
-    // The producer answers with legacy semantics (no setAck capability).
-    transport.emitInbound({ type: "sync", values: {}, capabilities: { setAck: false } });
+    // The sync response arrives: the queue is replayed in caller order.
+    transport.emitInbound(syncResponse(declaration));
+    await flush();
+    const outbound = transport.outboundMessages().slice(1);
+    expect(outbound).toHaveLength(2);
+    expect(outbound[0]).toMatchObject({ type: "set", name: "url", value: "/api/users" });
+    expect(outbound[1]).toMatchObject({ type: "cmd", name: "fetch" });
+
+    // Producer stub: the setter throws on receipt; the command completes.
+    transport.emitInbound({
+      type: "throw",
+      id: (outbound[0] as SetMessage).id,
+      error: { name: "RangeError", message: "url rejected by the setter", code: "WC_BINDABLE_REMOTE_THROW" },
+    });
+    transport.emitInbound({ type: "return", id: (outbound[1] as CmdMessage).id, value: null });
     await flush();
 
-    const outboundCmd = transport.outboundMessages().find((m): m is CmdMessage => m.type === "cmd")!;
-    transport.emitInbound({ type: "return", id: outboundCmd.id, value: null });
-
-    await Promise.allSettled([setPromise, invokePromise]);
-
-    expect(settleOrder[0]).toBe("setWithAck:rejected");
-    expect(settleOrder[1]).toBe("invoke:resolved");
-    expect(settleOrder).toHaveLength(2);
-    expect(setError).toMatchObject({ code: SET_ACK_UNSUPPORTED });
-    // Exactly one `cmd` for "fetch", and no id-bearing `set`.
+    expect(settleOrder).toEqual(["setWithAck:rejected", "invoke:resolved"]);
+    expect(setOutcome.error).toMatchObject({ name: "RangeError", code: "WC_BINDABLE_REMOTE_THROW" });
+    expect(invokeOutcome).toMatchObject({ state: "resolved", value: null });
+    // Exactly one `cmd` for "fetch": the rejected entry did not stop it.
     expect(cmds(transport)).toHaveLength(1);
     expect(cmds(transport)[0]).toMatchObject({ type: "cmd", name: "fetch" });
-    expect(ackSets(transport)).toEqual([]);
   });
 
   it("variant, post-sync: a setWithAck the producer answers with `throw` does not stop the invoke issued right after it", async () => {
     const { proxy, transport } = open(declaration);
-    transport.emitInbound(syncResponse());
+    transport.emitInbound(syncResponse(declaration));
     await flush();
 
     // No await between the two calls.
@@ -575,7 +575,7 @@ describe("vector 18: a late `return` / `throw` after timeout or abort is dropped
 
   async function timedOutCall(late: (id: string) => Record<string, unknown>) {
     const { proxy, transport, log } = open(declaration);
-    transport.emitInbound(syncResponse());
+    transport.emitInbound(syncResponse(declaration));
     await flush();
 
     const settleSequence: unknown[] = [];
@@ -644,7 +644,7 @@ describe("vector 18: a late `return` / `throw` after timeout or abort is dropped
   /** Variant: an invoke and a setWithAck, each cancelled through its AbortSignal after it was sent; the producer answers both later. */
   async function abortedCalls() {
     const { proxy, transport, log } = open(declaration);
-    transport.emitInbound(syncResponse());
+    transport.emitInbound(syncResponse(declaration));
     await flush();
 
     const invokeAbort = new AbortController();
@@ -713,21 +713,22 @@ describe("vector 23: a malformed `sync` response puts the consumer in TerminalFa
 
   // The shapes the vector names. Every one is JSON-representable, so both
   // harnesses can deliver it; all fields other than the malformed one are
-  // well-formed.
-  const malformedSyncs: Array<[string, Record<string, unknown>]> = [
-    ["`values` is missing", { type: "sync" }],
-    ["`values` is an array", { type: "sync", values: [], capabilities: { setAck: true } }],
-    ["`values` is a string", { type: "sync", values: "nope", capabilities: { setAck: true } }],
-    ["`capabilities` is not an object", { type: "sync", values: {}, capabilities: "setAck" }],
-    ["`getterFailures` is not an array of strings", { type: "sync", values: {}, capabilities: { setAck: true }, getterFailures: [1] }],
-    ["`undefinedProperties` is not an array of strings", { type: "sync", values: {}, capabilities: { setAck: true }, undefinedProperties: "v" }],
+  // well-formed, the wire baseline included.
+  const malformed = (overrides: Record<string, unknown>) => syncResponse(declaration, {}, overrides);
+  const malformedSyncs: Array<[string, unknown]> = [
+    ["`values` is missing", malformed({ values: undefined })],
+    ["`values` is an array", malformed({ values: [] })],
+    ["`values` is a string", malformed({ values: "nope" })],
+    ["`capabilities` is not an object", malformed({ capabilities: "setAck" })],
+    ["`getterFailures` is not an array of strings", malformed({ getterFailures: [1] })],
+    ["`undefinedProperties` is not an array of strings", malformed({ undefinedProperties: "v" })],
   ];
   // Not in the vector's own list, which ends "any wire-shape rule violation on
   // the `sync` envelope follows this path"; named by the SPEC-extensions.md
   // row the vector references ("`declarationFingerprint` ditto").
-  const malformedFingerprint: [string, Record<string, unknown>] = [
+  const malformedFingerprint: [string, unknown] = [
     "`declarationFingerprint` is not an object",
-    { type: "sync", values: {}, capabilities: { setAck: true }, declarationFingerprint: "v1" },
+    malformed({ declarationFingerprint: "v1" }),
   ];
 
   /** The vector's Setup: one setWithAck, one invoke and a fire-and-forget set, all before the sync response. */
@@ -835,7 +836,7 @@ describe("vector 24: a malformed `return` / `throw` is dropped or rejects only i
   async function active(harness: Harness = recordingTransport()) {
     const log = recordingLogger();
     const proxy = createRemoteCoreProxy(declaration, harness.client, { logger: log.logger });
-    harness.emitInbound(syncResponse());
+    harness.emitInbound(syncResponse(declaration));
     await flush();
     return { proxy, transport: harness, log };
   }
@@ -1143,7 +1144,7 @@ describe("vector 25: an absent `update.value` is detected by key presence", () =
 
   async function active() {
     const opened = open(declaration);
-    opened.transport.emitInbound({ type: "sync", values: {}, capabilities: { setAck: true, undefinedProperties: true } });
+    opened.transport.emitInbound(syncResponse(declaration));
     await flush();
     const { calls: observed } = observe(opened.proxy);
     return { ...opened, observed };
@@ -1217,7 +1218,7 @@ describe("vector 27: dispose() rejects pending entries in caller order and drops
 
   async function disposedWithThreePending() {
     const { proxy, transport, log } = open(declaration);
-    transport.emitInbound(syncResponse());
+    transport.emitInbound(syncResponse(declaration));
     await flush();
     const { calls } = observe(proxy);
 
@@ -1344,7 +1345,7 @@ describe("vector 28: reconnect() after TerminalFailure sends a fresh `sync` and 
   async function activeOn(transport = recordingTransport()) {
     const log = recordingLogger();
     const proxy = createRemoteCoreProxy(declaration, transport.client, { logger: log.logger });
-    transport.emitInbound(syncResponse({ url: "/api/old" }));
+    transport.emitInbound(syncResponse(declaration, { url: "/api/old" }));
     await flush();
     return { proxy, transport1: transport, log };
   }
@@ -1370,7 +1371,7 @@ describe("vector 28: reconnect() after TerminalFailure sends a fresh `sync` and 
     expect(read(proxy, "url")).toBe("/api/old");
 
     // The fresh sync response lands: the new value arrives, and still nothing is replayed.
-    transport2.emitInbound(syncResponse({ url: "/api/new" }));
+    transport2.emitInbound(syncResponse(declaration, { url: "/api/new" }));
     await flush();
     expect(read(proxy, "url")).toBe("/api/new");
     expect(transport2.outboundMessages()).toEqual([{ type: "sync" }]);
@@ -1393,7 +1394,7 @@ describe("vector 28: reconnect() after TerminalFailure sends a fresh `sync` and 
 
     const transport2 = recordingTransport();
     proxy.reconnect(transport2.client);
-    transport2.emitInbound(syncResponse({ url: "/api/new" }));
+    transport2.emitInbound(syncResponse(declaration, { url: "/api/new" }));
     await flush();
     expect(transport2.outboundMessages()).toEqual([{ type: "sync" }]);
   });
@@ -1430,7 +1431,7 @@ describe("vector 29: the property cache is last-known-value across TerminalFailu
     const transport1 = recordingTransport();
     const log = recordingLogger();
     const proxy = createRemoteCoreProxy(declaration, transport1.client, { logger: log.logger });
-    transport1.emitInbound(syncResponse({ value: 42, label: "hello" }));
+    transport1.emitInbound(syncResponse(declaration, { value: 42, label: "hello" }));
     await flush();
     const { calls } = observe(proxy);
     const callsAfterBind = calls.slice();
@@ -1458,7 +1459,7 @@ describe("vector 29: the property cache is last-known-value across TerminalFailu
 
     // Step 3: the new sync updates `value` and no longer carries `label` in
     // `values` or `undefinedProperties`.
-    transport2.emitInbound({ type: "sync", values: { value: 99 }, capabilities: { setAck: true, undefinedProperties: true } });
+    transport2.emitInbound(syncResponse(declaration, { value: 99 }));
     await flush();
     const afterResync = {
       value: read(proxy, "value"),
@@ -1500,9 +1501,8 @@ describe("vector 29: the property cache is last-known-value across TerminalFailu
     expect(afterResync.newCalls).toContainEqual(["value", 99]);
   });
 
-  // The producer advertises `undefinedProperties`, so the legacy
-  // revert-to-undefined heuristic does not run: a name in neither list is one
-  // the producer no longer has, and its cache entry goes.
+  // The producer accounts for every property it has in one of its lists, so a
+  // name in none of them is one it no longer has, and its cache entry goes.
   it("vector 29: a property the new sync omits from `values` and `undefinedProperties` is removed from the cache — it reads undefined", async () => {
     const { afterResync } = await scenario();
 
@@ -1518,18 +1518,13 @@ describe("vector 29: the property cache is last-known-value across TerminalFailu
   it("a property the new sync lists in `getterFailures` keeps its entry: only a name in none of the three lists is removed", async () => {
     const transport1 = recordingTransport();
     const proxy = createRemoteCoreProxy(declaration, transport1.client, { logger: recordingLogger().logger });
-    transport1.emitInbound(syncResponse({ value: 42, label: "hello" }));
+    transport1.emitInbound(syncResponse(declaration, { value: 42, label: "hello" }));
     await flush();
     transport1.simulateTerminalFailure();
     const transport2 = recordingTransport();
     proxy.reconnect(transport2.client);
 
-    transport2.emitInbound({
-      type: "sync",
-      values: { value: 99 },
-      getterFailures: ["label"],
-      capabilities: { setAck: true, undefinedProperties: true, getterFailures: true },
-    });
+    transport2.emitInbound(syncResponse(declaration, { value: 99 }, { getterFailures: ["label"] }));
     await flush();
 
     expect(read(proxy, "label")).toBe("hello");
@@ -1539,12 +1534,12 @@ describe("vector 29: the property cache is last-known-value across TerminalFailu
   it("a removed property comes back when a later `update` carries it", async () => {
     const transport1 = recordingTransport();
     const proxy = createRemoteCoreProxy(declaration, transport1.client, { logger: recordingLogger().logger });
-    transport1.emitInbound(syncResponse({ value: 42, label: "hello" }));
+    transport1.emitInbound(syncResponse(declaration, { value: 42, label: "hello" }));
     await flush();
     transport1.simulateTerminalFailure();
     const transport2 = recordingTransport();
     proxy.reconnect(transport2.client);
-    transport2.emitInbound({ type: "sync", values: { value: 99 }, capabilities: { setAck: true, undefinedProperties: true } });
+    transport2.emitInbound(syncResponse(declaration, { value: 99 }));
     await flush();
     const { calls } = observe(proxy);
     calls.length = 0;
@@ -1565,7 +1560,7 @@ describe("vector 29: the property cache is last-known-value across TerminalFailu
 
   it("variant: a transient outage the transport masks leaves the cache and `in` untouched and re-fires nothing", async () => {
     const { proxy, transport } = open(declaration);
-    transport.emitInbound(syncResponse({ value: 42, label: "hello" }));
+    transport.emitInbound(syncResponse(declaration, { value: 42, label: "hello" }));
     await flush();
     const { calls } = observe(proxy);
     const callsAfterBind = calls.slice();
@@ -1585,8 +1580,8 @@ describe("vector 29: the property cache is last-known-value across TerminalFailu
   it("vector 29: variant — a new sync that changes nothing re-notifies every property it reports, an `undefined` one included", async () => {
     const transport1 = recordingTransport();
     const proxy = createRemoteCoreProxy(declaration, transport1.client, { logger: recordingLogger().logger });
-    const capabilities = { setAck: true, undefinedProperties: true };
-    transport1.emitInbound({ type: "sync", values: { value: 42 }, undefinedProperties: ["label"], capabilities });
+    const unchanged = () => syncResponse(declaration, { value: 42 }, { undefinedProperties: ["label"] });
+    transport1.emitInbound(unchanged());
     await flush();
     const { calls } = observe(proxy);
     calls.length = 0;
@@ -1594,7 +1589,7 @@ describe("vector 29: the property cache is last-known-value across TerminalFailu
     transport1.simulateTerminalFailure();
     const transport2 = recordingTransport();
     proxy.reconnect(transport2.client);
-    transport2.emitInbound({ type: "sync", values: { value: 42 }, undefinedProperties: ["label"], capabilities });
+    transport2.emitInbound(unchanged());
     await flush();
 
     // One notification per reported name, each with the value it has.
@@ -1609,15 +1604,14 @@ describe("vector 29: the property cache is last-known-value across TerminalFailu
 
 describe("vector 31: `getterFailures` leaves the cache alone, and a later `update` recovers", () => {
   const declaration = declare({ properties: ["v"] });
-  const capabilities = { setAck: true, getterFailures: true, undefinedProperties: true };
 
   async function failedGetterResync() {
     const transport1 = recordingTransport();
     const log = recordingLogger();
     const proxy = createRemoteCoreProxy(declaration, transport1.client, { logger: log.logger });
 
-    // First sync: v == 42, capability bits asserted.
-    transport1.emitInbound({ type: "sync", values: { v: 42 }, capabilities });
+    // First sync: v == 42.
+    transport1.emitInbound(syncResponse(declaration, { v: 42 }));
     await flush();
 
     const { calls } = observe(proxy);
@@ -1632,7 +1626,7 @@ describe("vector 31: `getterFailures` leaves the cache alone, and a later `updat
     transport1.simulateTerminalFailure();
     const transport2 = recordingTransport();
     proxy.reconnect(transport2.client);
-    transport2.emitInbound({ type: "sync", values: {}, getterFailures: ["v"], capabilities });
+    transport2.emitInbound(syncResponse(declaration, {}, { getterFailures: ["v"] }));
     await flush();
 
     return { proxy, transport2, calls, sanity, warns: () => logText(log.warns.slice(warnsBefore)) };
@@ -1672,7 +1666,7 @@ describe("vector 32: a malformed `update` is dropped with a warning and the chan
   async function active(harness: Harness = recordingTransport()) {
     const log = recordingLogger();
     const proxy = createRemoteCoreProxy(declaration, harness.client, { logger: log.logger });
-    harness.emitInbound(syncResponse({ value: "initial" }));
+    harness.emitInbound(syncResponse(declaration, { value: "initial" }));
     await flush();
     const { calls } = observe(proxy);
     calls.length = 0; // reset for the malformed-injection phase
@@ -1822,7 +1816,7 @@ describe("vector 34: set() throws synchronously on a terminal transport and not 
   async function active() {
     const transport = new MockTransport();
     const proxy = createRemoteCoreProxy(declaration, transport, { logger: recordingLogger().logger });
-    transport.emitInbound({ type: "sync", values: {}, capabilities: { setAck: true } });
+    transport.emitInbound(syncResponse(declaration));
     await flush();
     return { proxy, transport };
   }
@@ -1919,10 +1913,7 @@ describe("vector 35: a fingerprint `protocol` mismatch is always terminal", () =
     const p1 = watch(proxy.setWithAck("url", "/api/users"), order, "p1");
     const p2 = watch(proxy.invoke("fetch"), order, "p2");
 
-    transport.emitInbound({
-      type: "sync",
-      values: {},
-      capabilities: { setAck: true },
+    transport.emitInbound(syncResponse(fingerprintDeclaration, {}, {
       declarationFingerprint: {
         protocol: "wc-bindable-2", // <— the only disagreement
         version: 1,
@@ -1930,7 +1921,7 @@ describe("vector 35: a fingerprint `protocol` mismatch is always terminal", () =
         inputs: ["url"],
         commands: ["fetch"],
       },
-    });
+    }));
     await flush();
 
     return { proxy, transport, log, calls, order, p1, p2 };
@@ -1980,79 +1971,65 @@ describe("vector 35: a fingerprint `protocol` mismatch is always terminal", () =
   });
 });
 
-describe("vector 36: a legacy fingerprint without `protocol` is not malformed", () => {
-  const legacyFingerprint = (commands: string[]) => ({
-    type: "sync",
-    values: {},
-    capabilities: { setAck: true },
-    declarationFingerprint: {
-      // protocol intentionally omitted — legacy fingerprint shape
-      version: 1,
-      properties: ["v"],
-      inputs: ["url"],
-      commands,
-    },
-  });
+describe("vector 36: a `sync` response without a fingerprint that carries `protocol` is refused", () => {
+  // The fingerprint is how a consumer learns the producer's protocol
+  // identifier. Without it — or without `protocol` in it — the consumer cannot
+  // tell a producer of another protocol from one of its own, so the handshake
+  // is refused. Everything else in each response is well-formed.
+  const withFingerprint = (declarationFingerprint: unknown) =>
+    syncResponse(handshakeDeclaration, {}, { declarationFingerprint });
+  const matching = { version: 1, properties: ["v"], inputs: ["flag", "url"], commands: ["fetch"] };
+  const unusable: Array<[string, unknown]> = [
+    ["no `declarationFingerprint`", withFingerprint(undefined)],
+    ["a fingerprint without `protocol`, the four other fields matching", withFingerprint(matching)],
+    ["`protocol` is not a string", withFingerprint({ protocol: 1, ...matching })],
+    ["`protocol` is null", withFingerprint({ protocol: null, ...matching })],
+  ];
 
-  it("goes Active with no log entry and no rejection when the four legacy fields match", async () => {
-    const { proxy, transport, log } = open(fingerprintDeclaration);
-    const queued = watch(proxy.setWithAck("url", "/queued"));
+  for (const [harnessLabel, makeHarness] of HARNESSES) {
+    for (const [label, sync] of unusable) {
+      it(`vector 36: rejects the queued calls with WC_BINDABLE_PROTOCOL_ERROR and tears down — ${label} (${harnessLabel})`, async () => {
+        const transport = makeHarness();
+        const scenario = callsBeforeSync(transport);
 
-    transport.emitInbound(legacyFingerprint(["fetch"]));
+        transport.emitInbound(sync);
+        await flush();
+
+        await expectHandshakeRefused(transport, scenario);
+      });
+    }
+  }
+
+  it("the error says which part of the fingerprint is missing", async () => {
+    const missing = recordingTransport();
+    const first = callsBeforeSync(missing);
+    missing.emitInbound(withFingerprint(undefined));
+    const noProtocol = recordingTransport();
+    const second = callsBeforeSync(noProtocol);
+    noProtocol.emitInbound(withFingerprint(matching));
     await flush();
 
-    // No error-level entry about a malformed fingerprint, and no warn-level
-    // mismatch entry: nothing was logged at all.
+    expect((first.p1.error as Error).message).toContain("`declarationFingerprint` is missing");
+    expect((second.p1.error as Error).message).toContain("`declarationFingerprint.protocol` is not a string");
+  });
+
+  it("vector 36: a fingerprint with `protocol` and matching fields is accepted without a log entry", async () => {
+    const transport = recordingTransport();
+    const { log } = callsBeforeSync(transport);
+
+    transport.emitInbound(withFingerprint({ protocol: "wc-bindable", ...matching }));
+    await flush();
+
     expect(log.errors).toEqual([]);
     expect(log.warns).toEqual([]);
     expect(transport.disposed).toBe(false);
-
-    // The entry queued before the sync was sent, not rejected.
-    expect(queued.state).toBe("pending");
-    expect(ackSets(transport)).toHaveLength(1);
-    expect(ackSets(transport)[0]).toMatchObject({ type: "set", name: "url", value: "/queued" });
-
-    // Active: a new setWithAck is pending and visible on the wire...
-    const pending = watch(proxy.setWithAck("url", "/api"));
-    await flush();
-    expect(pending.state).toBe("pending");
-    expect(ackSets(transport)).toHaveLength(2);
-    expect(ackSets(transport)[1]).toMatchObject({ type: "set", name: "url", value: "/api" });
-
-    // ...and the channel processes wire traffic.
-    transport.emitInbound({ type: "return", id: ackSets(transport)[0].id });
-    transport.emitInbound({ type: "return", id: ackSets(transport)[1].id });
-    await flush();
-    expect(queued.state).toBe("resolved");
-    expect(pending.state).toBe("resolved");
-  });
-
-  it("variant: still compares the other fields — a `commands` difference warns once, and the proxy stays Active", async () => {
-    const { proxy, transport, log } = open(fingerprintDeclaration);
-    const queued = watch(proxy.setWithAck("url", "/queued"));
-
-    transport.emitInbound(legacyFingerprint(["fetch", "abort"]));
-    await flush();
-
-    expect(log.errors).toEqual([]);
-    expect(log.warns).toHaveLength(1);
-    const [warning] = logText(log.warns);
-    expect(warning).toContain("commands");
-    expect(warning).toContain("abort");
-
-    expect(transport.disposed).toBe(false);
-    expect(queued.state).toBe("pending");
-    expect(ackSets(transport)).toHaveLength(1);
-    expect(thrownBy(() => proxy.set("url", "/api"))).toBeUndefined();
+    expect(transport.outboundMessages()).toHaveLength(4);
   });
 });
 
 describe("vector 37: a non-`protocol` fingerprint mismatch warns and continues by default", () => {
   function emitMismatchingSync(transport: Harness) {
-    transport.emitInbound({
-      type: "sync",
-      values: {},
-      capabilities: { setAck: true },
+    transport.emitInbound(syncResponse(fingerprintDeclaration, {}, {
       declarationFingerprint: {
         protocol: "wc-bindable", // matches
         version: 1,
@@ -2060,7 +2037,7 @@ describe("vector 37: a non-`protocol` fingerprint mismatch warns and continues b
         inputs: ["url"],
         commands: ["fetch", "abort"], // the producer additionally knows "abort"
       },
-    });
+    }));
   }
 
   async function defaultMode() {

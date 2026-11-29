@@ -34,6 +34,7 @@ import {
   type WcBindableDeclaration,
 } from "@wc-bindable/core";
 import {
+  buildDeclarationFingerprint,
   createRemoteCoreProxy,
   RemoteShellProxy,
   type ClientMessage,
@@ -1216,7 +1217,12 @@ describe("C11: a remote-proxy source reports N in shell === false before first s
     const early = record(shell);
     expect(early.updates).toEqual([]);
 
-    wire.deliver({ type: "sync", values: { value: 42 }, capabilities: REMOTE_CAPABILITIES });
+    wire.deliver({
+      type: "sync",
+      values: { value: 42 },
+      capabilities: REMOTE_CAPABILITIES,
+      declarationFingerprint: buildDeclarationFingerprint(remoteDeclaration),
+    });
 
     // After it: present, readable, and delivered exactly once.
     expect("r.value" in shell).toBe(true);
@@ -1246,6 +1252,7 @@ describe("C11: a remote-proxy source reports N in shell === false before first s
       values: { value: 1 },
       undefinedProperties: ["cleared"],
       capabilities: REMOTE_CAPABILITIES,
+      declarationFingerprint: buildDeclarationFingerprint(remoteDeclaration),
     });
 
     for (const name of ["value", "cleared", "omitted"]) {

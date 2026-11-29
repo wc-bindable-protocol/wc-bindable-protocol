@@ -22,6 +22,47 @@ while `proxy.<name>` read `undefined`. Both now agree on `undefined`
 A composite shell with a `RemoteCoreProxy` source reads its sources through
 their getters, so it delivers `undefined` for these transitions as well.
 
+## Breaking: peers older than 0.10 are no longer supported
+
+`@wc-bindable/remote` now interoperates with peers on **0.10.0 or later**. Every
+code path that existed for an older peer is removed
+([#51](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/51)).
+The wire format did not change between 0.10 and 0.11, so nothing changes
+between two peers on 0.10 or later. A test runs the published 0.10.0 against
+the current source in both directions.
+
+| Peer | What happens |
+|---|---|
+| Client or server on 0.10 or later | Full interoperation. |
+| Server on 0.7.1 to 0.9 | The connection works, but the server is outside the guarantee: a thrown non-`Error` value arrives as `WC_BINDABLE_PROTOCOL_ERROR`. |
+| Server on 0.4.0 to 0.7.0 | The client refuses the `sync` response and ends the channel with `WC_BINDABLE_PROTOCOL_ERROR`. |
+| Client on 0.9 or older | Works, except that `set(name, undefined)` is dropped by the server with a warning. Outside the guarantee. |
+
+The client decides at the handshake instead of degrading silently. A `sync`
+response must carry the **wire baseline**: `capabilities.setAck`,
+`capabilities.undefinedProperties` and `capabilities.getterFailures`, each
+`true`, and a `declarationFingerprint` with its `protocol`. Every release
+since 0.7.1 sends all of it.
+
+| What to check | Why |
+|---|---|
+| Code that branches on `WC_BINDABLE_SET_ACK_UNSUPPORTED`, typically to fall back to `set()`. | The proxy no longer builds this code. A server without `setAck` is refused at the handshake. The branch is dead; remove it. No release ever shipped such a server. |
+| A hand-written producer, or a custom `ServerTransport` that builds `sync` responses. | It must send the wire baseline. `buildDeclarationFingerprint(declaration)` is exported for the fingerprint. |
+| Tests that hand a proxy a minimal `{ type: "sync", values }`. | The proxy refuses it. Add the three capabilities and the fingerprint. |
+| A server that relied on `set(name, undefined)` from an old client reaching the setter. | A `set` without `value` is malformed now: an id-bearing one gets a `WC_BINDABLE_PROTOCOL_ERROR` `throw`, any other is logged and dropped. Clients on 0.10 or later reject `undefined` at the call site and never send one. |
+| TypeScript code that builds `ServerMessage`, `RemoteCapabilities` or `DeclarationFingerprint` values. | `capabilities` and `declarationFingerprint` are required on a `sync` message, the three capability flags are required, and `DeclarationFingerprint.protocol` is required. `value` is required on a `set` message. |
+
+What is gone, path by path:
+
+| Removed | It existed for |
+|---|---|
+| Rejecting `setWithAck` locally with `WC_BINDABLE_SET_ACK_UNSUPPORTED` | A server without the `setAck` capability. None was ever released. |
+| Guessing that a property a `sync` omits has become `undefined` | A server without the `undefinedProperties` capability (0.4.0 to 0.7.0). The guess misread a failed getter as a reset. |
+| Accepting a `sync` without a fingerprint | A server on 0.4.0 to 0.7.0. |
+| Accepting a fingerprint without `protocol` | Nothing. No release ever sent one. |
+| Applying a `set` without `value` as an assignment of `undefined` | A client on 0.9 or older. |
+| Presenting a raw non-`Error` `throw` as a `NonErrorThrow` (see the table below) | A server on 0.9 or older. |
+
 ## Behavior changes in `@wc-bindable/remote`
 
 Places where the package did not do what SPEC-extensions.md requires.
@@ -82,6 +123,20 @@ with class accessors or fields: its members are present from the start.
 
 ## Spec & conformance
 
+- SPEC-extensions.md gets a compatibility statement, § Wire baseline: what a
+  `sync` response and a `set` must carry, that a consumer refuses a response
+  without it, and which releases of the reference implementation that covers.
+  The passages about legacy producers and consumers are removed with the
+  paths, the reference pseudocode for `sync` handling is rewritten without
+  its legacy branch, and `WC_BINDABLE_SET_ACK_UNSUPPORTED` is marked retired
+  in the error-code registry: never emitted, never reused.
+- CONFORMANCE.md: vector 10 is now "a `sync` response without the baseline
+  capabilities is refused", and vector 36 "a `sync` response without a
+  fingerprint that carries `protocol` is refused". Vector 41 treats a `set`
+  without `value` as malformed. Vector 16 no longer needs a legacy producer
+  to make a queued call reject. The sample `sync` responses carry the
+  baseline, written `...baseline`. AP2 says which relaying appliers can be
+  handed `undefined`; its relay row is now tested on a composed shell.
 - CONFORMANCE.md § Known divergences in the reference implementation is empty.
   The eleven vectors the conformance suite found to diverge are all satisfied:
   6, 21, 23, 24, 25, 29, 32 and C11, C29, C35, C43. No test is declared as an

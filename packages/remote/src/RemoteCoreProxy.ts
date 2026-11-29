@@ -62,16 +62,16 @@ export interface RemoteCoreProxyOptions {
    *
    * - `"queue"` (the default; SPEC-extensions.md § Pre-sync call state
    *   machine): `set` / `setWithAck` / `invoke` are held on one queue and
-   *   sent in caller order once the `sync` response has been processed. A
-   *   `setWithAck` against a producer that turns out not to advertise
-   *   `setAck` rejects locally and never reaches the wire. The wait is
-   *   bounded by `syncTimeoutMs`, the queue by `maxPreSyncQueue`.
+   *   sent in caller order once the `sync` response has been processed.
+   *   Nothing reaches a producer whose `sync` response the proxy refuses.
+   *   The wait is bounded by `syncTimeoutMs`, the queue by
+   *   `maxPreSyncQueue`.
    * - `"eager"` (**non-conformant**, kept for callers that depend on the
-   *   pre-0.11 behavior): every call is sent at once, before the `setAck`
-   *   capability is known. A `setWithAck` sent this way to a producer that
-   *   ends up advertising `setAck: false` rejects with
-   *   `WC_BINDABLE_SET_ACK_UNSUPPORTED` when the `sync` response arrives —
-   *   after the producer may already have applied it.
+   *   pre-0.11 behavior): every call is sent at once, before the proxy has
+   *   seen the `sync` response. A call sent this way to a producer whose
+   *   `sync` response the proxy then refuses rejects with
+   *   `WC_BINDABLE_PROTOCOL_ERROR` — after the producer may already have
+   *   applied it.
    *
    * `"eager"` and this option are scheduled for removal in 1.0. Say which
    * mode you chose in any public API surface that wraps
@@ -236,13 +236,6 @@ function createPreSyncQueueFullError(maxPreSyncQueue: number): Error {
   );
 }
 
-function createSetAckUnsupportedError(): Error {
-  return createCodedError(
-    "WC_BINDABLE_SET_ACK_UNSUPPORTED",
-    "RemoteCoreProxy: remote server does not support setWithAck(); use set() or upgrade the server",
-  );
-}
-
 /**
  * Consumer-side `JsonValue` gate per SPEC-extensions.md § Design invariants,
  * invariant 3 → "Consumer-side (client → server traffic)".
@@ -384,8 +377,8 @@ function createMalformedThrowError(problem: string, value: unknown): Error {
 /**
  * One queued pre-sync call. The proxy uses this between transport attach
  * and the first received `sync` response so that `setWithAck` / `invoke`
- * never reach the wire before the `setAck` capability is known and the
- * fingerprint has been compared. Fire-and-forget `set` shares the queue so
+ * never reach the wire before the `sync` response has been checked against
+ * the wire baseline and the fingerprint has been compared. Fire-and-forget `set` shares the queue so
  * the wire order equals the caller's order across all three. See
  * SPEC-extensions.md § Pre-sync call state machine.
  */
@@ -421,6 +414,9 @@ const CONSUMER_ONLY_CODES: ReadonlySet<string> = new Set([
   "WC_BINDABLE_TERMINAL_FAILURE",
   "WC_BINDABLE_PRE_SYNC_QUEUE_FULL",
   "WC_BINDABLE_INVALID_ACK_OPTIONS",
+  // Retired: the proxy no longer builds it (a producer without `setAck` is
+  // refused at the handshake). It stays here because code written against an
+  // earlier release may still branch on it.
   "WC_BINDABLE_SET_ACK_UNSUPPORTED",
 ]);
 
@@ -493,7 +489,6 @@ export class RemoteCoreProxy extends EventTarget {
   private _connectionError: Error | null = null;
   private _disposedError: Error | null = null;
   private _transportGeneration = 0;
-  private _setAckSupported: boolean | null = null;
   private _maxDepth: number;
   private _maxPendingInvocations: number;
   private _maxPreSyncQueue: number;
@@ -522,8 +517,7 @@ export class RemoteCoreProxy extends EventTarget {
   /**
    * FIFO queue of pre-sync `set` / `setWithAck` / `invoke` calls waiting for the
    * first `sync` response. Drained in caller order when the response
-   * arrives (and replayed with the appropriate disposition per setAck
-   * capability). Drained-and-rejected on terminal failure before sync.
+   * arrives. Drained-and-rejected on terminal failure before sync.
    */
   private _preSyncQueue: PreSyncQueueEntry[] = [];
   /** Local fingerprint, computed once at construction and compared against
@@ -628,16 +622,12 @@ export class RemoteCoreProxy extends EventTarget {
       return Promise.reject(createInvalidJsonValueError(`${context} value`, value, checked));
     }
     const wireValue = checked.value;
-    // setAck capability is known only after the first `sync` response.
-    // Per SPEC-extensions.md § Pre-sync call state machine MUST, pre-sync
-    // `setWithAck` MUST queue instead of fast-rejecting on a capability we
-    // have not learned yet. `preSyncBehavior: "eager"` opts out and keeps the
-    // legacy optimistic send.
+    // Per SPEC-extensions.md § Pre-sync call state machine MUST, a pre-sync
+    // `setWithAck` is queued: nothing is sent to a producer whose `sync`
+    // response has not been checked against the wire baseline yet.
+    // `preSyncBehavior: "eager"` opts out and sends at once.
     if (this._isPreSync && this._preSyncBehavior === "queue") {
       return this._enqueuePreSync<void>("set-ack", name, wireValue, undefined, options, context);
-    }
-    if (this._setAckSupported === false) {
-      return Promise.reject(createSetAckUnsupportedError());
     }
 
     const signal = options.signal;
@@ -829,8 +819,7 @@ export class RemoteCoreProxy extends EventTarget {
   /**
    * Queue a pre-sync `setWithAck` / `invoke` call. The promise stays
    * pending until the first `sync` response arrives and `_drainPreSyncQueue`
-   * either dispatches the wire message or rejects with
-   * `WC_BINDABLE_SET_ACK_UNSUPPORTED`. Per-entry abort / timeout listeners
+   * dispatches the wire message. Per-entry abort / timeout listeners
    * are installed while queued so the call settles even if `sync` never
    * arrives.
    *
@@ -918,16 +907,15 @@ export class RemoteCoreProxy extends EventTarget {
    * Replay the pre-sync queue in caller order once the first `sync`
    * response has been received and processed. For each entry:
    *
-   * - `set-ack` against a producer that did NOT advertise `capabilities.setAck`
-   *   rejects with `WC_BINDABLE_SET_ACK_UNSUPPORTED`; no wire message is sent.
-   * - `set-ack` against a `setAck: true` producer is dispatched as an
-   *   id-bearing `set` and the entry's promise resolves on the matching
-   *   `return` / rejects on `throw`, timeout, abort, or transport
-   *   terminal — same lifecycle as a post-sync `setWithAck`.
-   * - `invoke` is dispatched as a `cmd` regardless of `setAck` (its
-   *   semantics do not depend on the capability).
-   * - a fire-and-forget `set` is sent as an id-less `set`, also regardless
-   *   of `setAck`.
+   * - `set-ack` is dispatched as an id-bearing `set` and the entry's promise
+   *   resolves on the matching `return` / rejects on `throw`, timeout,
+   *   abort, or transport terminal — same lifecycle as a post-sync
+   *   `setWithAck`.
+   * - `invoke` is dispatched as a `cmd`.
+   * - a fire-and-forget `set` is sent as an id-less `set`.
+   *
+   * A `sync` response without the wire baseline never gets here: it ends
+   * the channel, and the queue is rejected instead.
    *
    * Per-caller FIFO is preserved across mixed `set` + `set-ack` + `invoke` traffic.
    * After this method returns the proxy is in steady-state and new calls
@@ -937,17 +925,12 @@ export class RemoteCoreProxy extends EventTarget {
     const queue = this._preSyncQueue;
     this._preSyncQueue = [];
     this._isPreSync = false;
-    const setAckSupported = this._setAckSupported === true;
     for (const entry of queue) {
       // Tear down the pre-sync abort / timeout listeners — `_createPendingRequest`
       // will install its own for the post-drain pending entry.
       entry.cleanup();
       if (entry.kind === "set") {
         this._sendDrainedSet(entry);
-        continue;
-      }
-      if (entry.kind === "set-ack" && !setAckSupported) {
-        entry.reject(createSetAckUnsupportedError());
         continue;
       }
       this._dispatchDrainedEntry(entry);
@@ -1159,22 +1142,15 @@ export class RemoteCoreProxy extends EventTarget {
    * terminal and stop processing it (the `protocol` axis differs — see
    * SPEC-extensions.md § Declaration fingerprint, "protocol differs"
    * bullet, and vector 35 in CONFORMANCE.md). Returns `false` for the
-   * other cases: equal fingerprints, legacy fingerprint absent, legacy
-   * fingerprint missing the `protocol` field, and non-`protocol`
-   * mismatches (warn-and-continue per the same section).
+   * other cases: equal fingerprints, and non-`protocol` mismatches
+   * (warn-and-continue per the same section). The caller has already checked
+   * that the fingerprint is there and well-formed.
    */
-  private _compareDeclarationFingerprint(
-    remote: DeclarationFingerprint | undefined,
-  ): boolean {
-    if (remote === undefined) return false;
+  private _compareDeclarationFingerprint(remote: DeclarationFingerprint): boolean {
     if (declarationFingerprintsEqual(remote, this._localFingerprint)) return false;
     const localProtocol = this._localFingerprint.protocol;
     const remoteProtocol = remote.protocol;
-    if (
-      typeof localProtocol === "string" &&
-      typeof remoteProtocol === "string" &&
-      localProtocol !== remoteProtocol
-    ) {
+    if (localProtocol !== remoteProtocol) {
       // `protocol` axis disagrees. This is a breaking-compatibility
       // boundary per SPEC.md § Versioning — continuing past it would let
       // a v1 consumer process v2-shaped envelopes (the silent-corruption
@@ -1237,22 +1213,10 @@ export class RemoteCoreProxy extends EventTarget {
     this._disposeTransport(transport);
   }
 
-  private _rejectUnsupportedSetAckPending(): void {
-    const error = createSetAckUnsupportedError();
-
-    for (const [id, pending] of this._pending) {
-      if (pending.kind !== "set-ack") continue;
-      this._pending.delete(id);
-      pending.cleanup();
-      pending.reject(error);
-    }
-  }
-
   private _attachTransport(transport: ClientTransport): void {
     const generation = ++this._transportGeneration;
     this._transport = transport;
     this._connectionError = null;
-    this._setAckSupported = null;
     this._fingerprintMismatchWarned = false;
     // Fresh transport → fresh PreSync window. Unless the proxy is in
     // "eager" mode, any set / setWithAck / invoke called between now and
@@ -1352,21 +1316,10 @@ export class RemoteCoreProxy extends EventTarget {
         // processing. A `protocol` axis disagreement is a breaking-
         // compatibility boundary (SPEC.md § Versioning) and the spec
         // requires pending entries to drain with the TRIGGER code
-        // `WC_BINDABLE_PROTOCOL_ERROR` (CONFORMANCE.md vector 35). If we
-        // ran the setAck-capability check first, pre-sync `setWithAck`
-        // entries that landed in `_pending` under the legacy `"eager"`
-        // path would already have rejected with
-        // `WC_BINDABLE_SET_ACK_UNSUPPORTED` by the time `_terminate`
-        // tried to drain them, masking the wire-protocol disagreement
-        // with a capability-mismatch error. Protocol mismatch takes
-        // precedence — capability and value processing are skipped
-        // entirely on termination.
+        // `WC_BINDABLE_PROTOCOL_ERROR` (CONFORMANCE.md vector 35). Value
+        // processing is skipped entirely on termination.
         if (this._compareDeclarationFingerprint(msg.declarationFingerprint)) {
           return;
-        }
-        this._setAckSupported = msg.capabilities?.setAck === true;
-        if (!this._setAckSupported) {
-          this._rejectUnsupportedSetAckPending();
         }
         const getterFailures = new Set(msg.getterFailures ?? []);
         const undefinedProperties = new Set(msg.undefinedProperties ?? []);
@@ -1404,40 +1357,19 @@ export class RemoteCoreProxy extends EventTarget {
           this._values[name] = undefined;
           this._dispatchValue(eventName, undefined);
         }
-        // Fallback ONLY for legacy servers that do not advertise the
-        // `undefinedProperties` capability. A modern producer that
-        // advertises the capability and sends `undefinedProperties: []`
-        // is explicitly stating "no undefined values right now"; reverting
-        // every omitted-but-cached property to undefined in that case
-        // would be a spurious state change. The capability bit (not just
-        // the field's presence) is the disambiguator — modern producers
-        // MAY omit the empty array even with the capability set.
-        const supportsUndefinedProperties = msg.capabilities?.undefinedProperties === true;
-        if (supportsUndefinedProperties) {
-          // A producer that advertises the capability accounts for every
-          // property it has: in `values`, in `undefinedProperties` or in
-          // `getterFailures`. A cached name in none of them is one the
-          // producer no longer has. Its entry is removed, so the name reads
-          // `undefined` and is no longer `in` the proxy, and no event is
-          // dispatched: an `undefined` event here could not be told apart
-          // from a real transition (§ Cache validity across transport
-          // lifecycle, the diff rule; CONFORMANCE.md vector 29).
-          for (const name of this._eventsByName.keys()) {
-            if (!Object.prototype.hasOwnProperty.call(this._values, name)) continue;
-            if (Object.prototype.hasOwnProperty.call(msg.values, name)) continue;
-            if (undefinedProperties.has(name) || getterFailures.has(name)) continue;
-            delete this._values[name];
-          }
-        } else {
-          for (const name of this._eventsByName.keys()) {
-            if (Object.prototype.hasOwnProperty.call(msg.values, name)) continue;
-            /* v8 ignore next -- getterFailures only appears when an omitted property failed during sync */
-            if (getterFailures.has(name)) continue;
-            if (undefinedProperties.has(name)) continue;
-            if (this._values[name] === undefined) continue;
-            this._values[name] = undefined;
-            this._dispatchValue(this._eventsByName.get(name)!, undefined);
-          }
+        // The producer accounts for every property it has: in `values`, in
+        // `undefinedProperties` or in `getterFailures` (the wire baseline
+        // requires both lists' capabilities). A cached name in none of them
+        // is one the producer no longer has. Its entry is removed, so the
+        // name reads `undefined` and is no longer `in` the proxy, and no
+        // event is dispatched: an `undefined` event here could not be told
+        // apart from a real transition (§ Cache validity across transport
+        // lifecycle, the diff rule; CONFORMANCE.md vector 29).
+        for (const name of this._eventsByName.keys()) {
+          if (!Object.prototype.hasOwnProperty.call(this._values, name)) continue;
+          if (Object.prototype.hasOwnProperty.call(msg.values, name)) continue;
+          if (undefinedProperties.has(name) || getterFailures.has(name)) continue;
+          delete this._values[name];
         }
         // Replay any pre-sync queued setWithAck / invoke in caller order
         // AFTER initial-sync events have dispatched. Doing this here (as

@@ -4,34 +4,33 @@
 export type ClientMessage =
   | { type: "sync" }
   /**
-   * `value` is required on the wire. It is typed optional because the
-   * producer-side shell still accepts the legacy encoding of
-   * `set(name, undefined)` from consumers that predate the JsonValue gate (a
-   * `set` without `value`); the consumer-side proxy never sends one.
+   * `value` is required on the wire. A `set` without it is malformed: the
+   * producer-side shell answers an id-bearing one with a
+   * `WC_BINDABLE_PROTOCOL_ERROR` `throw` and drops any other.
    */
-  | { type: "set"; name: string; value?: unknown; id?: string }
+  | { type: "set"; name: string; value: unknown; id?: string }
   | { type: "cmd"; name: string; id: string; args: unknown[] };
 
+/**
+ * The capabilities a `sync` response advertises. All three are part of the
+ * wire baseline: a producer MUST send each as `true`, and a consumer treats a
+ * `sync` response without them as malformed (SPEC-extensions.md
+ * § Wire baseline). A capability added later is optional and additive.
+ */
 export interface RemoteCapabilities {
-  setAck?: boolean;
+  /** The producer honors `setWithAck` (an id-bearing `set`). */
+  setAck: boolean;
   /**
-   * Set by producers that understand the `undefinedProperties` field on
-   * sync responses. Consumers SHOULD use this flag (not the mere
-   * presence of the field) to decide whether to apply the
-   * revert-to-undefined legacy heuristic: a modern producer with
-   * `undefinedProperties: true` and an empty list means "no undefined
-   * values, do not revert"; a legacy producer that omits both this
-   * capability and the field is the only case where the heuristic
-   * should fire.
+   * The producer lists in `undefinedProperties` every declared property
+   * whose value is `undefined`, and sends an `update` without `value` for a
+   * later transition to `undefined`.
    */
-  undefinedProperties?: boolean;
+  undefinedProperties: boolean;
   /**
-   * Set by producers that understand the `getterFailures` field on
-   * sync responses. Same disambiguation rationale as above —
-   * separates "modern producer, no failures" from "legacy producer,
-   * concept does not exist".
+   * The producer lists in `getterFailures` every declared property it could
+   * not read or transmit when it built the snapshot.
    */
-  getterFailures?: boolean;
+  getterFailures: boolean;
 }
 
 /**
@@ -44,15 +43,11 @@ export interface RemoteCapabilities {
  */
 export interface DeclarationFingerprint {
   /**
-   * The protocol identifier (e.g. "wc-bindable"). Optional for backward
-   * compatibility with legacy producers that emit a fingerprint without
-   * this field; the consumer-side comparison falls through to non-`protocol`
-   * mismatch handling when either side omits it (per SPEC-extensions.md
-   * § Declaration fingerprint → "Legacy fingerprint shape (no protocol)").
-   * When both sides emit it and the values differ, the comparison drives
-   * the proxy into TerminalFailure regardless of strict-mode opt-in.
+   * The protocol identifier (e.g. "wc-bindable"). When the two sides'
+   * values differ, the comparison drives the proxy into TerminalFailure
+   * (SPEC-extensions.md § Declaration fingerprint).
    */
-  protocol?: string;
+  protocol: string;
   version: number;
   properties: string[];
   inputs: string[];
@@ -66,7 +61,7 @@ export type ServerMessage =
   | {
       type: "sync";
       values: Record<string, unknown>;
-      capabilities?: RemoteCapabilities;
+      capabilities: RemoteCapabilities;
       /**
        * Declared properties whose getter threw while building this sync
        * snapshot. The server logs the error; the client preserves any prior
@@ -78,27 +73,21 @@ export type ServerMessage =
        * time. Transmitting this list lets the client disambiguate
        * "currently undefined" from "not transmitted for some other reason"
        * (e.g. ignored under a stale declaration) and dispatch an explicit
-       * `undefined` event even on the initial sync.
-       *
-       * Optional for backward compatibility: older servers that omit the
-       * field continue to work, and clients treat "omitted without a
-       * getterFailure entry" as a fallback signal to reset cached values to
-       * `undefined` on re-sync.
+       * `undefined` event even on the initial sync. A producer MAY omit
+       * the field when the list is empty.
        */
       undefinedProperties?: string[];
       /**
        * Canonical fingerprint of the server-side `wcBindable` declaration —
        * the set of names the producer actually exposes in `properties`,
-       * `inputs`, and `commands`, plus the `version`. Servers SHOULD include
-       * this so clients can detect a stale or mismatched declaration cached
-       * on their side (different package version, partial deploy, etc.)
-       * before the mismatch surfaces as a per-message rejection. Clients
-       * SHOULD compute the same fingerprint from their local declaration
-       * and SHOULD log a warning if the two differ. The wire is purely
-       * additive: legacy servers omit the field and clients treat absence
-       * as "no fingerprint comparison available".
+       * `inputs`, and `commands`, plus the `protocol` and `version`. Part of
+       * the wire baseline: a `sync` response without it is malformed. It lets
+       * the client detect a different protocol identifier, which ends the
+       * channel, and a stale or mismatched declaration (different package
+       * version, partial deploy, etc.), which it warns about before the
+       * mismatch surfaces as a per-message rejection.
        */
-      declarationFingerprint?: DeclarationFingerprint;
+      declarationFingerprint: DeclarationFingerprint;
     }
   | { type: "update"; name: string; value?: unknown }
   | { type: "return"; id: string; value: unknown }

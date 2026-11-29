@@ -105,7 +105,7 @@
 - [ ] **vector 26**: mock がモード A とモード B のどちらに入るかが両方に読める。「inspection」を実行可能なテストにする方法も書かれていない。
 - [ ] **vector 36 / 37**: 「差のあるフィールドを特定する警告」の要求が緩い（参照実装は両方の fingerprint 全体を出力するだけ）。
 - [ ] **AP1 (c)**: producer 側 shell には当てはめられない。shell は構築時に `constructor.wcBindable` を読むので、upgrade 前の要素に「適用する」こと自体ができない。
-- [ ] **AP2 と旧形式の受け入れ**: 適合する consumer は `undefined` を送らない（vector 40）。shell が `undefined` を受け取るのは値なし `set` の旧形式だけで、その受け入れは MAY。受け入れない shell は relay 行を検証できない。
+- [x] **AP2 と旧形式の受け入れ**: 適合する consumer は `undefined` を送らない（vector 40）。shell が `undefined` を受け取るのは値なし `set` の旧形式だけで、その受け入れは MAY。受け入れない shell は relay 行を検証できない。→ 旧形式の受け入れを廃止（#51）。値なし `set` は malformed。AP2 の relay 行は `undefined` を渡せる applier（composite の T2 shell）で検証する形にし、ベクタ本文にもその旨を書いた。
 - [ ] **C8 と § 4**: 行は「拒否される」と書くが、§ 4 は「重複した名前を含んではならない」。参照実装は重複 source id を黙って後勝ちにし、`data-wc-expose` の重複を畳む（宣言に重複は残らない）。行を厳密に読むなら差になる。
 - [ ] **C19 と C37**: 同じ前提（reconnect で listener を付け直す shell）なのに、C37 だけ conditional の印がある。
 - [ ] **C38 / C47**: shell ではなく、claim やフラグを読む側（ツール）への要求。パッケージ内に検証対象がない。
@@ -116,6 +116,7 @@
 - [ ] **composite § 5**: source の accessor が初回読み取りで throw すると握りつぶされ、`bind(shell)` は `undefined` を配信する。§ 5 は「teardown して伝播」と定めている。ベクタがない。
 - [ ] **composite**: 既定の `all-prefixed` で commands を宣言する `RemoteCoreProxy` を source にすると、shell は `localFacade: true` を名乗るが command メンバーは `TypeError` を投げる。
 - [ ] **composite**: 初回接続前に要素 shell へ bind した consumer は、接続時に初期値を受け取らない。
+- [ ] **remote（§ Undefined enumeration）**: shell は `name in core` が `false` のプロパティも `undefinedProperties` に入れる（`core[name]` を読んで `undefined` なら列挙する）。仕様は「`values` にも `undefinedProperties` にも入れない」と定めており、ローカルの `bind()` は `in` が `false` なら初期配信をしない。ベクタはない。#51 の作業中にコードを読んで気づいた（未実行）。
 - [ ] **composite（§ 5）**: 要素 shell は `in` を own プロパティで答えるため、source が event を出さずにメンバーを後から持つようになった場合、次の更新まで `N in element` が `false` のまま（headless shell は即時）。C11 の修正で getter を「値が分かった時点で定義」に変えた際に残った差。ベクタはない。
 - [ ] **composite**: 要素クラスの static `wcBindable` が書き換え可能（headless shell は不可）。
 - [ ] **remote**: 同じ transport 上の 2 回目の `sync` 応答が再処理される（仕様は捨てると読める。コードを読んだだけで未実行）。

@@ -778,6 +778,80 @@ describe("C51: the facade relays undefined and null unchanged", () => {
   });
 });
 
+describe("AP2: undefined — a relaying applier passes it through", () => {
+  /*
+   * Only the relay row of AP2 applies. A T2 shell is a relaying applier
+   * (SPEC-extensions.md § Applier profile): it keeps no bindings and
+   * evaluates no source expression, so it has no "previous evaluation" to
+   * decide from. The binding-applier rows are not tested here; nothing in
+   * this repository is a binding applier.
+   *
+   * The applier is handed `undefined` by an assignment to its input member.
+   * (The producer-side shell of `@wc-bindable/remote` is a relaying applier
+   * too, but it cannot be handed `undefined`: a `set` without a value is
+   * malformed.)
+   */
+  const declaration: WcBindableDeclaration = {
+    protocol: "wc-bindable",
+    version: 1,
+    properties: [],
+    inputs: [{ name: "v" }],
+  };
+  class Rec extends EventTarget {
+    static wcBindable = declaration;
+    calls: unknown[] = [];
+    set v(x: unknown) { this.calls.push(x); }
+  }
+  class RecElement extends HTMLElement {
+    static wcBindable = declaration;
+    calls: unknown[] = [];
+    set v(x: unknown) { this.calls.push(x); }
+  }
+  beforeAll(() => {
+    customElements.define("cft2-ap2-rec", RecElement);
+  });
+
+  describe.each([
+    ["an EventTarget", () => new Rec()],
+    ["an HTMLElement", () => new RecElement()],
+  ] as Array<[string, () => Rec | RecElement]>)("headless shell, target: %s", (_label, create) => {
+    it("AP2: handed undefined once, the setter receives undefined exactly once", () => {
+      const target = create();
+      const shell = compose({ sources: { s: target } });
+      expect(localFacadeOf(shell)).toBe(true);
+
+      assign(shell, "s.v", undefined);
+
+      expect(target.calls).toHaveLength(1);
+      expect(target.calls[0]).toBeUndefined();
+    });
+
+    it("AP2: applies every value it is handed, unchanged and in order — no substitute for undefined, and none skipped", () => {
+      const target = create();
+      const shell = compose({ sources: { s: target } });
+      const handed = ["a", undefined, undefined, null, "", false, 0, "undefined"];
+
+      for (const value of handed) assign(shell, "s.v", value);
+
+      expect(target.calls).toStrictEqual(handed);
+    });
+  });
+
+  it("AP2: declarative element shell — handed undefined once, the source element's setter receives undefined exactly once", async () => {
+    const tagName = nextTag("ap2-shell");
+    await defineComposite({ tagName, sources: [{ id: "s", tag: "cft2-ap2-rec" }], logger: silentLogger });
+    const el = document.createElement(tagName) as ShellElement;
+    document.body.appendChild(el);
+    const target = el.shadowRoot!.querySelector("cft2-ap2-rec") as RecElement;
+
+    el["s.v"] = undefined;
+
+    expect(target.calls).toHaveLength(1);
+    expect(target.calls[0]).toBeUndefined();
+    el.remove();
+  });
+});
+
 describe("C53a: command pass-through on the facade", () => {
   it("shell[\"s.run\"](a, b) calls the source method with this === source and the same arguments — count, order, the same objects", () => {
     const source = new Panel();

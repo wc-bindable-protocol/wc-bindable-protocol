@@ -16,7 +16,7 @@ import type {
   ClientMessage,
   RemoteSerializedError,
 } from "../src/types.js";
-import { createSyncTransportPair, deliverSync, TestCore } from "./_helpers.js";
+import { BASELINE_CAPABILITIES, baselineSync, createSyncTransportPair, deliverSync, TestCore } from "./_helpers.js";
 
 describe("RemoteCoreProxy", () => {
   it("exports the public API from the package barrels", () => {
@@ -145,7 +145,7 @@ describe("RemoteCoreProxy", () => {
     // Set up: server responds to sync.
     serverHandler = (msg) => {
       if (msg.type === "sync") {
-        serverSend({ type: "sync", values: { value: "hello", loading: false }, capabilities: { setAck: true } });
+        serverSend(baselineSync(TestCore.wcBindable, { value: "hello", loading: false }));
       }
     };
 
@@ -198,7 +198,7 @@ describe("RemoteCoreProxy", () => {
     await expect(pending).resolves.toBeUndefined();
   });
 
-  it("eager mode: rejects an already-sent setWithAck() once sync reveals a legacy server without ack capability", async () => {
+  it("eager mode: an already-sent setWithAck() rejects with a protocol error once the sync response is refused", async () => {
     const send = vi.fn();
     let handler: ((msg: ServerMessage) => void) | null = null;
     const client: ClientTransport = {
@@ -207,30 +207,18 @@ describe("RemoteCoreProxy", () => {
     };
 
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, { preSyncBehavior: "eager" });
-    const pending = proxy.setWithAck("url", "/api/legacy");
+    const pending = proxy.setWithAck("url", "/api/eager");
     expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "set", name: "url" }));
 
-    handler!({ type: "sync", values: { value: "snapshot" } });
+    // A response without the wire baseline: no capabilities, no fingerprint.
+    handler!({ type: "sync", values: { value: "snapshot" } } as unknown as ServerMessage);
 
-    await expect(pending).rejects.toThrow(/does not support setWithAck/);
+    await expect(pending).rejects.toMatchObject({ code: "WC_BINDABLE_PROTOCOL_ERROR" });
 
     const pendingMap = Reflect.getOwnPropertyDescriptor(proxy, "_pending")?.value as Map<string, unknown>;
     expect(pendingMap.size).toBe(0);
-  });
-
-  it("rejects setWithAck() immediately after sync established no ack capability", async () => {
-    const send = vi.fn();
-    let handler: ((msg: ServerMessage) => void) | null = null;
-    const client: ClientTransport = {
-      send,
-      onMessage: (h) => { handler = h; },
-    };
-
-    const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
-    handler!({ type: "sync", values: {}, capabilities: {} });
-
-    await expect(proxy.setWithAck("url", "/api/legacy")).rejects.toThrow(/does not support setWithAck/);
-    expect(send).toHaveBeenCalledTimes(1);
+    // The snapshot of the refused response was not applied.
+    expect("value" in proxy).toBe(false);
   });
 
   it("setWithAck() rejects on throw response", async () => {
@@ -691,7 +679,7 @@ describe("RemoteCoreProxy", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     bind(proxy, onUpdate);
 
-    handler!({ type: "sync", values: { unknown: 123 } });
+    handler!(baselineSync(TestCore.wcBindable, { unknown: 123 }));
 
     expect(onUpdate).not.toHaveBeenCalled();
     expect((proxy as unknown as Record<string, unknown>).unknown).toBeUndefined();
@@ -1080,7 +1068,7 @@ describe("RemoteCoreProxy", () => {
 
     proxy.dispose();
 
-    expect(() => handler!({ type: "sync", values: { value: "ignored" } })).not.toThrow();
+    expect(() => handler!(baselineSync(TestCore.wcBindable, { value: "ignored" }))).not.toThrow();
     expect((proxy as unknown as Record<string, unknown>).value).toBeUndefined();
   });
 
@@ -1123,7 +1111,7 @@ describe("RemoteCoreProxy", () => {
 
     raw.dispose();
 
-    expect(() => handler!({ type: "sync", values: { value: "ignored" } })).not.toThrow();
+    expect(() => handler!(baselineSync(TestCore.wcBindable, { value: "ignored" }))).not.toThrow();
   });
 
   it("direct raw proxy tolerates redundant abort callbacks after pending cleanup", async () => {
@@ -1182,27 +1170,6 @@ describe("RemoteCoreProxy", () => {
     expect(() => raw._handleClose()).not.toThrow();
   });
 
-  it("direct raw proxy leaves invoke pending entries alone when rejecting unsupported setAck", () => {
-    const raw = new RemoteCoreProxy(TestCore.wcBindable, {
-      send: () => {},
-      onMessage: () => {},
-    }) as RemoteCoreProxy & {
-      _pending: Map<string, { kind: "set-ack" | "invoke"; cleanup: () => void; reject: (e: unknown) => void; resolve: (v: unknown) => void }>;
-      _rejectUnsupportedSetAckPending(): void;
-    };
-
-    raw._pending.set("invoke-1", {
-      kind: "invoke",
-      cleanup: vi.fn(),
-      reject: vi.fn(),
-      resolve: vi.fn(),
-    });
-
-    raw._rejectUnsupportedSetAckPending();
-
-    expect(raw._pending.has("invoke-1")).toBe(true);
-  });
-
   it("direct raw proxy ignores handleMessage after disposal", () => {
     const raw = new RemoteCoreProxy(TestCore.wcBindable, {
       send: () => {},
@@ -1211,7 +1178,7 @@ describe("RemoteCoreProxy", () => {
 
     raw.dispose();
 
-    expect(() => raw._handleMessage({ type: "sync", values: { value: "ignored" } })).not.toThrow();
+    expect(() => raw._handleMessage(baselineSync(TestCore.wcBindable, { value: "ignored" }))).not.toThrow();
   });
 
   it("rejects with a coded AbortError and no cause when an already-aborted signal has no reason", async () => {
@@ -1384,7 +1351,7 @@ describe("RemoteCoreProxy", () => {
     firstHandler!({ type: "update", name: "value", value: "stale" });
     expect((proxy as unknown as Record<string, unknown>).value).not.toBe("stale");
 
-    secondHandler!({ type: "sync", values: { value: "fresh", loading: false } });
+    secondHandler!(baselineSync(TestCore.wcBindable, { value: "fresh", loading: false }));
     expect((proxy as unknown as Record<string, unknown>).value).toBe("fresh");
     expect(onUpdate).toHaveBeenCalledWith("value", "fresh");
 
@@ -1457,26 +1424,22 @@ describe("RemoteCoreProxy", () => {
     proxy.reconnect(secondClient);
 
     // Late sync from the previous transport must be ignored completely.
-    firstHandler!({ type: "sync", values: {}, capabilities: {} });
+    firstHandler!({ type: "sync", values: {}, capabilities: {} } as unknown as ServerMessage);
 
     // Still pre-sync on the second transport, so the call waits in the queue.
-    // Had the stale sync been processed, it would have rejected right here
-    // (the stale response advertises no setAck).
+    // Had the stale sync been processed, it would have ended the channel
+    // (the stale response lacks the wire baseline).
     const pending = proxy.setWithAck("url", "/after-reconnect");
     expect(secondSend.mock.calls.map(([msg]) => msg.type)).toEqual(["sync"]);
 
-    secondHandler!({
-      type: "sync",
-      values: { value: null, loading: false },
-      capabilities: { setAck: true },
-    });
+    secondHandler!(baselineSync(TestCore.wcBindable, { value: null, loading: false }));
     const requestId = secondSend.mock.calls.at(-1)?.[0]?.id as string;
     secondHandler!({ type: "return", id: requestId, value: undefined });
 
     await expect(pending).resolves.toBeUndefined();
   });
 
-  it("clears cached properties omitted from a sync payload", () => {
+  it("clears a cached property that a later sync lists as undefined", () => {
     let handler: ((msg: ServerMessage) => void) | null = null;
     const client: ClientTransport = {
       send: () => {},
@@ -1488,16 +1451,17 @@ describe("RemoteCoreProxy", () => {
     bind(proxy, onUpdate);
 
     // Server initially has a value cached on the client.
-    handler!({ type: "sync", values: { value: "hello", loading: true } });
+    handler!(baselineSync(TestCore.wcBindable, { value: "hello", loading: true }));
     expect((proxy as unknown as Record<string, unknown>).value).toBe("hello");
     expect((proxy as unknown as Record<string, unknown>).loading).toBe(true);
 
     onUpdate.mockClear();
 
-    // Server reverts `value` to undefined and omits it from the next sync
-    // (per protocol). Cached value must be cleared and subscribers notified
-    // with `undefined`, the value the cache reads back.
-    handler!({ type: "sync", values: { loading: false } });
+    // Server reverts `value` to undefined: the next sync omits it from
+    // `values` and lists it in `undefinedProperties`. The cached value is
+    // cleared and subscribers are notified with `undefined`, the value the
+    // cache reads back.
+    handler!(baselineSync(TestCore.wcBindable, { loading: false }, { undefinedProperties: ["value"] }));
     expect((proxy as unknown as Record<string, unknown>).value).toBeUndefined();
     expect((proxy as unknown as Record<string, unknown>).loading).toBe(false);
     expect(onUpdate).toHaveBeenCalledWith("value", undefined);
@@ -1515,17 +1479,13 @@ describe("RemoteCoreProxy", () => {
     const onUpdate = vi.fn();
     bind(proxy, onUpdate);
 
-    handler!({ type: "sync", values: { value: "hello", loading: true } });
+    handler!(baselineSync(TestCore.wcBindable, { value: "hello", loading: true }));
     expect((proxy as unknown as Record<string, unknown>).value).toBe("hello");
     expect((proxy as unknown as Record<string, unknown>).loading).toBe(true);
 
     onUpdate.mockClear();
 
-    handler!({
-      type: "sync",
-      values: { loading: false },
-      getterFailures: ["value"],
-    });
+    handler!(baselineSync(TestCore.wcBindable, { loading: false }, { getterFailures: ["value"] }));
 
     expect((proxy as unknown as Record<string, unknown>).value).toBe("hello");
     expect((proxy as unknown as Record<string, unknown>).loading).toBe(false);
@@ -1838,12 +1798,7 @@ describe("RemoteCoreProxy", () => {
       const events: Array<{ name: string; value: unknown }> = [];
       bind(proxy, (name, value) => events.push({ name, value }));
 
-      handler!({
-        type: "sync",
-        values: { value: "hello" },
-        capabilities: { setAck: true },
-        undefinedProperties: ["loading"],
-      });
+      handler!(baselineSync(TestCore.wcBindable, { value: "hello" }, { undefinedProperties: ["loading"] }));
 
       // value initialized normally; loading surfaces via bind() as
       // `undefined` even though no concrete value was on the wire.
@@ -1865,12 +1820,7 @@ describe("RemoteCoreProxy", () => {
       const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
 
       // First sync populates the cache with loading=undefined explicitly
-      handler!({
-        type: "sync",
-        values: {},
-        capabilities: { setAck: true },
-        undefinedProperties: ["value", "loading"],
-      });
+      handler!(baselineSync(TestCore.wcBindable, {}, { undefinedProperties: ["value", "loading"] }));
 
       // Start observing only after initial sync
       const events: Array<{ name: string; value: unknown }> = [];
@@ -1878,45 +1828,9 @@ describe("RemoteCoreProxy", () => {
       const initialEventCount = events.length;
 
       // Re-sync with the same undefined state: one notification per name.
-      handler!({
-        type: "sync",
-        values: {},
-        capabilities: { setAck: true },
-        undefinedProperties: ["value", "loading"],
-      });
+      handler!(baselineSync(TestCore.wcBindable, {}, { undefinedProperties: ["value", "loading"] }));
 
       expect(events.slice(initialEventCount).map((event) => event.name)).toEqual(["value", "loading"]);
-    });
-
-    it("falls back to the omitted-key convention when the server does not send undefinedProperties", () => {
-      let handler: ((msg: ServerMessage) => void) | null = null;
-      const client: ClientTransport = {
-        send: () => {},
-        onMessage: (h) => { handler = h; },
-      };
-      const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
-
-      // First sync populates value=hello
-      handler!({
-        type: "sync",
-        values: { value: "hello" },
-        capabilities: { setAck: true },
-      });
-
-      const events: Array<{ name: string; value: unknown }> = [];
-      bind(proxy, (name, value) => events.push({ name, value }));
-
-      // Re-sync omits value entirely, no undefinedProperties field — legacy
-      // reset fallback should still emit an event. CustomEvent normalizes
-      // undefined to null at the listener boundary.
-      handler!({
-        type: "sync",
-        values: {},
-        capabilities: { setAck: true },
-      });
-
-      expect(events.filter((event) => event.name === "value").at(-1)).toStrictEqual({ name: "value", value: undefined });
-      expect((proxy as unknown as Record<string, unknown>).value).toBeUndefined();
     });
 
     it("ignores undefinedProperties entries for undeclared names with a warning", () => {
@@ -1933,12 +1847,7 @@ describe("RemoteCoreProxy", () => {
         const events: Array<{ name: string; value: unknown }> = [];
         bind(proxy, (name, value) => events.push({ name, value }));
 
-        handler!({
-          type: "sync",
-          values: {},
-          capabilities: { setAck: true },
-          undefinedProperties: ["bogus"],
-        });
+        handler!(baselineSync(TestCore.wcBindable, {}, { undefinedProperties: ["bogus"] }));
 
         expect(events.find((e) => e.name === "bogus")).toBeUndefined();
         const warnedAbout = warnCalls.some((call) =>
@@ -2037,7 +1946,7 @@ describe("RemoteCoreProxy", () => {
         // Force a warning path: return message for an unknown pending id.
         handler!({ type: "return", id: "nope", value: 1 } as ServerMessage);
         // Also: ignored sync for an undeclared name.
-        handler!({ type: "sync", values: { bogus: 1 }, capabilities: { setAck: true } } as ServerMessage);
+        handler!(baselineSync(TestCore.wcBindable, { bogus: 1 }));
 
         expect(warnCalls.length).toBeGreaterThanOrEqual(2);
         expect(warnCalls.some((c) => typeof c[0] === "string" && /unknown request id "nope"/.test(c[0] as string))).toBe(true);
@@ -2076,7 +1985,7 @@ describe("RemoteCoreProxy", () => {
         handler!({
           type: "sync",
           values: {},
-          capabilities: { setAck: true },
+          capabilities: BASELINE_CAPABILITIES,
           declarationFingerprint: {
             protocol: "wc-bindable-2",
             version: 1,
@@ -2111,7 +2020,7 @@ describe("RemoteCoreProxy", () => {
         handler!({
           type: "sync",
           values: {},
-          capabilities: { setAck: true },
+          capabilities: BASELINE_CAPABILITIES,
           declarationFingerprint: {
             protocol: "wc-bindable-99",
             version: 1,
@@ -2145,54 +2054,6 @@ describe("RemoteCoreProxy", () => {
       }
     });
 
-    it("'eager' path: pre-sync setWithAck rejects with the trigger PROTOCOL_ERROR (not SET_ACK_UNSUPPORTED) when sync carries a protocol mismatch AND setAck: false", async () => {
-      // Regression for the spec-conformance gap where the sync handler
-      // ran `_rejectUnsupportedSetAckPending` before
-      // `_compareDeclarationFingerprint`, so a pre-sync `setWithAck` (in
-      // `_pending` under the legacy eager path) would reject with
-      // `WC_BINDABLE_SET_ACK_UNSUPPORTED` and the wire-protocol
-      // disagreement that should have driven `WC_BINDABLE_PROTOCOL_ERROR`
-      // never reached the caller. CONFORMANCE.md vector 35 requires the
-      // trigger code regardless of the setAck capability — protocol
-      // mismatch is the load-bearing terminal condition.
-      const send = vi.fn();
-      let handler: ((msg: ServerMessage) => void) | null = null;
-      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-      const client: ClientTransport = {
-        send,
-        onMessage: (h) => { handler = h; },
-      };
-
-      try {
-        // `preSyncBehavior: "eager"` — setWithAck lands in `_pending` immediately.
-        const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, { preSyncBehavior: "eager" });
-        const pending = proxy.setWithAck("url", "/api");
-
-        // Producer disagrees on `protocol` AND omits `setAck`. Without the
-        // fix, the pending entry rejects with WC_BINDABLE_SET_ACK_UNSUPPORTED
-        // because `_rejectUnsupportedSetAckPending` runs first. With the fix,
-        // the protocol mismatch takes precedence and the pending entry
-        // rejects with the trigger code WC_BINDABLE_PROTOCOL_ERROR.
-        handler!({
-          type: "sync",
-          values: {},
-          // setAck deliberately absent — legacy server posture.
-          declarationFingerprint: {
-            protocol: "wc-bindable-2",
-            version: 1,
-            properties: ["value", "loading"],
-            inputs: ["url"],
-            commands: ["abort", "doFetch"],
-          },
-        });
-
-        const err = await pending.catch((e) => e);
-        expect((err as { code?: string }).code).toBe("WC_BINDABLE_PROTOCOL_ERROR");
-      } finally {
-        warnSpy.mockRestore();
-      }
-    });
-
     it("matching protocol with non-protocol drift only warns (default mode)", async () => {
       let handler: ((msg: ServerMessage) => void) | null = null;
       const warnCalls: unknown[][] = [];
@@ -2210,7 +2071,7 @@ describe("RemoteCoreProxy", () => {
       handler!({
         type: "sync",
         values: {},
-        capabilities: { setAck: true },
+        capabilities: BASELINE_CAPABILITIES,
         declarationFingerprint: {
           protocol: "wc-bindable",
           version: 2, // version differs — non-protocol axis
@@ -2249,7 +2110,7 @@ describe("RemoteCoreProxy", () => {
       expect(send).toHaveBeenLastCalledWith({ type: "sync" });
 
       // Deliver the sync response; queue drains and the setWithAck is dispatched.
-      handler!({ type: "sync", values: {}, capabilities: { setAck: true } });
+      handler!(baselineSync(TestCore.wcBindable));
       expect(send).toHaveBeenCalledTimes(2);
       const second = send.mock.calls[1]?.[0];
       expect(second).toMatchObject({ type: "set", name: "url", value: "/queued" });
@@ -2259,7 +2120,7 @@ describe("RemoteCoreProxy", () => {
       await expect(pending).resolves.toBeUndefined();
     });
 
-    it("queued setWithAck rejects with WC_BINDABLE_SET_ACK_UNSUPPORTED when producer omits the capability", async () => {
+    it("a queued setWithAck rejects with WC_BINDABLE_PROTOCOL_ERROR when the producer's sync response lacks the baseline", async () => {
       let handler: ((msg: ServerMessage) => void) | null = null;
       const send = vi.fn();
       const client: ClientTransport = {
@@ -2270,12 +2131,13 @@ describe("RemoteCoreProxy", () => {
       const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, {
         preSyncBehavior: "queue",
       });
-      const pending = proxy.setWithAck("url", "/queued-on-legacy");
+      const pending = proxy.setWithAck("url", "/queued");
 
-      handler!({ type: "sync", values: {}, capabilities: {} });
+      handler!(baselineSync(TestCore.wcBindable, {}, { capabilities: {} }));
 
       const err = await pending.catch((e) => e);
-      expect((err as { code?: string }).code).toBe("WC_BINDABLE_SET_ACK_UNSUPPORTED");
+      expect((err as { code?: string }).code).toBe("WC_BINDABLE_PROTOCOL_ERROR");
+      expect((err as Error).message).toContain("`capabilities.setAck` is not `true`");
       // No wire `set` was sent — only the initial sync.
       expect(send).toHaveBeenCalledTimes(1);
     });
@@ -2297,7 +2159,7 @@ describe("RemoteCoreProxy", () => {
       // Only sync was sent.
       expect(sentMessages).toEqual([{ type: "sync" }]);
 
-      handler!({ type: "sync", values: {}, capabilities: { setAck: true } });
+      handler!(baselineSync(TestCore.wcBindable));
 
       // Drain order matches caller order: setWithAck before invoke.
       const post = sentMessages.slice(1);
@@ -2384,7 +2246,7 @@ describe("RemoteCoreProxy", () => {
       expect(error).not.toHaveBeenCalled();
 
       // Still waiting for its sync: a well-formed one is accepted as usual.
-      deliver({ type: "sync", values: { value: "ready" } });
+      deliver(baselineSync(TestCore.wcBindable, { value: "ready" }));
       expect((proxy as unknown as { value: unknown }).value).toBe("ready");
     });
 
@@ -2392,11 +2254,9 @@ describe("RemoteCoreProxy", () => {
       const { proxy, error, deliver } = setup();
       const queued = proxy.invoke("doFetch");
 
-      deliver({
-        type: "sync",
-        values: {},
+      deliver(baselineSync(TestCore.wcBindable, {}, {
         declarationFingerprint: { protocol: "wc-bindable", version: 1, properties: ["value"], inputs: "url", commands: [] },
-      });
+      }));
 
       await expect(queued).rejects.toMatchObject({ code: "WC_BINDABLE_PROTOCOL_ERROR" });
       expect(error).toHaveBeenCalledWith(expect.stringContaining("`declarationFingerprint.inputs`"));
