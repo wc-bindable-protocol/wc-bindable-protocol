@@ -22,7 +22,7 @@ node check.mjs --only calls,liveness
 node check.mjs --list
 ```
 
-CI runs the default run when a pull request changes this directory, and on `main` for the same changes ([model-check.yml](../.github/workflows/model-check.yml)). The model does not read the library's code, so nothing else can change its result. On a GitHub runner the run takes eight to nine minutes.
+CI runs the default run when a pull request changes this directory, and on `main` for the same changes ([model-check.yml](../.github/workflows/model-check.yml)). The model does not read the library's code, so nothing else can change its result. On a GitHub runner the run takes seven to nine minutes.
 
 It needs Node 18 or later and a JDK, 17 or later, on `PATH` or in `JAVA_HOME`. The checker is TLC, which Quint drives with `quint verify --backend tlc`; on its first run Quint downloads it (about 190 MB) into `~/.quint`. This directory is a package of its own and is not one of the repository's workspaces, so `npm ci` at the root does not install any of this.
 

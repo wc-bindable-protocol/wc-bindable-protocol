@@ -2,7 +2,7 @@ name: Model check
 
 # The model in formal/ does not read the library's code, so its result
 # depends on formal/ alone. A pull request that touches nothing there would
-# get the same answer as the one before it, eight to nine minutes later.
+# get the same answer as the one before it, seven to nine minutes later.
 # Hence the path filters: the check runs when the model, its scopes, its
 # tool chain or this file changes, and on `main` for the same changes.
 on:

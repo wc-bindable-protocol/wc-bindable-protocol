@@ -42,7 +42,7 @@ The model check ([formal/](formal/README.md)) is a package of its own, outside t
 cd formal && npm ci && node check.mjs   # about 4 minutes; --all adds the two large scopes, --traces prints counterexamples
 ```
 
-It has a CI workflow of its own ([model-check.yml](.github/workflows/model-check.yml)) that runs only when `formal/` or that file changes. The model does not read the library's code, so nothing else can change its result, and a run takes eight to nine minutes on a runner.
+It has a CI workflow of its own ([model-check.yml](.github/workflows/model-check.yml)) that runs only when `formal/` or that file changes. The model does not read the library's code, so nothing else can change its result, and a run takes seven to nine minutes on a runner.
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every pull request and on `main`: `npm ci --legacy-peer-deps`, `npm test` and `npm run build` on Node 22, 24 and 26, then every workspace's `test:integration` in Chromium. It starts from a clean checkout, which a local tree with a leftover `dist/` and `node_modules/` does not, so two things can pass locally and fail there:
 
