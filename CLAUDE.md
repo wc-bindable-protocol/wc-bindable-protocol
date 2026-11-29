@@ -51,6 +51,10 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every pull req
 
 `npm install` requires `--legacy-peer-deps`: `@qwik.dev/core@2.0.0-beta.35` declares a peer of `vitest@">=2 <4"`, but the repo is on `vitest@^4`. The conflict is benign for our test suite, but plain `npm install` will ERESOLVE-fail.
 
+## Releasing
+
+The release checklist is [.claude/skills/release/SKILL.md](.claude/skills/release/SKILL.md), loaded as the `release` skill. **Follow it from the first step of a release** — the version bump and the release notes — not only when it is time to publish. `node scripts/check-release.mjs` checks what the checklist asks for: without arguments that the packages are in lockstep (CI runs this), with a version that the tree is that release, and with `--published` that every package is on the registry, which is the condition for pushing the tag. `npm publish` is run by the human operator, never by Claude.
+
 ## Architecture
 
 ### Workspace layout
