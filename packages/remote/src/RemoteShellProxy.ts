@@ -7,9 +7,9 @@ import type {
   RemoteSerializedError,
 } from "./types.js";
 import { isReservedRemoteName } from "./transport/messageValidation.js";
-import { type Logger, resolveLogger } from "./logger.js";
+import { describePeerValue, type Logger, PeerWarnings, resolveLogger } from "./logger.js";
 import { buildDeclarationFingerprint } from "./declarationFingerprint.js";
-import { describeNonJsonArguments, describeNonJsonValue, normalizeMaxDepth, toJsonValue } from "./jsonValue.js";
+import { ARGS_NOT_AN_ARRAY, normalizeMaxDepth, toJsonArguments, toJsonValue } from "./jsonValue.js";
 
 // The wire baseline (SPEC-extensions.md § Wire baseline): a consumer refuses
 // a `sync` response that does not advertise all three.
@@ -44,14 +44,29 @@ function createReservedNameError(message: string): Error {
   return error;
 }
 
-/** SPEC-extensions.md § Message types — client → server: `id` MUST be a non-empty string. */
-function hasWellFormedId(msg: { id?: unknown }): boolean {
-  return typeof msg.id === "string" && msg.id.length > 0;
-}
+/**
+ * The longest `id` a consumer may allocate (SPEC-extensions.md § Message
+ * types — client → server). The shell keeps the id of every call it has not
+ * answered, so an unbounded id is unbounded memory per call.
+ */
+export const MAX_ID_LENGTH = 256;
 
-/** The message's id if well-formed, else `null` (see {@link hasWellFormedId}). */
-function wellFormedId(msg: { id?: unknown }): string | null {
-  return hasWellFormedId(msg) ? (msg.id as string) : null;
+/**
+ * Code of the `throw` that answers a call beyond `maxPendingCalls`.
+ * Implementation-namespaced: the registry has no code for this limit, and
+ * the `WC_BINDABLE_` prefix is reserved for it (§ Error envelope).
+ */
+export const SHELL_PENDING_LIMIT_ERROR_CODE = "WCB_REMOTE_SHELL_PENDING_LIMIT";
+
+/** How many calls a shell holds unanswered by default. Equal to the consumer's default limits. */
+export const DEFAULT_MAX_PENDING_CALLS = 1024;
+
+/**
+ * SPEC-extensions.md § Message types — client → server: `id` MUST be a
+ * non-empty string of at most {@link MAX_ID_LENGTH} UTF-16 code units.
+ */
+function isWellFormedId(id: unknown): id is string {
+  return typeof id === "string" && id.length > 0 && id.length <= MAX_ID_LENGTH;
 }
 
 function isThenable(value: unknown): value is PromiseLike<unknown> {
@@ -251,15 +266,27 @@ export interface RemoteShellProxyOptions {
    */
   logger?: Logger;
   /**
-   * Nesting-depth resource limit for the values this shell SENDS — `sync` /
-   * `update` values, `return` values and throw `cause`s (SPEC-extensions.md
-   * § Design invariants, invariant 3 → "Resource limits during validation").
-   * Deeper values risk exceeding `JSON.stringify`'s stack. Inbound values are
-   * not depth-limited: the sender's limit is not negotiated, so a receiving
-   * limit would silently drop writes the sender considered valid. Defaults to
-   * 256. A positive integer, or `Infinity` to disable.
+   * Nesting-depth resource limit for the values this shell sends — `sync` /
+   * `update` values, `return` values and throw `cause`s — and for the ones
+   * it receives: a `set` value and the arguments of a `cmd`
+   * (SPEC-extensions.md § Design invariants, invariant 3 → "Resource limits
+   * during validation"). A deeper value risks exceeding `JSON.stringify`'s
+   * stack on the way out, and on the way in it would hand the Core a value
+   * it cannot serialize or clone. A received value past the limit is refused
+   * like any other invalid value: an acknowledged call gets a `throw`, a
+   * fire-and-forget `set` is logged and dropped. Defaults to 256, the
+   * consumer's default as well. A positive integer, or `Infinity` to disable.
    */
   maxDepth?: number;
+  /**
+   * How many calls the shell holds unanswered at a time — commands that
+   * have been started and whose result is still pending. A `cmd` that would
+   * exceed it is not started and is answered at once with a `throw` whose
+   * `code` is {@link SHELL_PENDING_LIMIT_ERROR_CODE}. Without the bound, a
+   * peer that keeps a slow command busy grows the table for as long as it
+   * likes. Defaults to 1 024. A positive integer, or `Infinity` to disable.
+   */
+  maxPendingCalls?: number;
   /**
    * Send the thrown error's `stack` in `throw` envelopes. Defaults to
    * `false`: a stack trace carries the producer's file paths, function names
@@ -291,6 +318,17 @@ function normalizeSyncBufferLimit(value: number | undefined): number {
   return value;
 }
 
+function normalizeMaxPendingCalls(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_MAX_PENDING_CALLS;
+  if (value === Number.POSITIVE_INFINITY) return value;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    throw new Error(
+      "RemoteShellProxy: maxPendingCalls must be a positive integer, Infinity or omitted",
+    );
+  }
+  return value;
+}
+
 export class RemoteShellProxy {
   private _core: EventTarget;
   private _transport: ServerTransport;
@@ -304,7 +342,10 @@ export class RemoteShellProxy {
   private _maxSyncUpdateBuffer: number;
   private _warnedSyncBufferOverflow = false;
   private _logger: Logger;
+  /** Warnings the peer can cause by what it sends: counted, see {@link PeerWarnings}. */
+  private _peerWarnings: PeerWarnings;
   private _maxDepth: number;
+  private _maxPendingCalls: number;
   private _throwPolicy: ThrowEnvelopePolicy;
   /**
    * Ids of commands this shell has started and not answered yet. A message
@@ -324,6 +365,7 @@ export class RemoteShellProxy {
     this._transport = transport;
     this._maxSyncUpdateBuffer = normalizeSyncBufferLimit(options.maxSyncUpdateBuffer);
     this._maxDepth = normalizeMaxDepth(options.maxDepth, "RemoteShellProxy");
+    this._maxPendingCalls = normalizeMaxPendingCalls(options.maxPendingCalls);
     // Strict `=== true`: an opt-in to disclosure is not inferred from a
     // truthy non-boolean (a config string, a stray `1`).
     this._throwPolicy = {
@@ -332,6 +374,7 @@ export class RemoteShellProxy {
       maxDepth: this._maxDepth,
     };
     this._logger = resolveLogger(options.logger);
+    this._peerWarnings = new PeerWarnings(this._logger, "RemoteShellProxy");
 
     const ctor = core.constructor as { wcBindable?: WcBindableDeclaration };
     if (!ctor.wcBindable) {
@@ -545,13 +588,31 @@ export class RemoteShellProxy {
     // inbound message. This prevents late-arriving or reused-transport
     // messages from mutating the Core or invoking commands after teardown.
     if (this._disposed) return;
+    try {
+      this._dispatch(msg);
+    } catch (error) {
+      // Nothing a peer sends, and nothing a transport hands over, may throw
+      // out of this handler: under a socket library that is an uncaught
+      // exception, and one frame ends the process. The paths below are
+      // written not to throw; this is the guard for the one that was missed.
+      this._logger.error("RemoteShellProxy: dropped an inbound message that could not be handled:", error);
+    }
+  }
+
+  private _dispatch(msg: ClientMessage): void {
     // A transport is trusted to hand over objects; one that does not is not
     // allowed to throw out of this handler.
     if (typeof msg !== "object" || msg === null) {
-      this._logger.warn("RemoteShellProxy: ignored an inbound message that is not an object");
+      this._peerWarnings.warn("RemoteShellProxy: ignored an inbound message that is not an object");
       return;
     }
-    switch (msg.type) {
+    // Each field is read once, here, and only its copy is used from then on.
+    // JSON gives plain data, but a transport may hand over a live object,
+    // and a second read of one can answer differently from the read that
+    // was checked.
+    const envelope = msg as { type?: unknown; id?: unknown; name?: unknown; value?: unknown; args?: unknown };
+    const type = envelope.type;
+    switch (type) {
       case "sync": {
         // A request that arrives while a response is being built — a getter
         // with a side effect can cause one on a transport that delivers
@@ -564,12 +625,17 @@ export class RemoteShellProxy {
         break;
       }
       case "set": {
-        this._handleSet(msg);
+        this._handleSet(envelope.id, envelope.name, envelope.value);
         break;
       }
       case "cmd": {
-        this._handleCmd(msg);
+        this._handleCmd(envelope.id, envelope.name, envelope.args);
         break;
+      }
+      default: {
+        // SPEC-extensions.md § Wire format versioning: a `type` this
+        // revision does not know is dropped with a warning.
+        this._peerWarnings.warn(`RemoteShellProxy: ignored an inbound message of unknown type ${describePeerValue(type)}`);
       }
     }
   }
@@ -580,58 +646,59 @@ export class RemoteShellProxy {
    * neither applied nor answered, and the pending call it collided with runs
    * on to its own reply. Returns true when the message was dropped.
    */
-  private _dropIfIdUnanswered(msg: { id?: unknown }, what: string): boolean {
-    const id = wellFormedId(msg);
-    if (id === null || !this._unansweredIds.has(id)) return false;
-    this._logger.warn(
-      `RemoteShellProxy: dropped ${what}: its id "${id}" belongs to a call that has not been answered yet`,
+  private _dropIfIdUnanswered(id: unknown, what: string): boolean {
+    if (!isWellFormedId(id) || !this._unansweredIds.has(id)) return false;
+    this._peerWarnings.warn(
+      `RemoteShellProxy: dropped ${what}: its id ${describePeerValue(id)} belongs to a call that has not been answered yet`,
     );
     return true;
   }
 
   /** Reply with a `throw` to a well-formed id, otherwise warn and drop. */
   private _rejectInbound(
-    msg: { id?: unknown },
+    id: unknown,
     error: RemoteSerializedError,
     context: string,
     dropWarning: string,
   ): void {
-    const id = wellFormedId(msg);
-    if (id !== null) {
+    if (isWellFormedId(id)) {
       this._safeSend({ type: "throw", id, error }, `throw response for ${context}`);
       return;
     }
-    this._logger.warn(`RemoteShellProxy: ${dropWarning}`);
+    this._peerWarnings.warn(`RemoteShellProxy: ${dropWarning}`);
   }
 
-  private _handleSet(msg: Extract<ClientMessage, { type: "set" }>): void {
-    // An id that is present but not a non-empty string is malformed: the
-    // producer cannot echo it back, so the message is logged and dropped
-    // before anything touches the Core (§ Message types — client → server).
-    if (msg.id !== undefined && !hasWellFormedId(msg)) {
-      this._logger.warn(`RemoteShellProxy: ignored set for input "${msg.name}" with a malformed id`);
+  private _handleSet(id: unknown, name: unknown, value: unknown): void {
+    // What the peer sent as `name`, safe to put into a log line or a reply:
+    // quoted, cut to a fixed length, and never converted with String().
+    const label = describePeerValue(name);
+    // An id that is present but not well-formed is malformed: the producer
+    // cannot echo it back, so the message is logged and dropped before
+    // anything touches the Core (§ Message types — client → server).
+    if (id !== undefined && !isWellFormedId(id)) {
+      this._peerWarnings.warn(`RemoteShellProxy: ignored set for input ${label} with a malformed id`);
       return;
     }
-    if (this._dropIfIdUnanswered(msg, `set for input "${msg.name}"`)) return;
+    if (this._dropIfIdUnanswered(id, `set for input ${label}`)) return;
     // A `set` without a string `name` is malformed, not undeclared: the
     // envelope is at fault, and the caller is told so (§ Design invariants,
     // invariant 3 → "Producer-side handling of malformed inbound messages").
-    if (typeof msg.name !== "string") {
+    if (typeof name !== "string") {
       this._rejectInbound(
-        msg,
+        id,
         createRemoteShellProxyError("A `set` message needs a string `name`", "WC_BINDABLE_PROTOCOL_ERROR"),
         "a set without a name",
         "ignored a set whose `name` is not a string",
       );
       return;
     }
-    const context = `input "${msg.name}"`;
-    if (!this._allowedInputs.has(msg.name)) {
+    const context = `input ${label}`;
+    if (!this._allowedInputs.has(name)) {
       this._rejectInbound(
-        msg,
-        createRemoteShellProxyError(`Input "${msg.name}" is not declared in wcBindable.inputs`, "WC_BINDABLE_UNDECLARED_INPUT"),
+        id,
+        createRemoteShellProxyError(`Input ${label} is not declared in wcBindable.inputs`, "WC_BINDABLE_UNDECLARED_INPUT"),
         context,
-        `ignored set for undeclared input "${msg.name}"`,
+        `ignored set for undeclared input ${label}`,
       );
       return;
     }
@@ -640,12 +707,12 @@ export class RemoteShellProxy {
     // assignment boundary as defense in depth in case a malformed message,
     // mutated declaration, or JS-level private-field escape bypasses the
     // constructor-time validation.
-    if (isReservedRemoteName(msg.name)) {
+    if (isReservedRemoteName(name)) {
       this._rejectInbound(
-        msg,
-        createRemoteShellProxyError(`Input "${msg.name}" is reserved and cannot be assigned remotely`, "WC_BINDABLE_RESERVED_NAME"),
+        id,
+        createRemoteShellProxyError(`Input ${label} is reserved and cannot be assigned remotely`, "WC_BINDABLE_RESERVED_NAME"),
         context,
-        `ignored set for reserved input "${msg.name}"`,
+        `ignored set for reserved input ${label}`,
       );
       return;
     }
@@ -654,60 +721,67 @@ export class RemoteShellProxy {
     // objects, with `value: undefined` — is malformed: `undefined` is not a
     // JsonValue, and a conforming consumer-side proxy rejects it at the call
     // site. Consumers older than 0.10 sent this for `set(name, undefined)`.
-    const value = msg.value;
     if (value === undefined) {
       this._rejectInbound(
-        msg,
-        createRemoteShellProxyError(`Input "${msg.name}" was set without a value`, "WC_BINDABLE_PROTOCOL_ERROR"),
+        id,
+        createRemoteShellProxyError(`Input ${label} was set without a value`, "WC_BINDABLE_PROTOCOL_ERROR"),
         context,
-        `ignored set for input "${msg.name}": the message carries no \`value\``,
+        `ignored set for input ${label}: the message carries no \`value\``,
       );
       return;
     }
-    // Any other value is validated before the Core is touched.
-    const invalidValue = describeNonJsonValue(value, "value");
-    if (invalidValue !== null) {
+    // Any other value is validated before the Core is touched, and what
+    // reaches the Core is the validated copy. The nesting limit applies to
+    // what is received as it does to what is sent: a value nested deeper
+    // than the application can serialize or clone is not handed to it.
+    const checked = toJsonValue(value, "value", this._maxDepth);
+    if (!checked.ok) {
       this._rejectInbound(
-        msg,
-        createRemoteShellProxyError(`Input "${msg.name}" value is not a JsonValue: ${invalidValue}`, "WC_BINDABLE_INVALID_JSON_VALUE"),
+        id,
+        createRemoteShellProxyError(
+          checked.resourceLimit
+            ? `Input ${label} value exceeds a resource limit: ${checked.reason}`
+            : `Input ${label} value is not a JsonValue: ${checked.reason}`,
+          "WC_BINDABLE_INVALID_JSON_VALUE",
+        ),
         context,
-        `ignored set for input "${msg.name}": ${invalidValue}`,
+        `ignored set for input ${label}: ${checked.reason}`,
       );
       return;
     }
-    const id = wellFormedId(msg);
+    const replyId = isWellFormedId(id) ? id : null;
     try {
-      (this._core as unknown as Record<string, unknown>)[msg.name] = value;
-      if (id !== null) {
-        this._safeSend({ type: "return", id, value: undefined }, `return response for ${context}`);
+      (this._core as unknown as Record<string, unknown>)[name] = checked.value;
+      if (replyId !== null) {
+        this._safeSend({ type: "return", id: replyId, value: undefined }, `return response for ${context}`);
       }
     } catch (err) {
-      if (id !== null) {
+      if (replyId !== null) {
         this._safeSend({
           type: "throw",
-          id,
+          id: replyId,
           error: serializeThrownError(err, this._throwPolicy),
         }, `throw response for ${context}`);
         return;
       }
 
       this._logger.error(
-        `RemoteShellProxy: setter for "${msg.name}" threw:`,
+        `RemoteShellProxy: setter for ${label} threw:`,
         err,
       );
     }
   }
 
-  private _handleCmd(msg: Extract<ClientMessage, { type: "cmd" }>): void {
+  private _handleCmd(id: unknown, name: unknown, args: unknown): void {
+    const label = describePeerValue(name);
     // A cmd has nowhere to deliver its result without a well-formed id.
-    if (!hasWellFormedId(msg)) {
-      this._logger.warn(`RemoteShellProxy: ignored cmd "${msg.name}" with a malformed id`);
+    if (!isWellFormedId(id)) {
+      this._peerWarnings.warn(`RemoteShellProxy: ignored cmd ${label} with a malformed id`);
       return;
     }
-    if (this._dropIfIdUnanswered(msg, `cmd "${msg.name}"`)) return;
-    const id = msg.id;
+    if (this._dropIfIdUnanswered(id, `cmd ${label}`)) return;
     // Malformed, not undeclared: see `_handleSet`.
-    if (typeof msg.name !== "string") {
+    if (typeof name !== "string") {
       this._safeSend({
         type: "throw",
         id,
@@ -715,13 +789,13 @@ export class RemoteShellProxy {
       }, "throw response for a cmd without a name");
       return;
     }
-    const context = `command "${msg.name}"`;
-    if (!this._allowedCommands.has(msg.name)) {
+    const context = `command ${label}`;
+    if (!this._allowedCommands.has(name)) {
       this._safeSend({
         type: "throw",
         id,
         error: createRemoteShellProxyError(
-          `Command "${msg.name}" is not declared in wcBindable.commands`,
+          `Command ${label} is not declared in wcBindable.commands`,
           "WC_BINDABLE_UNDECLARED_COMMAND",
         ),
       }, `throw response for ${context}`);
@@ -729,26 +803,45 @@ export class RemoteShellProxy {
     }
     // Validate before the method lookup: reading `core[name]` can run an
     // accessor on the Core, and validation MUST precede any Core access.
-    const invalidArgs = describeNonJsonArguments(msg.args);
-    if (invalidArgs !== null) {
+    // The method is called with the validated copy, under the same nesting
+    // limit as an input value.
+    const checked = toJsonArguments(args, this._maxDepth);
+    if (!checked.ok) {
       this._safeSend({
         type: "throw",
         id,
         error: createRemoteShellProxyError(
-          `Command "${msg.name}" args are not JsonValue: ${invalidArgs}`,
-          Array.isArray(msg.args) ? "WC_BINDABLE_INVALID_JSON_VALUE" : "WC_BINDABLE_PROTOCOL_ERROR",
+          checked.resourceLimit
+            ? `Command ${label} args exceed a resource limit: ${checked.reason}`
+            : `Command ${label} args are not JsonValue: ${checked.reason}`,
+          checked.reason === ARGS_NOT_AN_ARRAY ? "WC_BINDABLE_PROTOCOL_ERROR" : "WC_BINDABLE_INVALID_JSON_VALUE",
         ),
       }, `throw response for ${context}`);
       return;
     }
-    const method = (this._core as unknown as Record<string, (...args: unknown[]) => unknown>)[msg.name];
+    const callArgs = checked.value as unknown[];
+    // A call that would exceed the number of unanswered calls this shell
+    // holds is answered at once and not started. Without the bound, a peer
+    // that keeps a slow command busy grows the table for as long as it likes.
+    if (this._unansweredIds.size >= this._maxPendingCalls) {
+      this._safeSend({
+        type: "throw",
+        id,
+        error: createRemoteShellProxyError(
+          `Too many calls are waiting for an answer (maxPendingCalls=${this._maxPendingCalls})`,
+          SHELL_PENDING_LIMIT_ERROR_CODE,
+        ),
+      }, `throw response for ${context}`);
+      return;
+    }
+    const method = (this._core as unknown as Record<string, (...args: unknown[]) => unknown>)[name];
     if (typeof method !== "function") {
       this._safeSend({
         type: "throw",
         id,
         // Declared but not implemented: the Core is at fault, as if calling
         // it had thrown a TypeError.
-        error: createRemoteShellProxyError(`Method "${msg.name}" not found on Core`, REMOTE_THROW),
+        error: createRemoteShellProxyError(`Method ${label} not found on Core`, REMOTE_THROW),
       }, `throw response for ${context}`);
       return;
     }
@@ -757,7 +850,7 @@ export class RemoteShellProxy {
     // arrives while the method is still running synchronously is seen too.
     this._unansweredIds.add(id);
     try {
-      const result = method.call(this._core, ...msg.args);
+      const result = method.call(this._core, ...callArgs);
       // Use thenable detection instead of `instanceof Promise` so
       // cross-realm Promises and user-land thenables are awaited
       // correctly. Promise.resolve adopts the thenable's state and
@@ -767,7 +860,7 @@ export class RemoteShellProxy {
           .then((value) => {
             this._unansweredIds.delete(id);
             if (this._disposed) return;
-            this._sendReturn(id, msg.name, value);
+            this._sendReturn(id, label, value);
           })
           .catch((err) => {
             this._unansweredIds.delete(id);
@@ -780,7 +873,7 @@ export class RemoteShellProxy {
           });
       } else {
         this._unansweredIds.delete(id);
-        this._sendReturn(id, msg.name, result);
+        this._sendReturn(id, label, result);
       }
     } catch (err) {
       this._unansweredIds.delete(id);
@@ -798,25 +891,35 @@ export class RemoteShellProxy {
    * and copied, and a non-JsonValue becomes a `WC_BINDABLE_INVALID_RETURN_VALUE`
    * `throw` instead of being reshaped by JSON.stringify (or leaving the caller
    * to time out when serialization throws).
+   *
+   * `label` is the command's name as {@link describePeerValue} renders it.
    */
-  private _sendReturn(id: string, name: string, value: unknown): void {
+  private _sendReturn(id: string, label: string, value: unknown): void {
     if (value === undefined) {
-      this._safeSend({ type: "return", id, value: undefined }, `return response for command "${name}"`);
+      this._safeSend({ type: "return", id, value: undefined }, `return response for command ${label}`);
       return;
     }
     const checked = toJsonValue(value, "return", this._maxDepth);
     if (!checked.ok) {
+      // Where the value fails names fields and classes of an object that
+      // lives on this side. That goes to this side's log. The peer is told
+      // that the value could not be sent, and no more.
+      this._logger.error(
+        `RemoteShellProxy: command ${label} returned a value that cannot be sent: ${checked.reason}`,
+      );
       this._safeSend({
         type: "throw",
         id,
         error: createRemoteShellProxyError(
-          `Command "${name}" returned a value that is not a JsonValue: ${checked.reason}`,
+          checked.resourceLimit
+            ? `Command ${label} returned a value that exceeds a resource limit`
+            : `Command ${label} returned a value that is not a JsonValue`,
           "WC_BINDABLE_INVALID_RETURN_VALUE",
         ),
-      }, `throw response for command "${name}"`);
+      }, `throw response for command ${label}`);
       return;
     }
-    this._safeSend({ type: "return", id, value: checked.value }, `return response for command "${name}"`);
+    this._safeSend({ type: "return", id, value: checked.value }, `return response for command ${label}`);
   }
 
   /**

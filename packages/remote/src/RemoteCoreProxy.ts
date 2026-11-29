@@ -8,7 +8,7 @@ import type {
   RemoteSerializedError,
 } from "./types.js";
 import { describeMalformedSync, isReservedRemoteName } from "./transport/messageValidation.js";
-import { type Logger, resolveLogger } from "./logger.js";
+import { describePeerValue, type Logger, PeerWarnings, resolveLogger } from "./logger.js";
 import {
   buildDeclarationFingerprint,
   declarationFingerprintsEqual,
@@ -418,6 +418,9 @@ const CONSUMER_ONLY_CODES: ReadonlySet<string> = new Set([
   "WC_BINDABLE_TERMINAL_FAILURE",
   "WC_BINDABLE_PRE_SYNC_QUEUE_FULL",
   "WC_BINDABLE_INVALID_ACK_OPTIONS",
+  // This implementation's own admission limit. A producer that could send it
+  // would steer a caller into its back-off branch.
+  PENDING_LIMIT_ERROR_CODE,
   // Retired: the proxy no longer builds it (a producer without `setAck` is
   // refused at the handshake). It stays here because code written against an
   // earlier release may still branch on it.
@@ -443,6 +446,14 @@ function defineCause(error: Error & { cause?: unknown }, cause: unknown): void {
   } catch {
     error.cause = cause;
   }
+}
+
+/** The fields of a serialized error this revision knows, minus `cause`. Built field by field: peer data is not spread. */
+function withoutCause(value: RemoteSerializedError): RemoteSerializedError {
+  const copy: RemoteSerializedError = { name: value.name, message: value.message };
+  if (typeof value.code === "string") copy.code = value.code;
+  if (typeof value.stack === "string") copy.stack = value.stack;
+  return copy;
 }
 
 /**
@@ -482,7 +493,11 @@ export class RemoteCoreProxy extends EventTarget {
   private _eventsByName: Map<string, string>;
   private _inputs: Set<string>;
   private _commands: Set<string>;
-  private _values: Record<string, unknown> = {};
+  /**
+   * The cached property values. No prototype: the keys are declared names,
+   * and a declared `__proto__` must be a key like any other.
+   */
+  private _values: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   private _pending: Map<string, PendingCall> = new Map();
   private _cmdId = 0;
   private _connectionError: Error | null = null;
@@ -498,6 +513,8 @@ export class RemoteCoreProxy extends EventTarget {
    */
   private _syncTimer: ReturnType<typeof setTimeout> | null = null;
   private _logger: Logger;
+  /** Warnings the peer can cause by what it sends: counted, see {@link PeerWarnings}. */
+  private _peerWarnings: PeerWarnings;
   /**
    * True between transport attach and the first received `sync` response on
    * that transport. Reset to true on every reconnect. While true, `set` /
@@ -541,6 +558,7 @@ export class RemoteCoreProxy extends EventTarget {
     this._syncTimeoutMs = normalizeSyncTimeoutMs(options.syncTimeoutMs);
     this._maxDepth = normalizeMaxDepth(options.maxDepth, "RemoteCoreProxy");
     this._logger = resolveLogger(options.logger);
+    this._peerWarnings = new PeerWarnings(this._logger, "RemoteCoreProxy");
     this._localFingerprint = buildDeclarationFingerprint(declaration);
 
     this._attachTransport(transport);
@@ -1053,7 +1071,7 @@ export class RemoteCoreProxy extends EventTarget {
       "RemoteCoreProxy: declaration fingerprint mismatch between client and server. " +
         "The local declaration passed to createRemoteCoreProxy() does not match the " +
         "server-side wcBindable. Check that both sides are on the same package version. " +
-        `Local=${JSON.stringify(this._localFingerprint)} Remote=${JSON.stringify(remote)}`,
+        `Local=${describeFingerprint(this._localFingerprint)} Remote=${describeFingerprint(remote)}`,
     );
     return false;
   }
@@ -1106,6 +1124,8 @@ export class RemoteCoreProxy extends EventTarget {
     // the bound is reached).
     this._isPreSync = true;
     this._syncAnswered = false;
+    // A new transport is a new peer as far as the log budget goes.
+    this._peerWarnings.reset();
 
     transport.onMessage((msg) => {
       /* v8 ignore next -- stale transport callbacks after reconnect are ignored defensively */
@@ -1169,13 +1189,38 @@ export class RemoteCoreProxy extends EventTarget {
   private _handleMessage(msg: ServerMessage): void {
     /* v8 ignore next -- late messages after dispose are intentionally ignored */
     if (this._disposedError) return;
+    try {
+      this._dispatch(msg);
+    } catch (error) {
+      // Nothing a peer sends, and nothing a transport hands over, may throw
+      // out of this handler. The paths below are written not to throw; this
+      // is the guard for the one that was missed.
+      this._logger.error("RemoteCoreProxy: an inbound message could not be handled:", error);
+      // If it was the `sync` response, its deadline is already cancelled and
+      // the queue has not drained: nothing would ever settle the queued
+      // calls. End the channel, as for a malformed `sync`.
+      if (this._isPreSync && this._syncAnswered) {
+        this._terminate(createCodedError(
+          "WC_BINDABLE_PROTOCOL_ERROR",
+          "RemoteCoreProxy: the sync response could not be processed",
+        ));
+      }
+    }
+  }
+
+  private _dispatch(msg: ServerMessage): void {
     // A transport is trusted to hand over objects; one that does not is not
     // allowed to throw out of this handler.
     if (typeof msg !== "object" || msg === null) {
-      this._logger.warn("RemoteCoreProxy: ignored an inbound message that is not an object");
+      this._peerWarnings.warn("RemoteCoreProxy: ignored an inbound message that is not an object");
       return;
     }
-    switch (msg.type) {
+    // Each field is read once and only its copy is used from then on. JSON
+    // gives plain data, but a transport may hand over a live object, and a
+    // second read of one can answer differently from the read that was checked.
+    const envelope = msg as unknown as Record<string, unknown>;
+    const type = envelope.type;
+    switch (type) {
       case "sync": {
         // A second response on the same transport answers no request. It is
         // dropped whole: reprocessing it would re-fire an initial-sync event
@@ -1184,7 +1229,7 @@ export class RemoteCoreProxy extends EventTarget {
         // dispatched, so a response delivered from inside a `bind()`
         // callback is dropped as well.
         if (this._syncAnswered) {
-          this._logger.warn(
+          this._peerWarnings.warn(
             "RemoteCoreProxy: dropped a sync response: the sync request on this transport has already been answered",
           );
           return;
@@ -1198,7 +1243,15 @@ export class RemoteCoreProxy extends EventTarget {
         // already answered. Checked before anything reads the envelope, so a
         // missing `values` cannot throw out of this handler with the sync
         // deadline already cancelled.
-        const malformed = describeMalformedSync(msg);
+        const sync = {
+          type: "sync",
+          values: envelope.values,
+          undefinedProperties: envelope.undefinedProperties,
+          getterFailures: envelope.getterFailures,
+          capabilities: envelope.capabilities,
+          declarationFingerprint: envelope.declarationFingerprint,
+        } as Extract<ServerMessage, { type: "sync" }>;
+        const malformed = describeMalformedSync(sync);
         if (malformed !== null) {
           this._logger.error(`RemoteCoreProxy: malformed sync response (${malformed}); closing the channel`);
           this._terminate(createCodedError(
@@ -1213,24 +1266,34 @@ export class RemoteCoreProxy extends EventTarget {
         // requires pending entries to drain with the TRIGGER code
         // `WC_BINDABLE_PROTOCOL_ERROR` (CONFORMANCE.md vector 35). Value
         // processing is skipped entirely on termination.
-        if (this._compareDeclarationFingerprint(msg.declarationFingerprint)) {
+        if (this._compareDeclarationFingerprint(sync.declarationFingerprint)) {
           return;
         }
-        const getterFailures = new Set(msg.getterFailures ?? []);
-        const undefinedProperties = new Set(msg.undefinedProperties ?? []);
+        const getterFailures = new Set(sync.getterFailures ?? []);
+        const undefinedProperties = new Set(sync.undefinedProperties ?? []);
         // SPEC-extensions.md § getterFailures semantics: the producer could not
         // read (or could not transmit) these values. The cache keeps whatever it
         // had, and the consumer MUST say so.
         for (const name of getterFailures) {
-          this._logger.warn(
-            `RemoteCoreProxy: the producer could not read or transmit property "${name}" during sync; keeping the last known value`,
+          this._peerWarnings.warn(
+            `RemoteCoreProxy: the producer could not read or transmit property ${describePeerValue(name)} during sync; keeping the last known value`,
           );
         }
         // Populate cache and dispatch events for each initial value.
-        for (const [name, value] of Object.entries(msg.values)) {
+        for (const [name, value] of Object.entries(sync.values)) {
           const eventName = this._eventsByName.get(name);
           if (!eventName) {
-            this._logger.warn(`RemoteCoreProxy: ignored sync value for undeclared property "${name}"`);
+            this._peerWarnings.warn(`RemoteCoreProxy: ignored sync value for undeclared property ${describePeerValue(name)}`);
+            continue;
+          }
+          // An entry is checked as an `update` value is, nesting limit
+          // included. One that fails is treated as that property's update
+          // would be: dropped with a warning, the cache left alone.
+          const reason = describeNonJsonValue(value, "value", this._maxDepth);
+          if (reason !== null) {
+            this._peerWarnings.warn(
+              `RemoteCoreProxy: ignored sync value for ${describePeerValue(name)}: not a JsonValue this proxy accepts (${reason}); keeping the last known value`,
+            );
             continue;
           }
 
@@ -1246,7 +1309,7 @@ export class RemoteCoreProxy extends EventTarget {
         for (const name of undefinedProperties) {
           const eventName = this._eventsByName.get(name);
           if (!eventName) {
-            this._logger.warn(`RemoteCoreProxy: ignored sync undefinedProperties entry for undeclared property "${name}"`);
+            this._peerWarnings.warn(`RemoteCoreProxy: ignored sync undefinedProperties entry for undeclared property ${describePeerValue(name)}`);
             continue;
           }
           this._values[name] = undefined;
@@ -1262,7 +1325,7 @@ export class RemoteCoreProxy extends EventTarget {
         // lifecycle, the diff rule; CONFORMANCE.md vector 29).
         for (const name of this._eventsByName.keys()) {
           if (!Object.prototype.hasOwnProperty.call(this._values, name)) continue;
-          if (Object.prototype.hasOwnProperty.call(msg.values, name)) continue;
+          if (Object.prototype.hasOwnProperty.call(sync.values, name)) continue;
           if (undefinedProperties.has(name) || getterFailures.has(name)) continue;
           delete this._values[name];
         }
@@ -1292,55 +1355,61 @@ export class RemoteCoreProxy extends EventTarget {
         // A malformed `update` is dropped with a warning that names the field
         // at fault; the cache and the channel are left alone (§ Consumer-side
         // malformed message handling; CONFORMANCE.md vector 32).
-        if (typeof msg.name !== "string") {
-          this._logger.warn("RemoteCoreProxy: dropped an update whose `name` is not a string");
+        const name = envelope.name;
+        if (typeof name !== "string") {
+          this._peerWarnings.warn("RemoteCoreProxy: dropped an update whose `name` is not a string");
           break;
         }
-        const eventName = this._eventsByName.get(msg.name);
+        const eventName = this._eventsByName.get(name);
         if (!eventName) {
-          this._logger.warn(`RemoteCoreProxy: ignored update for undeclared property "${msg.name}"`);
+          this._peerWarnings.warn(`RemoteCoreProxy: ignored update for undeclared property ${describePeerValue(name)}`);
           break;
         }
 
         // Whether the update carries a value is decided by the key, not by
         // reading it: an absent `value` key is a transition to `undefined`
         // (§ Update envelope value field; CONFORMANCE.md vector 25).
-        const value = Object.prototype.hasOwnProperty.call(msg, "value") ? msg.value : undefined;
+        const value = Object.prototype.hasOwnProperty.call(envelope, "value") ? envelope.value : undefined;
         if (value !== undefined) {
-          const reason = describeNonJsonValue(value, "value");
+          // The nesting limit applies to what is received as it does to what
+          // is sent: a value nested deeper than the application can
+          // serialize or clone is not handed to it.
+          const reason = describeNonJsonValue(value, "value", this._maxDepth);
           if (reason !== null) {
-            this._logger.warn(
-              `RemoteCoreProxy: dropped update for "${msg.name}": \`value\` is not a JsonValue (${reason})`,
+            this._peerWarnings.warn(
+              `RemoteCoreProxy: dropped update for ${describePeerValue(name)}: \`value\` is not a JsonValue (${reason})`,
             );
             break;
           }
         }
 
-        this._values[msg.name] = value;
+        this._values[name] = value;
         this._dispatchValue(eventName, value);
         break;
       }
       case "return": {
-        const pending = this._pending.get(msg.id);
-        if (!pending) {
-          this._logger.warn(`RemoteCoreProxy: received return for unknown request id "${msg.id}"`);
+        const id = envelope.id;
+        const pending = typeof id === "string" ? this._pending.get(id) : undefined;
+        if (typeof id !== "string" || !pending) {
+          this._peerWarnings.warn(`RemoteCoreProxy: received return for unknown request id ${describePeerValue(id)}`);
           break;
         }
-        this._pending.delete(msg.id);
+        this._pending.delete(id);
         pending.cleanup();
 
         // Same key-presence rule as `update`: an absent `value` key is a
         // return of `undefined` (§ Return envelope value field).
-        const value = Object.prototype.hasOwnProperty.call(msg, "value") ? msg.value : undefined;
+        const value = Object.prototype.hasOwnProperty.call(envelope, "value") ? envelope.value : undefined;
         if (value !== undefined) {
           // A `return` whose value is not a JsonValue is malformed, whichever
           // call it answers. It settles this one entry and nothing else: the
           // channel stays usable (§ Consumer-side malformed message handling;
-          // CONFORMANCE.md vector 24).
-          const reason = describeNonJsonValue(value, "value");
+          // CONFORMANCE.md vector 24). The nesting limit counts as for an
+          // `update`.
+          const reason = describeNonJsonValue(value, "value", this._maxDepth);
           if (reason !== null) {
-            this._logger.warn(
-              `RemoteCoreProxy: malformed return for request id "${msg.id}": \`value\` is not a JsonValue (${reason}); rejecting the call`,
+            this._peerWarnings.warn(
+              `RemoteCoreProxy: malformed return for request id ${describePeerValue(id)}: \`value\` is not a JsonValue (${reason}); rejecting the call`,
             );
             pending.reject(createCodedError(
               "WC_BINDABLE_PROTOCOL_ERROR",
@@ -1349,8 +1418,8 @@ export class RemoteCoreProxy extends EventTarget {
             break;
           }
           if (pending.kind === "set-ack") {
-            this._logger.warn(
-              `RemoteCoreProxy: received return payload for setWithAck request id "${msg.id}"; ignoring unexpected value`,
+            this._peerWarnings.warn(
+              `RemoteCoreProxy: received return payload for setWithAck request id ${describePeerValue(id)}; ignoring unexpected value`,
             );
           }
         }
@@ -1358,12 +1427,13 @@ export class RemoteCoreProxy extends EventTarget {
         break;
       }
       case "throw": {
-        const pending = this._pending.get(msg.id);
-        if (!pending) {
-          this._logger.warn(`RemoteCoreProxy: received throw for unknown request id "${msg.id}"`);
+        const id = envelope.id;
+        const pending = typeof id === "string" ? this._pending.get(id) : undefined;
+        if (typeof id !== "string" || !pending) {
+          this._peerWarnings.warn(`RemoteCoreProxy: received throw for unknown request id ${describePeerValue(id)}`);
           break;
         }
-        this._pending.delete(msg.id);
+        this._pending.delete(id);
         pending.cleanup();
 
         // A `throw` whose `error` is not an object with a string `name` and
@@ -1371,18 +1441,38 @@ export class RemoteCoreProxy extends EventTarget {
         // one entry, with an error built here, and leaves the channel alone
         // (§ Consumer-side malformed message handling; CONFORMANCE.md
         // vector 24). The payload goes to the log, not to the caller.
-        const inbound: unknown = msg.error;
+        const inbound: unknown = envelope.error;
         const problem = describeMalformedThrownError(inbound);
         if (problem !== null) {
-          this._logger.warn(
-            `RemoteCoreProxy: malformed throw for request id "${msg.id}": ${problem}; rejecting the call`,
+          this._peerWarnings.warn(
+            `RemoteCoreProxy: malformed throw for request id ${describePeerValue(id)}: ${problem}; rejecting the call`,
+            // The payload itself, as structured data for the log and not for the caller.
             inbound,
           );
           pending.reject(createMalformedThrowError(problem, inbound));
           break;
         }
-        pending.reject(reviveThrownError(inbound as RemoteSerializedError));
+        // A `cause` that is not a JsonValue is dropped, with a warning, and
+        // the rest of the error is surfaced (§ Consumer-side malformed message
+        // handling, the `error.cause` row).
+        let serialized = inbound as RemoteSerializedError;
+        if (serialized.cause !== undefined) {
+          const reason = describeNonJsonValue(serialized.cause, "error.cause", this._maxDepth);
+          if (reason !== null) {
+            this._peerWarnings.warn(
+              `RemoteCoreProxy: dropped the \`cause\` of the throw for request id ${describePeerValue(id)}: not a JsonValue (${reason})`,
+            );
+            serialized = withoutCause(serialized);
+          }
+        }
+        pending.reject(reviveThrownError(serialized));
         break;
+      }
+      default: {
+        // § Consumer-side malformed message handling: an envelope whose
+        // `type` this revision does not know is dropped with a warning. A
+        // later revision may add one, so the channel stays open.
+        this._peerWarnings.warn(`RemoteCoreProxy: ignored an inbound message of unknown type ${describePeerValue(type)}`);
       }
     }
   }
@@ -1461,6 +1551,17 @@ const handler: ProxyHandler<RemoteCoreProxy> = {
     throw new Error(`RemoteCoreProxy: cannot assign to undeclared property "${prop}"`);
   },
 };
+
+/** A fingerprint for a log line, cut to a fixed length: the remote one is peer data. */
+function describeFingerprint(fingerprint: DeclarationFingerprint): string {
+  let text: string;
+  try {
+    text = JSON.stringify(fingerprint) ?? "undefined";
+  } catch {
+    return "(not serializable)";
+  }
+  return text.length > 512 ? `${text.slice(0, 512)}… (${text.length} characters)` : text;
+}
 
 /** Synthetic event-name prefix used by proxy declarations. */
 const PROXY_EVENT_PREFIX = "@wc-bindable/remote:";

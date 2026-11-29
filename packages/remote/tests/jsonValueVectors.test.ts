@@ -505,14 +505,31 @@ describe("vector 41 — producer-side malformed / invalid inbound", () => {
     expect(core.accessorReads).toBe(0);
   });
 
-  it("does not depth-limit inbound values (the sender's limit is not negotiated)", () => {
+  it("applies maxDepth to what it receives: a deeper value is refused as a resource limit and never reaches the Core", () => {
     const core = new Core();
-    const { send, deliver } = recordingServer(core, { maxDepth: 2 });
+    const { send, deliver, logger } = recordingServer(core, { maxDepth: 2 });
     deliver({ type: "set", name: "x", value: [[[0]]], id: "deep" });
     deliver({ type: "cmd", name: "f", id: "deepArgs", args: [[[[0]]]] });
-    expect(core.applied).toEqual([[[[0]]]]);
-    expect(send).toHaveBeenCalledWith({ type: "return", id: "deep", value: undefined });
-    expect(send).toHaveBeenCalledWith({ type: "return", id: "deepArgs", value: 1 });
+    deliver({ type: "set", name: "x", value: [[[0]]] });
+
+    expect(core.applied).toEqual([]);
+    for (const id of ["deep", "deepArgs"]) {
+      expect(send).toHaveBeenCalledWith({
+        type: "throw",
+        id,
+        error: expect.objectContaining({ code: "WC_BINDABLE_INVALID_JSON_VALUE", message: expect.stringContaining("resource limit") }),
+      });
+    }
+    // The fire-and-forget one has no reply to carry the refusal.
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("resource limit"));
+  });
+
+  it("accepts a received value at the limit", () => {
+    const core = new Core();
+    const { send, deliver } = recordingServer(core, { maxDepth: 2 });
+    deliver({ type: "set", name: "x", value: [[0]], id: "atLimit" });
+    expect(core.applied).toEqual([[[0]]]);
+    expect(send).toHaveBeenCalledWith({ type: "return", id: "atLimit", value: undefined });
   });
 
   it("applies maxDepth to what it sends (return values)", () => {

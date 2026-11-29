@@ -264,14 +264,17 @@ function isArraySafely(value: unknown): boolean {
  * a dense plain array, and each argument gets the full `maxDepth` budget.
  * Never throws.
  */
+/** The reason {@link toJsonArguments} gives for an argument list that is not an array: a malformed envelope, not a bad value. */
+export const ARGS_NOT_AN_ARRAY = "args is not an array";
+
 export function toJsonArguments(args: unknown, maxDepth = DEFAULT_WIRE_MAX_DEPTH): JsonValueResult {
-  if (!isArraySafely(args)) return { ok: false, reason: "args is not an array", resourceLimit: false };
+  if (!isArraySafely(args)) return { ok: false, reason: ARGS_NOT_AN_ARRAY, resourceLimit: false };
   return run(args, "args", true, maxDepth, 1);
 }
 
 /** Validate-only counterpart of {@link toJsonArguments}, for receivers. */
 export function describeNonJsonArguments(args: unknown, maxDepth = Number.POSITIVE_INFINITY): string | null {
-  if (!isArraySafely(args)) return "args is not an array";
+  if (!isArraySafely(args)) return ARGS_NOT_AN_ARRAY;
   const result = run(args, "args", false, maxDepth, 1);
   return result.ok ? null : result.reason;
 }

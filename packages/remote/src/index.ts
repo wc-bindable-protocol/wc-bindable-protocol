@@ -1,6 +1,6 @@
 export { RemoteCoreProxy, createRemoteCoreProxy, PENDING_LIMIT_ERROR_CODE } from "./RemoteCoreProxy.js";
 export type { RemoteCoreProxyOptions } from "./RemoteCoreProxy.js";
-export { RemoteShellProxy } from "./RemoteShellProxy.js";
+export { RemoteShellProxy, SHELL_PENDING_LIMIT_ERROR_CODE } from "./RemoteShellProxy.js";
 export type { RemoteShellProxyOptions } from "./RemoteShellProxy.js";
 export { WebSocketClientTransport, WebSocketServerTransport } from "./transport/index.js";
 export type {
