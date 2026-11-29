@@ -162,6 +162,25 @@ with class accessors or fields: its members are present from the start.
 
 ## Spec & conformance
 
+- **For authors of a custom transport: nothing may be lost on the way to the
+  consumer**
+  ([#76](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/76)).
+  § Transport adapter contract gets invariant 8. For as long as a transport
+  has not reported a close, every server → client message reaches the
+  consumer, once and in order; a transport that cannot guarantee that across
+  an outage reports a close instead of masking it. The contract used to say
+  "1:1" in one place and "may be lost during a masked outage" in another. A
+  lost `update` leaves the proxy Active with a value the producer no longer
+  has, and nothing repairs it short of a re-sync. A message on its way to the
+  producer may still be lost during a masked outage, as documented for
+  fire-and-forget `set`. The bundled WebSocket transports mask nothing and
+  need no change. CONFORMANCE.md vector 53.
+- The lifecycle tables of SPEC-extensions.md get the rows a formal model
+  showed to be missing: a refused `sync` response leads from SyncProcessing
+  to TerminalFailure; the `sync` deadline is a way out of PreSync; a call made
+  in SyncProcessing or Reconnecting is queued and one made in TransientFailure
+  is sent; `dispose()` leads to Disposed from Constructed and Reconnecting
+  too. None of this changes what the reference implementation does.
 - SPEC-extensions.md says in so many words what the generated tests had to
   decide
   ([#75](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/75)):
@@ -244,6 +263,18 @@ with class accessors or fields: its members are present from the start.
 - `node scripts/check-model-power.mjs` puts 26 defects back into the source
   one at a time — the eight fixed since 0.11.0 among them — and expects those
   tests to fail. Each is caught on every seed tried.
+- **A model of the remote lifecycle, checked exhaustively**
+  ([#76](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/76)).
+  [formal/](formal/README.md) holds a [Quint](https://quint-lang.org) model of
+  a consumer-side proxy, a channel and a producer-side shell, written from the
+  spec's tables with their names. The TLC model checker explores every
+  interleaving within a small scope — three calls, one reconnect, a channel
+  that closes, loses a frame and delivers one malformed — and checks single
+  settlement, order and the wire baseline as a gate, and cache coherence. They
+  hold; the largest scope is 117 million states. Seven variants of the model,
+  each with one rule taken out, must fail the property that rule is there for,
+  and 22 witness states must be reachable. A CI job runs the default scopes on
+  every pull request.
 - `fast-check` is a new development dependency of the repository. No published
   package depends on it.
 

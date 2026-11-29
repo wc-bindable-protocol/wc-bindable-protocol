@@ -5,7 +5,7 @@
  * applier.
  *
  * Each `describe` implements one vector of CONFORMANCE.md — its Setup, Action
- * and Expected, in that order. Vectors: 9, 21, 22, 26, 49, 52, AP1, AP3. (AP2's
+ * and Expected, in that order. Vectors: 9, 21, 22, 26, 49, 52, 53, AP1, AP3. (AP2's
  * relay row needs an applier that can be handed `undefined`; the shell
  * cannot, so the row is tested on a composed shell in
  * packages/composite/tests/conformance.t2.test.ts.)
@@ -1402,5 +1402,113 @@ describe("vector 52: a declared property the Core does not have is in none of th
     expect(sync.undefinedProperties).toEqual(["unset"]);
     expect(sync.getterFailures).toEqual(["absent"]);
     expect(logger.error).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 53: nothing is lost on the way to the consumer — a transport delivers, or reports its close", () => {
+  /*
+   * The reference adapters satisfy the rule by having nothing to mask an
+   * outage with. One transport wraps one socket: while the socket is open
+   * every frame written to it is delivered, and when it is gone the adapter
+   * reports the close instead of carrying on over another connection. These
+   * tests check both halves, and what the rule is for: the consumer that was
+   * told about the close ends up holding what the producer holds.
+   */
+  class Counter extends EventTarget {
+    static wcBindable: WcBindableDeclaration = {
+      protocol: "wc-bindable",
+      version: 1,
+      properties: [{ name: "count", event: "count-changed" }],
+      inputs: [{ name: "step" }],
+    };
+    count = 0;
+    step = 1;
+    bump(): void {
+      this.count += this.step;
+      this.dispatchEvent(new CustomEvent("count-changed", { detail: this.count }));
+    }
+  }
+
+  const TERMINAL_FAILURE = "WC_BINDABLE_TERMINAL_FAILURE";
+  const countOf = (proxy: unknown): unknown => (proxy as { count: unknown }).count;
+  const codeThrownBy = (action: () => void): unknown => {
+    try {
+      action();
+    } catch (error) {
+      return (error as { code?: unknown }).code;
+    }
+    return undefined;
+  };
+
+  /** A shell for the Core on one end of a socket pair. */
+  function serve(core: Counter, options: { auto?: boolean } = {}) {
+    const pair = socketPair(options);
+    new RemoteShellProxy(core, pair.serverTransport, { logger: silentLogger() });
+    return pair;
+  }
+
+  it("vector 53: every update handed to the transport while it is up reaches the consumer, once and in order", async () => {
+    const core = new Counter();
+    const pair = serve(core);
+    const proxy = createRemoteCoreProxy(Counter.wcBindable, pair.clientTransport, { logger: silentLogger() });
+    const seen: unknown[] = [];
+    bind(proxy, (_name, value) => { seen.push(value); });
+    await flush();
+
+    for (let i = 0; i < 25; i++) core.bump();
+    await flush();
+
+    expect(seen).toEqual(Array.from({ length: 26 }, (_, n) => n));
+    expect(countOf(proxy)).toBe(core.count);
+    proxy.dispose();
+  });
+
+  it("vector 53: a connection that goes away with an update undelivered is reported as a close, not masked", () => {
+    const core = new Counter();
+    const pair = serve(core, { auto: false });
+    const proxy = createRemoteCoreProxy(Counter.wcBindable, pair.clientTransport, { logger: silentLogger() });
+    pair.deliverUp();
+    pair.deliverDown();
+    expect(countOf(proxy)).toBe(0);
+
+    // The update is written to the producer's socket, and the connection is
+    // gone before it arrives.
+    core.bump();
+    expect(pair.downstream().at(-1)).toEqual({ type: "update", name: "count", value: 1 });
+    pair.clientWs.emit("close");
+
+    // The consumer holds the value it last saw, and has been told that its
+    // transport is gone: it is in TerminalFailure, not in a state that looks
+    // up to date.
+    expect(countOf(proxy)).toBe(0);
+    expect(codeThrownBy(() => proxy.set("step", 2))).toBe(TERMINAL_FAILURE);
+    proxy.dispose();
+  });
+
+  it("vector 53: the sync response on the next transport brings the consumer up to date with what it missed", async () => {
+    const core = new Counter();
+    const first = serve(core, { auto: false });
+    const proxy = createRemoteCoreProxy(Counter.wcBindable, first.clientTransport, { logger: silentLogger() });
+    const seen: unknown[] = [];
+    bind(proxy, (_name, value) => { seen.push(value); });
+    first.deliverUp();
+    first.deliverDown();
+    core.bump();
+    first.clientWs.emit("close");
+    expect(seen).toEqual([0]);
+
+    const second = serve(core);
+    proxy.reconnect(second.clientTransport);
+    await flush();
+
+    expect(countOf(proxy)).toBe(1);
+    expect(seen).toEqual([0, 1]);
+    // And the stream is whole again from here on.
+    core.bump();
+    await flush();
+    expect(seen).toEqual([0, 1, 2]);
+    proxy.dispose();
   });
 });
