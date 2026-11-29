@@ -36,6 +36,14 @@ npm run test:integration --workspaces --if-present       # every suite, as CI ru
 
 The `core`, `alpine` and `composite` suites exist for one reason: **happy-dom does not implement custom element upgrade**, which is the platform behavior `syncOn: "define"` (and a composite element's handling of inputs written before it upgrades) is built on. Two divergences (verified against happy-dom 20.8.3) make the relevant cases untestable under vitest — an instance created before `customElements.define()` keeps `constructor === HTMLElement` forever even after `customElements.upgrade()`, and an element already in the document has its *node replaced* by `define()` rather than upgraded in place. The unit tests simulate the prototype swap, which pins our logic but not the platform's half of the contract; these suites cover the rest. Anything that depends on a real upgrade belongs here, not in `tests/*.test.ts`.
 
+The model check ([formal/](formal/README.md)) is a package of its own, outside the workspaces, and needs a JDK (17 or later):
+
+```bash
+cd formal && npm ci && node check.mjs   # about 4 minutes; --all adds the two large scopes, --traces prints counterexamples
+```
+
+It has a CI workflow of its own ([model-check.yml](.github/workflows/model-check.yml)) that runs only when `formal/` or that file changes. The model does not read the library's code, so nothing else can change its result, and a run takes seven to nine minutes on a runner.
+
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every pull request and on `main`: `npm ci --legacy-peer-deps`, `npm test` and `npm run build` on Node 22, 24 and 26, then every workspace's `test:integration` in Chromium. It starts from a clean checkout, which a local tree with a leftover `dist/` and `node_modules/` does not, so two things can pass locally and fail there:
 
 - **Build order.** Every package's tsconfig references `core` and takes its types from `packages/core/dist`. A package built before core fails with TS6305, which is why `npm run build` builds `@wc-bindable/core` first. Keep it that way if the script changes.
@@ -52,7 +60,7 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every pull req
 - **Protocol + adapters** — `core` defines the protocol contract; `react`, `vue`, `svelte`, `angular`, `solid`, `preact`, `alpine` are thin framework adapters that consume `bind()` to bridge component state into each framework's reactivity model. Adapters do not import each other.
 - **Remote** — `remote` re-implements the same Core/Shell boundary across a network (WebSocket or custom transport). It depends only on `@wc-bindable/core` and is itself transport-agnostic.
 
-`SPEC.md` is authoritative for the core protocol contract; [SPEC-extensions.md](SPEC-extensions.md) is authoritative for the input/command invocation surface, the wire format, and the composition profile (Extensions 1, 2, and 4; Extension 3 is informational). [COMPOSITE.md](COMPOSITE.md) is the non-authoritative companion design doc for Extension 4. [CONFORMANCE.md](CONFORMANCE.md) hosts runnable test vectors for all of them. [FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md) is a non-normative design note (in Japanese) on formal verification and model-based testing: which layers are worth it, the properties to check, and a five-step roadmap whose first three steps are 1.0 gates. `README.md` is the user-facing intro. Treat `ls packages/` as the source of truth for the published-package set if the README and disk ever drift.
+`SPEC.md` is authoritative for the core protocol contract; [SPEC-extensions.md](SPEC-extensions.md) is authoritative for the input/command invocation surface, the wire format, and the composition profile (Extensions 1, 2, and 4; Extension 3 is informational). [COMPOSITE.md](COMPOSITE.md) is the non-authoritative companion design doc for Extension 4. [CONFORMANCE.md](CONFORMANCE.md) hosts runnable test vectors for all of them. [FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md) is a non-normative design note (in Japanese) on formal verification and model-based testing: which layers are worth it, the properties to check, and a five-step roadmap whose first three steps are 1.0 gates. [formal/](formal/README.md) holds a Quint model of the remote lifecycle — consumer, channel and producer — and the script that model-checks it; a change to a lifecycle table of SPEC-extensions.md changes `formal/remote.qnt` in the same commit, and a new rule gets a scope in `formal/scopes.qnt` that takes it out and is expected to fail. `README.md` is the user-facing intro. Treat `ls packages/` as the source of truth for the published-package set if the README and disk ever drift.
 
 ### The core contract (≈60 LOC)
 

@@ -86,6 +86,7 @@ Compound shorthand: `{1O, 2}` means "Level 1 observer facet + Level 2"; `{3-cons
 | 50 | `timeoutMs` counts from the call | `{3-consumer}` and `{3-both}` | The deadline of `setWithAck` / `setWithAckOptions` / `invoke` / `invokeWithOptions` counts from the call, whether the call is then queued or sent. A call made with `timeoutMs: 100` before the `sync` response and sent 60 ms later rejects with `WC_BINDABLE_TIMEOUT` 100 ms after the call, not 160 ms after it, and a reply that arrives later is a late envelope. A call that reaches its deadline while queued is never sent. `timeoutMs: 0` means no deadline in both phases | [SPEC-extensions.md § AckOptions](SPEC-extensions.md#ackoptions) |
 | 51 | Caller order across queued and directly sent calls | `{3-consumer}` and `{3-both}` | An entry that waited in the pre-sync queue keeps its place in caller order after it has been sent: when the pending table is drained by a transport close or by `dispose()`, it rejects before a call made after it and sent directly. A `send` that throws while the queue is being replayed rejects the entries already sent and the entries still queued together, in caller order, and nothing further is sent | [SPEC-extensions.md § Pre-sync call state machine](SPEC-extensions.md#pre-sync-call-state-machine) + [§ Pending-call lifecycle](SPEC-extensions.md#pending-call-lifecycle-setwithack--setwithackoptions--invoke--invokewithoptions) |
 | 52 | A declared property the Core does not have | `{3-producer}` and `{3-both}` | A declared property for which `name in core` is `false` appears in none of `values`, `undefinedProperties` and `getterFailures` of a `sync` response, and is not logged as a failure. A later change event for it is forwarded as an `update`. A consumer therefore sees what a local `bind()` on the same Core sees. An `in` check that throws (a `has` trap) is a read failure: the name goes to `getterFailures` | [SPEC-extensions.md § Undefined enumeration](SPEC-extensions.md#undefined-enumeration) |
+| 53 | Nothing is lost on the way to the consumer | Any transport adapter packaged with `{3-consumer}` / `{3-producer}` / `{3-both}` | For as long as a transport has not reported a close, every server → client message handed to `send()` reaches the consumer's `onMessage`, once and in order. A transport that cannot guarantee that across an outage does not mask the outage: it reports a close. The consumer then enters TerminalFailure, keeps its last value, and is brought up to date by the `sync` response on the next transport. A message on its way to the producer MAY be lost during a masked outage (the at-most-once gap of fire-and-forget `set`) | [SPEC-extensions.md § Transport adapter contract](SPEC-extensions.md#transport-adapter-contract) invariant 8 |
 
 ## Known divergences in the reference implementation
 
@@ -2722,6 +2723,37 @@ class PartialCore extends EventTarget {
 **Variant — an `in` check that throws.** With a Core whose `has` trap throws for `"absent"`, the shell does not throw; `"absent"` is listed in `getterFailures` and the failure is logged, as for a getter that throws.
 
 **Spec reference.** [SPEC-extensions.md § Undefined enumeration](SPEC-extensions.md#undefined-enumeration) + [§ `getterFailures` semantics](SPEC-extensions.md#getterfailures-semantics).
+
+---
+
+### 53. Nothing is lost on the way to the consumer — a transport delivers, or reports its close
+
+**Setup.** A producer-side shell and a consumer-side proxy connected through the transport adapter under test, with a `bind()` subscriber on the proxy. The Core has one property, `count`, that it increments and announces:
+
+```javascript
+const seen = [];
+bind(proxy, (name, value) => seen.push(value));   // after the handshake: [0]
+```
+
+**Action and Expected — while the transport is up.** The Core increments `count` 25 times.
+- `seen` is `[0, 1, 2, …, 25]`: every `update` arrived, once and in order.
+- `proxy.count === core.count`.
+
+**Action and Expected — the connection goes away.** The Core increments `count` once more, and the connection is lost before that `update` is delivered.
+- The transport reports a close. The proxy is in TerminalFailure: `set` throws `WC_BINDABLE_TERMINAL_FAILURE`.
+- `proxy.count` is still the last value that arrived. The consumer is not left in Active with a value the producer no longer has.
+
+**Action and Expected — the next transport.** `proxy.reconnect(transport2)`, with a shell for the same Core at the other end.
+- After the `sync` response `proxy.count === core.count`, and `seen` ends with that value.
+- An increment after that is delivered as before.
+
+**What the vector forbids.** A transport that carries on over a new connection without reporting a close, having lost a server → client message in between. The consumer would stay Active, would not re-sync, and would read the old `count` until the Core changes it again. An adapter with a reconnect layer of its own satisfies the vector by replaying what was sent meanwhile, or by reporting the close.
+
+**How the reference adapters satisfy it.** By construction: one `WebSocketClientTransport` wraps one socket, and has no reconnect layer. While the socket is open every frame is delivered; when it is gone the adapter reports the close.
+
+**Not covered.** The other direction. A message on its way to the producer MAY be lost during an outage the transport masks; an acknowledged call that loses its message settles by its deadline.
+
+**Spec reference.** [SPEC-extensions.md § Transport adapter contract](SPEC-extensions.md#transport-adapter-contract) invariant 8.
 
 ---
 
