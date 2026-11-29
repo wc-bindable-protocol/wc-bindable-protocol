@@ -81,18 +81,6 @@ export interface WcBindableElement {
  */
 export const MIN_COMPATIBLE_VERSION = 1;
 
-/**
- * @deprecated v0.7.0 alias kept for source compatibility. Use
- * {@link MIN_COMPATIBLE_VERSION}. Scheduled for removal in v1.0.
- *
- * Historical note: this constant was originally intended to gate "the
- * highest protocol version this adapter understands", which the
- * forward-compatibility policy explicitly disallows. The check has always
- * been `decl.version >= MIN_COMPATIBLE_VERSION`, and `MIN_COMPATIBLE_VERSION`
- * is now pinned to the protocol-wide minimum (`1`).
- */
-export const SUPPORTED_PROTOCOL_VERSION = MIN_COMPATIBLE_VERSION;
-
 const DEFAULT_GETTER = (e: Event): unknown => (e as CustomEvent).detail;
 
 /**

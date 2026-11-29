@@ -17,7 +17,6 @@ export type {
   ServerMessage,
   RemoteSerializedError,
   RemoteRequestOptions,
-  RemoteInvokeOptions,
   RemoteCapabilities,
   DeclarationFingerprint,
 } from "./types.js";

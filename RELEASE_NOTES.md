@@ -3,6 +3,24 @@
 Changes since v0.12.0. The release commit sets the version and the package
 table.
 
+## Breaking: the APIs announced for removal in 1.0 are removed
+
+Each of these was marked deprecated, or documented as going away in 1.0, in an
+earlier release ([#46](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/46)).
+
+| Removed | Package | Use instead |
+|---|---|---|
+| `SUPPORTED_PROTOCOL_VERSION` | `@wc-bindable/core` | `MIN_COMPATIBLE_VERSION`. It is the same value, `1`. |
+| `invokeWithOptions(name, options, ...args)` | `@wc-bindable/remote` | `invokeWithOptions(name, args, options)`: the wire arguments as one array, the options last. `invokeWithOptions("save", { timeoutMs: 0 }, 1, 2)` becomes `invokeWithOptions("save", [1, 2], { timeoutMs: 0 })`. |
+| The `preSyncBehavior` option of `createRemoteCoreProxy`, with its `"eager"` mode | `@wc-bindable/remote` | Nothing: remove the option. Calls made before the `sync` response are held and sent in caller order once it has been processed, which was the default. |
+| The `RemoteInvokeOptions` type | `@wc-bindable/remote` | `RemoteRequestOptions`. It is the same type. |
+
+| What to check | Why |
+|---|---|
+| JavaScript that still calls `invokeWithOptions(name, options, ...args)`. TypeScript reports it at compile time. | The options object is now read as the argument array, and the call rejects with `WC_BINDABLE_INVALID_JSON_VALUE` ("args is not an array"). Nothing is sent. |
+| Code that passes `preSyncBehavior: "eager"`. | The option is ignored, so the calls are no longer on the wire before the `sync` response. A call made before the response now waits for it, bounded by `syncTimeoutMs`, and counts against `maxPreSyncQueue`. Nothing reaches a producer whose `sync` response the proxy refuses. |
+| Code that passes `preSyncBehavior: "queue"`. | Remove the option. The behavior is unchanged. |
+
 ## Spec & conformance
 
 - **What 1.0 promises, part by part**

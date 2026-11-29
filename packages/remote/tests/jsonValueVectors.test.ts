@@ -76,20 +76,18 @@ describe("vector 7 additions — consumer-side JsonValue gate", () => {
     ["1n", 1n],
     ["Array subclass", SubArray.from([1])],
   ];
-  for (const preSyncBehavior of ["eager", "queue"] as const) {
-    for (const synced of [false, true]) {
-      it(`rejects with INVALID_JSON_VALUE and sends nothing (${preSyncBehavior}, synced=${synced})`, async () => {
-        const { proxy, sent, sync } = recordingClient({ preSyncBehavior });
-        if (synced) sync();
-        const before = sent.length;
-        for (const [, value] of rejected) {
-          expect(() => proxy.set("x", value)).toThrow(expect.objectContaining(INVALID));
-          await expect(proxy.setWithAck("x", value)).rejects.toMatchObject(INVALID);
-          await expect(proxy.invoke("f", value)).rejects.toMatchObject(INVALID);
-        }
-        expect(sent.length).toBe(before);
-      });
-    }
+  for (const synced of [false, true]) {
+    it(`rejects with INVALID_JSON_VALUE and sends nothing (synced=${synced})`, async () => {
+      const { proxy, sent, sync } = recordingClient();
+      if (synced) sync();
+      const before = sent.length;
+      for (const [, value] of rejected) {
+        expect(() => proxy.set("x", value)).toThrow(expect.objectContaining(INVALID));
+        await expect(proxy.setWithAck("x", value)).rejects.toMatchObject(INVALID);
+        await expect(proxy.invoke("f", value)).rejects.toMatchObject(INVALID);
+      }
+      expect(sent.length).toBe(before);
+    });
   }
 
   it("rejects through the Proxy set trap", () => {
@@ -110,20 +108,18 @@ describe("vector 7 additions — consumer-side JsonValue gate", () => {
 });
 
 describe("vector 40 — an undefined input value is rejected and never sent", () => {
-  for (const preSyncBehavior of ["eager", "queue"] as const) {
-    for (const synced of [false, true]) {
-      it(`set / proxy.x throw, setWithAck rejects, no frames (${preSyncBehavior}, synced=${synced})`, async () => {
-        const { proxy, sent, sync } = recordingClient({ preSyncBehavior });
-        if (synced) sync();
-        const before = sent.length;
-        expect(() => proxy.set("x", undefined)).toThrow(expect.objectContaining(INVALID));
-        expect(() => proxy.set("x", undefined)).toThrow(/assign null to reset the input/);
-        expect(() => { proxy.x = undefined; }).toThrow(expect.objectContaining(INVALID));
-        await expect(proxy.setWithAck("x", undefined)).rejects.toMatchObject(INVALID);
-        await expect(proxy.setWithAckOptions("x", undefined, { timeoutMs: 0 })).rejects.toMatchObject(INVALID);
-        expect(sent.length).toBe(before);
-      });
-    }
+  for (const synced of [false, true]) {
+    it(`set / proxy.x throw, setWithAck rejects, no frames (synced=${synced})`, async () => {
+      const { proxy, sent, sync } = recordingClient();
+      if (synced) sync();
+      const before = sent.length;
+      expect(() => proxy.set("x", undefined)).toThrow(expect.objectContaining(INVALID));
+      expect(() => proxy.set("x", undefined)).toThrow(/assign null to reset the input/);
+      expect(() => { proxy.x = undefined; }).toThrow(expect.objectContaining(INVALID));
+      await expect(proxy.setWithAck("x", undefined)).rejects.toMatchObject(INVALID);
+      await expect(proxy.setWithAckOptions("x", undefined, { timeoutMs: 0 })).rejects.toMatchObject(INVALID);
+      expect(sent.length).toBe(before);
+    });
   }
 
   it("still applies name / dispose checks first", async () => {
@@ -184,7 +180,7 @@ describe("vector 40 — an undefined input value is rejected and never sent", ()
 
 describe("validate-and-copy — what is sent is what was validated", () => {
   it("a value mutated while queued pre-sync is sent as validated", async () => {
-    const { proxy, sent, sync, handler } = recordingClient({ preSyncBehavior: "queue" });
+    const { proxy, sent, sync, handler } = recordingClient();
     const value: Record<string, unknown> = { a: 1 };
     const args: unknown[] = [{ n: 1 }];
     const pendingSet = proxy.setWithAck("x", value);
@@ -277,7 +273,7 @@ describe("resource limits — maxDepth and the send-time serialization guard", (
       send: (msg) => { if (failNext && msg.type !== "sync") { failNext = false; throw new RangeError("Maximum call stack size exceeded"); } JSON.stringify(msg); },
       onMessage: (h) => { handler = h; },
     };
-    const proxy = createRemoteCoreProxy(decl, client, { logger: silent(), preSyncBehavior: "queue" });
+    const proxy = createRemoteCoreProxy(decl, client, { logger: silent() });
     const first = proxy.setWithAck("x", 1);
     const second = proxy.invoke("f");
     failNext = true;

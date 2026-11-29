@@ -282,21 +282,18 @@ describe.each(PAIRS)("interoperation with the published 0.10.0 — %s", (_label,
     expect(link.log.length).toBe(sent);
   });
 
-  // The current consumer holds calls until the sync response (`"queue"`, its
-  // default); 0.10.0 sent them at once by default (`"eager"`). 0.10.0's own
-  // `"queue"` mode did not hold a fire-and-forget `set`, which reordered it
-  // against the queued calls on the consumer itself, so only its default is
-  // run here.
-  const modes: Array<["queue" | "eager", number]> = consumerIsCurrent
-    ? [["queue", 1], ["eager", 4]]
-    : [["eager", 4]];
+  // The current consumer holds calls until the sync response; 0.10.0 sent
+  // them at once by default. 0.10.0's own `"queue"` mode did not hold a
+  // fire-and-forget `set`, which reordered it against the queued calls on the
+  // consumer itself, so its default is what runs here.
+  const sentBeforeTheResponse = consumerIsCurrent ? 1 : 4;
 
-  it.each(modes)("calls made before the sync response are applied in caller order (preSyncBehavior: %s)", async (preSyncBehavior, sentBeforeTheResponse) => {
+  it("calls made before the sync response are applied in caller order", async () => {
     const core = new Counter();
     const link = wire({ holdDown: true });
     const consumerLog = recordingLogger();
     new producer.RemoteShellProxy(core, link.server as never, { logger: recordingLogger().logger });
-    const proxy = consumer.createRemoteCoreProxy(declaration, link.client as never, { logger: consumerLog.logger, preSyncBehavior });
+    const proxy = consumer.createRemoteCoreProxy(declaration, link.client as never, { logger: consumerLog.logger });
     const sent = () => link.log.filter(([direction]) => direction === "up").map(([, message]) => String(message.type));
 
     // The sync response is on its way; these three are made before it lands.

@@ -57,9 +57,9 @@ describe("vector 44: consumer-side sync response timeout", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
-  describe.each(["queue", "eager"] as const)("preSyncBehavior: %s", (preSyncBehavior) => {
+  describe("calls made before the sync response", () => {
     it("rejects every call made before the sync response, in caller order, with WC_BINDABLE_PROTOCOL_ERROR", async () => {
-      const { proxy, dispose } = setup({ preSyncBehavior });
+      const { proxy, dispose } = setup();
       const order: string[] = [];
       // The first call's own 30 s timeout would fire at the same instant as
       // the sync deadline; the other two have no timeout of their own.
@@ -86,7 +86,7 @@ describe("vector 44: consumer-side sync response timeout", () => {
     });
 
     it("leaves the proxy in TerminalFailure: later calls fail with WC_BINDABLE_TERMINAL_FAILURE and send nothing", async () => {
-      const { proxy, sent } = setup({ preSyncBehavior });
+      const { proxy, sent } = setup();
       await vi.advanceTimersByTimeAsync(30_000);
       const sentBefore = sent.length;
 
@@ -149,7 +149,7 @@ describe("vector 44: consumer-side sync response timeout", () => {
   });
 
   it("lets a call's own shorter timeout win, without tearing the proxy down", async () => {
-    const { proxy, dispose } = setup({ preSyncBehavior: "queue" });
+    const { proxy, dispose } = setup();
     const order: string[] = [];
     const call = track(order, "invoke", proxy.invokeWithOptions("doFetch", [], { timeoutMs: 100 }));
 

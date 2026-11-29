@@ -135,8 +135,8 @@ module withoutSyncTimeout {
 }
 
 /// Calls are sent as they are made, before the `sync` response has been
-/// checked: the `preSyncBehavior: "eager"` the reference implementation
-/// still offers and documents as non-conformant.
+/// checked: what `preSyncBehavior: "eager"` did in the reference
+/// implementation until the option was removed for 1.0.
 module sendsBeforeBaseline {
   import remoteTypes.* from "./remote"
   import remote(

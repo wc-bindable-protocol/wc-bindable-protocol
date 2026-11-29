@@ -4,7 +4,6 @@ import {
   isWcBindable,
   getWcBindableDeclaration,
   MIN_COMPATIBLE_VERSION,
-  SUPPORTED_PROTOCOL_VERSION,
 } from "../src/index.js";
 import type { WcBindableDeclaration } from "../src/index.js";
 
@@ -50,10 +49,6 @@ describe("isWcBindable", () => {
       version: MIN_COMPATIBLE_VERSION + 1,
     });
     expect(isWcBindable(el)).toBe(true);
-  });
-
-  it("exposes SUPPORTED_PROTOCOL_VERSION as a deprecated alias for MIN_COMPATIBLE_VERSION", () => {
-    expect(SUPPORTED_PROTOCOL_VERSION).toBe(MIN_COMPATIBLE_VERSION);
   });
 
   it("pins MIN_COMPATIBLE_VERSION to 1 (the protocol-wide minimum, NOT adapter-specific)", () => {
