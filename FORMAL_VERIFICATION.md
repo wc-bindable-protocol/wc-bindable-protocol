@@ -13,7 +13,7 @@
 | ステップ | 内容 | 1.0 での扱い | Issue |
 |---|---|---|---|
 | Step 1 | Producer 側の状態機械とエラー優先順位の明文化 | ゲート（必須）— 実施済み | [#74](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/74) |
-| Step 2 | `fast-check` によるモデルベーステスト | ゲート（必須） | [#75](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/75) |
+| Step 2 | `fast-check` によるモデルベーステスト | ゲート（必須）— 実施済み | [#75](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/75) |
 | Step 3 | Layer 3（Remote）のモデル検査 | ゲート（スコープ固定） | [#76](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/76) |
 | Step 4 | Extension 4（Composition）の検証と T3 の事前設計検証 | 1.0 後（T3 の安定度は [#59](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/59) で決める） | — |
 | Step 5 | 適合ベクタの体系的補完と多言語ハーネス化 | 1.0 後 | — |
@@ -91,15 +91,22 @@ Coq や Lean などの高コストな定理証明器をいきなり導入する�
 - Consumer が「窓の外」で受け取ったメッセージの扱い（2 回目の `sync` 応答、`sync` 応答より先の `update`）と、`onClose` と `dispose()` の順序を確定した（[§ Remote proxy lifecycle](SPEC-extensions.md#remote-proxy-lifecycle)、vector 47・48）。
 - **このステップで得た教訓**: 状態遷移表の空欄を埋める作業だけで、適合する peer 同士で起きる不具合（`sync` 応答より先の `update`）が 1 件見つかった。表に「この状態でこのメッセージを受けたら」の行が無い箇所は、実装が何かをしていて、それが正しいとは限らない。Step 2 のオラクルと Step 3 のモデルは、この「全状態 × 全メッセージ」の表を機械的に埋めさせる手段である。
 
-### Step 2: `fast-check` による Model-Based Testing（1.0 ゲート、[#75](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/75)）
+### Step 2: `fast-check` による Model-Based Testing（1.0 ゲート、[#75](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/75)、実施済み）
 形式検証における最大のリスクは「抽象モデルは正しいが、TypeScript の実装コードがモデルと乖離している」ことである。v0.11.0 以降に解消した 11 件の乖離は、いずれもこのギャップに該当していた。
 
 - **実施内容**:
-  - Vitest テストスイートに **`fast-check`**（現行 4.11.0）のステートフル・モデルベーステスト（`fc.commands` / `fc.asyncModelRun`）を導入する。
+  - Vitest テストスイートに **`fast-check`**（現行 4.11.0）のステートフル・モデルベーステストを導入する。実施にあたっては `fc.commands` を使わず、操作をデータ（プレーンなレコード）の配列として生成し、モデルと実物の双方に解釈させる形にした。反例がそのまま読めるデータとして出力され、モデルとハーネスが同じレコードを読む。
   - Step 1 の状態遷移表を純粋な TypeScript のリファレンスオラクルとして実装する。実装のコードではなく仕様の表から書く。ランダムな操作列（`set`, `setWithAck`, `invoke`, `abort`, 時刻進行, 不正メッセージ受信, `disconnect`, `reconnect`, `dispose`）を**オラクル**と**実物の `RemoteCoreProxy` / `RemoteShellProxy`** の双方に適用して、各ステップのキャッシュ状態・`in` 判定・決着結果・`error.code` を突合する。
   - 併せて `toJsonValue` や `getWcBindableDeclaration` に対し、疎配列・循環参照・Symbol キー・例外を投げる Proxy trap 等をランダム生成するプロパティベーステストを追加する。
 - **メリット**: CI（`npm test`）で毎回多様なインターリーブを自動検証でき、失敗時は最小再現手順に自動縮小（Shrinking）される。
 - **検出力の確認**: v0.11.0 以降に解消した Remote の不具合 8 件（vector 6, 21, 23, 24, 25, 29, 32 と、再 `sync` の再通知漏れ）を 1 件ずつ元に戻し、スイートが落ちることを確かめる。生成器が到達できないものは理由とともに列挙する。実在した不具合が物差しになる。
+
+- **実施結果**（[packages/remote/tests/model/](packages/remote/tests/model/)、`modelBased.consumer.test.ts` / `modelBased.shell.test.ts`、および 2 つのプロパティベーステスト）:
+  - 実装の欠陥が 7 件見つかった。(1) `sync` 応答前にキューされた呼び出しの `timeoutMs` が、送信時に数え直されていた（vector 50）。(2) キューを経た呼び出しと直接送った呼び出しの reject 順が、`await` する側から見て逆転していた（vector 51）。(3) shell が `name in core` が `false` のプロパティを `undefinedProperties` に載せていた（既知の未解決項目。vector 52）。(4) shell が `name` が文字列でない `set` / `cmd` を「未宣言」として応答していた。(5) shell がオブジェクトでないメッセージで例外を投げていた。(6) 引数リストの検証関数が、取り消し済み Proxy で例外を投げていた。(7) キュー再送中に行われた呼び出しが、まだキューにある項目を追い越していた（これは修正の過程でコードを読んで見つけた）。
+  - **オラクル側の誤りも 2 件あった。** own な `value` キーが `undefined` を持つ `update` / `return` を、最初のモデルは「不正な封筒」と読んだが、CONFORMANCE.md の vector 25 は「キーがあれば `undefined` という値として扱う」と定めていた。仕様の 2 箇所が別の読みを許していたので、該当節に一文を足した。**モデルと実装が食い違ったとき、どちらが誤りかは仕様と適合ベクタを読み直すまで分からない。**
+  - **生成器の調整が検出力を決めた。** `fast-check` の配列は既定で平均 5 要素ほどにしかならず、最初の 16 000 系列は、手で書けば 4 操作で再現する (1) の欠陥を一度も引き当てなかった。`size: "max"` で系列を伸ばし、時刻の刻みを粗くして期限と重なりやすくし、応答の宛先を「返信待ちの呼び出し」に寄せた後は、既定の 500 系列で安定して検出する。**「緑である」ことは、欠陥を戻して落ちることを確かめるまで何も保証しない。**
+  - **検出力の確認**（`node scripts/check-model-power.mjs`）: 26 個の変異（上記の表の 8 件に対して 9 個、Step 1 で見つけた 3 件、今回の 6 件、その他の規則 8 件）を 1 つずつソースに戻すと、すべてのシードでスイートが落ちる。最初の実行では 2 個が弱かった（再同期の再通知漏れは 3 シード中 2、`dispose()` 後のタイマー残りは未検出）。全系列に購読者を 1 つ付け、タイマーと abort リスナの数を毎ステップ上限と照合するようにして解消した。生成器が到達できない欠陥は、表の 8 件の中にはなかった。
+  - **モデルが扱わないもの**: ログ出力（ほぼすべて SHOULD）、TransientFailure（proxy からは遅い transport と区別できない）、`preSyncBehavior: "eager"`（非適合と明記済み）、再入（`bind()` のコールバックや `send()` の中からの呼び出し）。再入は Step 3 のモデル検査でも扱いにくく、別途の課題として [TODO.md](TODO.md) に残した。
 
 ### Step 3: Layer 3（Remote）双方向プロトコルのモデル検査（1.0 ゲート、スコープ固定、[#76](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/76)）
 - **推奨ツール**: **[Quint](https://github.com/informalsystems/quint)**（TypeScript 風の構文で記述でき、内部で TLA+ のモデルチェッカを駆動可能）または **TLA+ (TLC)**。
