@@ -273,8 +273,8 @@ with class accessors or fields: its members are present from the start.
   settlement, order and the wire baseline as a gate, and cache coherence. They
   hold; the largest scope is 117 million states. Seven variants of the model,
   each with one rule taken out, must fail the property that rule is there for,
-  and 22 witness states must be reachable. A CI job runs the default scopes on
-  every pull request.
+  and 22 witness states must be reachable. A CI workflow runs the default
+  scopes whenever `formal/` changes.
 - `fast-check` is a new development dependency of the repository. No published
   package depends on it.
 

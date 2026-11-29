@@ -48,38 +48,6 @@ jobs:
       # files. It fails when a vector has no test named for it.
       - run: node scripts/check-conformance.mjs
 
-  model-check:
-    name: Model check (remote lifecycle)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: formal/package-lock.json
-      # The model checker (TLC) runs on a JVM.
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 21
-      # Quint downloads the checker, about 190 MB, on first use. The key
-      # carries the Quint version, which decides which checker it wants.
-      - uses: actions/cache@v6
-        with:
-          path: ~/.quint
-          key: quint-${{ runner.os }}-${{ hashFiles('formal/package-lock.json') }}
-      # formal/ is a package of its own, outside the workspaces: the library's
-      # install does not carry the model checker's tool chain.
-      - run: npm ci
-        working-directory: formal
-      # Every scope of the protocol as specified must hold, every scope with a
-      # rule taken out must fail the property named for it, and the witnesses
-      # must be reachable. See formal/README.md.
-      - run: node check.mjs
-        working-directory: formal
-
   integration:
     name: Integration tests (real browser)
     # Pinned: the locked Playwright (1.59.1) has no browser build for Ubuntu
