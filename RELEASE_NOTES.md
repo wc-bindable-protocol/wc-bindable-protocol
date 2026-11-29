@@ -1,7 +1,16 @@
-# Unreleased
+# v0.12.0
 
-Changes since v0.11.0. The release commit sets the version and the package
-table.
+Pre-1.0 minor release. It changes `@wc-bindable/remote` and
+`@wc-bindable/composite`. `core` and the framework adapters are unchanged
+and are released at the same version, as every release is.
+
+**`@wc-bindable/remote` changes behavior in many places. Read the two
+"Breaking" sections and the "What to check" tables before upgrading.** Since
+0.11.0 every conformance vector got a test, the spec's lifecycle tables were
+completed, and the package was tested against a reference model and
+model-checked. Each change below brings the package in line with
+SPEC-extensions.md, or with a rule that work added to it. Between two peers
+on 0.10 or later the wire format is unchanged.
 
 ## Breaking: a remote property that becomes `undefined` reaches `bind()` as `undefined`
 
@@ -9,8 +18,8 @@ table.
 used to receive `null` when the producer drove a property to `undefined`,
 while `proxy.<name>` read `undefined`. Both now agree on `undefined`
 (CONFORMANCE.md vector 6, the divergence the documents have listed since
-0.7). It applies to an `update` without a `value` key, to a name listed in
-`undefinedProperties`, and to the legacy revert of a name a `sync` omits.
+0.7). It applies to an `update` without a `value` key and to a name listed in
+`undefinedProperties`.
 
 | What to check | Why |
 |---|---|
@@ -101,13 +110,12 @@ arrives after `reconnect()`:
 
 | Change | Before |
 |---|---|
-| A property the new `sync` leaves out of `values`, `undefinedProperties` and `getterFailures` is removed from the cache: it reads `undefined` and is no longer `in` the proxy. No event is dispatched (vector 29). This applies when the producer advertises the `undefinedProperties` capability. | The property kept the value the previous producer had sent. |
+| A property the new `sync` leaves out of `values`, `undefinedProperties` and `getterFailures` is removed from the cache: it reads `undefined` and is no longer `in` the proxy. No event is dispatched (vector 29). | The property kept the value the previous producer had sent. |
 | Every property a `sync` reports is notified to `bind()` again, a property listed in `undefinedProperties` included, whether or not the value changed. | A property that was `undefined` before and after was not notified. |
 
-The bundled shell lists every declared property in one of the three places, so
-the first row is reached only when the producer's declaration lacks a property
-the consumer declares — in practice, after reconnecting to a different version
-of the producer.
+The first row is reached when the producer no longer has a property the
+consumer has cached: after reconnecting to a producer whose declaration lacks
+it, or whose Core does not define the member.
 
 ### Lifecycle rules that were undefined, or not followed
 
@@ -244,6 +252,19 @@ with class accessors or fields: its members are present from the start.
 
 ## Tests
 
+- **CI.** Every pull request and `main` run the unit tests and the build on
+  Node 22, 24 and 26, the real-browser integration suites, a check that every
+  conformance vector has a test, and a check that the packages are in
+  lockstep
+  ([#52](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/52)).
+- **A named test for every conformance vector**
+  ([#53](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/53)).
+  Of 111 vectors, 91 are implemented by a test that carries the vector's id in
+  its title, and 20 do not apply to the reference implementation and are
+  listed with the reason. `node scripts/check-conformance.mjs` fails when a
+  vector has no test.
+- **Interoperation with 0.10.0** is tested against the published package, in
+  both directions.
 - **Generated sequences against a reference model**
   ([#75](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/75)).
   Two reference models, written from the state tables of SPEC-extensions.md
@@ -277,6 +298,33 @@ with class accessors or fields: its members are present from the start.
   scopes whenever `formal/` changes.
 - `fast-check` is a new development dependency of the repository. No published
   package depends on it.
+
+## Packages
+
+| Package | Version |
+|---------|---------|
+| `@wc-bindable/core` | 0.12.0 |
+| `@wc-bindable/react` | 0.12.0 |
+| `@wc-bindable/vue` | 0.12.0 |
+| `@wc-bindable/angular` | 0.12.0 |
+| `@wc-bindable/svelte` | 0.12.0 |
+| `@wc-bindable/alpine` | 0.12.0 |
+| `@wc-bindable/lit` | 0.12.0 |
+| `@wc-bindable/marko` | 0.12.0 |
+| `@wc-bindable/mithril` | 0.12.0 |
+| `@wc-bindable/preact` | 0.12.0 |
+| `@wc-bindable/qwik` | 0.12.0 |
+| `@wc-bindable/riot` | 0.12.0 |
+| `@wc-bindable/solid` | 0.12.0 |
+| `@wc-bindable/stencil` | 0.12.0 |
+| `@wc-bindable/vanjs` | 0.12.0 |
+| `@wc-bindable/mobx` | 0.12.0 |
+| `@wc-bindable/rxjs` | 0.12.0 |
+| `@wc-bindable/signals` | 0.12.0 |
+| `@wc-bindable/composite` | 0.12.0 |
+| `@wc-bindable/remote` | 0.12.0 |
+
+---
 
 # v0.11.0
 
