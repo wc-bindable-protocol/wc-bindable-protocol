@@ -1,0 +1,13 @@
+{
+  "name": "wc-bindable-formal",
+  "private": true,
+  "description": "A model of the remote lifecycle of the wc-bindable protocol, and the script that checks it",
+  "type": "module",
+  "scripts": {
+    "check": "node check.mjs",
+    "typecheck": "quint typecheck scopes.qnt"
+  },
+  "devDependencies": {
+    "@informalsystems/quint": "0.35.0"
+  }
+}

@@ -14,7 +14,7 @@
 |---|---|---|---|
 | Step 1 | Producer 側の状態機械とエラー優先順位の明文化 | ゲート（必須）— 実施済み | [#74](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/74) |
 | Step 2 | `fast-check` によるモデルベーステスト | ゲート（必須）— 実施済み | [#75](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/75) |
-| Step 3 | Layer 3（Remote）のモデル検査 | ゲート（スコープ固定） | [#76](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/76) |
+| Step 3 | Layer 3（Remote）のモデル検査 | ゲート（スコープ固定）— 実施済み | [#76](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/76) |
 | Step 4 | Extension 4（Composition）の検証と T3 の事前設計検証 | 1.0 後（T3 の安定度は [#59](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/59) で決める） | — |
 | Step 5 | 適合ベクタの体系的補完と多言語ハーネス化 | 1.0 後 | — |
 
@@ -108,7 +108,7 @@ Coq や Lean などの高コストな定理証明器をいきなり導入する�
   - **検出力の確認**（`node scripts/check-model-power.mjs`）: 26 個の変異（上記の表の 8 件に対して 9 個、Step 1 で見つけた 3 件、今回の 6 件、その他の規則 8 件）を 1 つずつソースに戻すと、すべてのシードでスイートが落ちる。最初の実行では 2 個が弱かった（再同期の再通知漏れは 3 シード中 2、`dispose()` 後のタイマー残りは未検出）。全系列に購読者を 1 つ付け、タイマーと abort リスナの数を毎ステップ上限と照合するようにして解消した。生成器が到達できない欠陥は、表の 8 件の中にはなかった。
   - **モデルが扱わないもの**: ログ出力（ほぼすべて SHOULD）、TransientFailure（proxy からは遅い transport と区別できない）、`preSyncBehavior: "eager"`（非適合と明記済み）、再入（`bind()` のコールバックや `send()` の中からの呼び出し）。再入は Step 3 のモデル検査でも扱いにくく、別途の課題として [TODO.md](TODO.md) に残した。
 
-### Step 3: Layer 3（Remote）双方向プロトコルのモデル検査（1.0 ゲート、スコープ固定、[#76](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/76)）
+### Step 3: Layer 3（Remote）双方向プロトコルのモデル検査（1.0 ゲート、スコープ固定、[#76](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/76)、実施済み）
 - **推奨ツール**: **[Quint](https://github.com/informalsystems/quint)**（TypeScript 風の構文で記述でき、内部で TLA+ のモデルチェッカを駆動可能）または **TLA+ (TLC)**。
 - **実施内容**:
   - `Consumer (RemoteCoreProxy)` + `Channel (FIFO / 切断 / フレーム破棄 / 不正フレーム注入)` + `Producer (RemoteShellProxy)` を 1 つの並行システムとしてモデル化する。
@@ -116,6 +116,14 @@ Coq や Lean などの高コストな定理証明器をいきなり導入する�
   - 状態名と遷移名は仕様の表と一致させ、Step 2 のオラクルとも揃える。
 - **期待成果**: 競合条件（`onClose` vs `dispose`、タイムアウト直後の遅延 `return`/`throw`、2 回目の `sync` 応答など）における未定義動作の洗い出しと仕様確定。反例が出た場合は、仕様を直すか、意図した挙動として理由とともに記録する。
 - **Liveness の扱い**: 性質 1 は Liveness を含む。選んだツールがこのスコープで検査できるかを最初に確認する。できない場合は、期限を明示した Safety（「最後の期限が発火した後、Pending の呼び出しは無い」）として書き直す。
+
+- **実施結果**（[formal/](formal/README.md)）:
+  - **ツール**: Quint 0.35.0 の `verify --backend tlc`。TLC は状態を明示的に全探索するので「スコープ内のすべてのインターリーブ」と言い切れ、公平性を仮定した Liveness もそのまま検査できた。そのため性質 1 は「期限を明示した Safety」に書き直さず、時相論理のまま検査している（Safety 側の言い換え `openCallsAreCovered` も併せて検査する）。
+  - **結果**: スコープ内で性質 1・2・3 が成立した。既定の実行は 4 スコープで約 4 分（CI のジョブ）。全部を一度に探索する最大スコープは 1 億 1,742 万状態で、手元で約 6 分かかる。
+  - **見つかったもの**: 仕様の不整合が 1 件と、状態遷移表の欠落が 3 件。(1) transport の契約は「`send()` と `onMessage` は 1:1」と言い、Extension 1 は「隠された障害の間はメッセージが失われうる」と言っていた。モデルで consumer 向きの `update` を 1 つ失わせると、proxy は Active のまま古い値を持ち続け、プロトコルの中にそれを直す手段がない。契約に不変条件 8（consumer 向きは失わない。保証できない transport は close を報告する）を足し、vector 53 を追加した。(2) `sync` 応答が拒否されたときの遷移（SyncProcessing → TerminalFailure）が表になかった。(3) SyncProcessing・Reconnecting・TransientFailure の間に行われた呼び出しの行き先が表になかった。(4) Constructed と Reconnecting から Disposed への遷移が表になかった。実装の不具合は見つかっていない（実装は検査対象ではない）。
+  - **モデルの検出力**: 規則を 1 つ外した変種を 7 つ用意し、対応する性質が破れることを毎回確かめる（`sync` の期限なし＝ vector 44 の不具合、`sync` 前の `update` を適用＝ #74 の不具合、再 `sync` で消えたプロパティを残す＝ vector 29 の不具合、など）。あわせて 22 個の到達性の証人で、不変条件が「興味のある状態に届かないから成立しているだけ」でないことを確かめる。Step 2 の検出力チェックと同じ考え方である。
+  - **この作業で得た教訓**: (a) 観測用の変数が状態数を決める。送信ログや配信回数のような履歴をそのまま状態に持たせると、同じスコープが 7,960 万状態になった。「規則が破られたか」だけを記録するモニタに置き換えると 475 万状態に減り、指定スコープ（呼び出し 3 件）が数秒で終わるようになった。(b) モデルの規模は見積もりの 4 倍（コメント込みで約 970 行）になった。3 者の状態に加えて、モニタと「規則を外すスイッチ」が要るためである。(c) 「proxy が静止したとき Core と同じ値を持つ」という収束性は 3 者が揃って初めて言える性質で、片側ずつ検査する Step 2 では扱えない。consumer の「`sync` 前の `update` は捨てる」と producer の「スナップショット構築中の `update` は溜める」の両方があって成り立ち、どちらを外しても破れる。
+  - **1.0 後の拡張**: 1.0 まではこのまま CI で回す。拡張するのは、再入（`bind()` のコールバックや `send()` の中からの呼び出し）が問題になったとき、または Extension 4 の T3 に参照実装ができたとき（[#59](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/59)）。Core の `bind()` と遅延 `syncOn` は対象にしない（当事者が 1 つでチャネルがなく、状態はテストで列挙済み）。
 
 ### Step 4: Extension 4（Composition）のグラフ制約検証と T3 の事前設計検証（1.0 後）
 - **推奨ツール**: グラフ構造・名前衝突規則には **Alloy 6**、T3 の非同期ライフサイクルには **Step 3 の Quint / TLA+ モデルの拡張**。
@@ -137,11 +145,11 @@ Coq や Lean などの高コストな定理証明器をいきなり導入する�
 1. **対象**: `@wc-bindable/remote` の `Constructed → PreSync → SyncProcessing → Active → TerminalFailure → Reconnecting → Disposed` 遷移と、1 個の `input` / 1 個の `command` に対する pending エントリ管理。
 2. **成果物**:
    - `packages/remote/tests/` 配下での `fast-check` によるステートフル Model-Based Testing と、TypeScript のリファレンスオラクル（Step 2）
-   - Quint（または TLA+）による約 150〜250 行の双方向プロトコルモデルと、No-Hung-Promise / Ordering / Baseline-Gate の検査スクリプト（Step 3）
+   - Quint（または TLA+）による約 150〜250 行の双方向プロトコルモデルと、No-Hung-Promise / Ordering / Baseline-Gate の検査スクリプト（Step 3。実際のモデルはコメント込みで約 970 行になった）
 3. **合格基準**:
    - モデルベーステストは `main` で通り、v0.11.0 以降に解消した Remote の不具合を 1 件ずつ元に戻すと落ちる。
    - モデル検査は、スコープ内で § 3 の性質 1・2・3 が成り立つか、反例がすべて解消または記録されている。
 4. **ツールの前提**:
    - `fast-check` は npm の開発依存として追加するだけで足りる。
-   - Quint は npm パッケージ（現行 0.35.0、Node 18 以上）で、シミュレータは JVM なしで動く。一方、Quint が駆動するチェッカや TLC による全状態探索は JVM 上で動く。開発に使っているマシンには Java が入っていないため、網羅探索は CI のジョブで実行する前提になる。これは Step 3 の最初に確認する。
-5. **拡張の判断**: 上記が終わった段階で、Extension 4（T3 含む）および Core の遅延 `syncOn` モデルへ拡張するかを決める（Step 4・Step 5）。
+   - Quint は npm パッケージ（現行 0.35.0、Node 18 以上）で、シミュレータは JVM なしで動く。一方、Quint が駆動するチェッカや TLC による全状態探索は JVM 上で動く。Step 3 の最初に確認した結果: JDK 21 を入れた開発機と CI の専用ジョブの両方で、TLC による全状態探索が動く。
+5. **拡張の判断**: 上記が終わった段階で、Extension 4（T3 含む）および Core の遅延 `syncOn` モデルへ拡張するかを決める（Step 4・Step 5）。→ 決めた内容は Step 3 の実施結果と [formal/README.md](formal/README.md) に記録した。

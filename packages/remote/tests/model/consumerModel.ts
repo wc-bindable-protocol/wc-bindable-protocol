@@ -58,14 +58,23 @@ export type Outcome =
   /** `name` and `message` are given only where the spec pins them. */
   | { state: "rejected"; code: string | undefined; name?: string; message?: string };
 
-/** § Remote proxy lifecycle. Constructed, SyncProcessing and Reconnecting last no longer than one step. */
+/**
+ * § Remote proxy lifecycle, with the names of its table. Constructed,
+ * SyncProcessing and Reconnecting last no longer than one step here, and
+ * TransientFailure cannot be told from Active; the model in formal/ has all
+ * eight.
+ */
 export type Lifecycle = "PreSync" | "Active" | "TerminalFailure" | "Disposed";
+
+/** § Pending-call lifecycle, with the names of its table. Created lasts no longer than the call. */
+export type Phase = "Queued" | "Sent" | "Resolved" | "Rejected" | "Aborted" | "TimedOut";
+
+const isOpen = (call: { phase: Phase }): boolean => call.phase === "Queued" || call.phase === "Sent";
 
 interface ModelCall {
   index: number;
   kind: "set-ack" | "invoke";
-  /** § Pending-call lifecycle: Queued, Sent, or one of the terminal states. */
-  phase: "queued" | "sent" | "settled";
+  phase: Phase;
   outcome: Outcome;
   wire: Outbound | null;
   signal: number | null;
@@ -177,7 +186,7 @@ export class ConsumerModel {
 
   private rejectEveryPending(code: string): void {
     for (const call of this.calls) {
-      if (call.phase !== "settled") this.settle(call, { state: "rejected", code });
+      if (isOpen(call)) this.settle(call, "Rejected", { state: "rejected", code });
     }
   }
 
@@ -216,14 +225,15 @@ export class ConsumerModel {
     const call: ModelCall = {
       index: this.calls.length,
       kind,
-      phase: "queued",
+      phase: "Queued",
       outcome: { state: "pending" },
       wire: null,
       signal,
     };
     this.calls.push(call);
     const reject = (code: string, errorName?: string): number => {
-      this.settle(call, errorName === undefined ? { state: "rejected", code } : { state: "rejected", code, name: errorName });
+      // Created → Rejected: a call-site check failed.
+      this.settle(call, "Rejected", errorName === undefined ? { state: "rejected", code } : { state: "rejected", code, name: errorName });
       return call.index;
     };
 
@@ -258,8 +268,8 @@ export class ConsumerModel {
     const ms = timeout.k === "omitted" ? this.config.defaultTimeoutMs : timeout.ms;
     if (ms !== 0) {
       this.arm(ms, () => {
-        if (call.phase !== "settled") {
-          this.settle(call, { state: "rejected", code: "WC_BINDABLE_TIMEOUT", name: "TimeoutError" });
+        if (isOpen(call)) {
+          this.settle(call, "TimedOut", { state: "rejected", code: "WC_BINDABLE_TIMEOUT", name: "TimeoutError" });
         }
       }).call = call;
     }
@@ -270,7 +280,7 @@ export class ConsumerModel {
     } else {
       // Created → Sent. The entry is in the pending table before the send, so
       // a `send` that throws settles it with the rest.
-      call.phase = "sent";
+      call.phase = "Sent";
       this.send(call.wire);
     }
     return call.index;
@@ -281,15 +291,15 @@ export class ConsumerModel {
     if (this.signals[signal]) return;
     this.signals[signal] = true;
     for (const call of this.calls) {
-      if (call.signal === signal && call.phase !== "settled") {
-        this.settle(call, { state: "rejected", code: "WC_BINDABLE_ABORTED", name: "AbortError" });
+      if (call.signal === signal && isOpen(call)) {
+        this.settle(call, "Aborted", { state: "rejected", code: "WC_BINDABLE_ABORTED", name: "AbortError" });
       }
     }
   }
 
   /** A terminal transition of § Pending-call lifecycle; the entry leaves the queue or the pending table. */
-  private settle(call: ModelCall, outcome: Outcome): void {
-    call.phase = "settled";
+  private settle(call: ModelCall, phase: "Resolved" | "Rejected" | "Aborted" | "TimedOut", outcome: Outcome): void {
+    call.phase = phase;
     call.outcome = outcome;
     this.settled.push(call.index);
     this.queue = this.queue.filter((entry) => entry.kind !== "call" || entry.call !== call);
@@ -425,7 +435,7 @@ export class ConsumerModel {
       if (entry.kind === "set") {
         this.send(entry.message);
       } else {
-        entry.call.phase = "sent";
+        entry.call.phase = "Sent";
         this.send(entry.call.wire!);
       }
     }
@@ -453,7 +463,7 @@ export class ConsumerModel {
     // The runner has turned a `pending` target into the call it picked.
     if (target.k !== "call") return undefined;
     const call = this.calls[target.call];
-    return call !== undefined && call.phase === "sent" ? call : undefined;
+    return call !== undefined && call.phase === "Sent" ? call : undefined;
   }
 
   private onReturn(target: TargetSpec, value: InboundValue): void {
@@ -463,13 +473,13 @@ export class ConsumerModel {
     if (!call) return;
     // Malformed `return`: the entry is rejected, not resolved.
     if (value.k === "bad") {
-      this.settle(call, { state: "rejected", code: "WC_BINDABLE_PROTOCOL_ERROR" });
+      this.settle(call, "Rejected", { state: "rejected", code: "WC_BINDABLE_PROTOCOL_ERROR" });
       return;
     }
     // § Return envelope value field: `setWithAck` resolves with `undefined`
     // whatever `value` holds; `invoke` with the own `value`, or `undefined`.
     const resolved = call.kind === "invoke" && value.k === "json" ? value.v : undefined;
-    this.settle(call, { state: "resolved", value: resolved });
+    this.settle(call, "Resolved", { state: "resolved", value: resolved });
   }
 
   private onThrow(target: TargetSpec, error: ErrorSpec): void {
@@ -477,14 +487,14 @@ export class ConsumerModel {
     if (!call) return;
     // Malformed `throw`: rejected with an error the proxy builds itself.
     if (error.k !== "ok") {
-      this.settle(call, { state: "rejected", code: "WC_BINDABLE_PROTOCOL_ERROR" });
+      this.settle(call, "Rejected", { state: "rejected", code: "WC_BINDABLE_PROTOCOL_ERROR" });
       return;
     }
     // § Error envelope: `name`, `message` and `code` pass through, except a
     // consumer-only code. A `cause` that is not a JsonValue is dropped and
     // the rest of the error still rejects the entry.
     const code = error.code === null ? undefined : CONSUMER_ONLY_CODES.has(error.code) ? "WC_BINDABLE_REMOTE_THROW" : error.code;
-    this.settle(call, { state: "rejected", code, name: error.name, message: error.message });
+    this.settle(call, "Rejected", { state: "rejected", code, name: error.name, message: error.message });
   }
 
   // --- bind() -------------------------------------------------------------
@@ -516,7 +526,7 @@ export class ConsumerModel {
 
   /** Calls in the `id → pending` table: sent, and awaiting a reply. */
   sentCalls(): number[] {
-    return this.calls.filter((call) => call.phase === "sent").map((call) => call.index);
+    return this.calls.filter((call) => call.phase === "Sent").map((call) => call.index);
   }
 
   /**
@@ -525,16 +535,16 @@ export class ConsumerModel {
    * timer beyond these.
    */
   liveDeadlines(): number {
-    return this.timers.filter((timer) => !timer.cancelled && (!timer.call || timer.call.phase !== "settled")).length;
+    return this.timers.filter((timer) => !timer.cancelled && (!timer.call || isOpen(timer.call))).length;
   }
 
   /** Unsettled calls that carry a signal: the only ones that need a listener on it. */
   callsListeningForAbort(): number {
-    return this.calls.filter((call) => call.signal !== null && call.phase !== "settled").length;
+    return this.calls.filter((call) => call.signal !== null && isOpen(call)).length;
   }
 
   /** Calls that have not settled. */
   pendingCalls(): number[] {
-    return this.calls.filter((call) => call.phase !== "settled").map((call) => call.index);
+    return this.calls.filter((call) => isOpen(call)).map((call) => call.index);
   }
 }
