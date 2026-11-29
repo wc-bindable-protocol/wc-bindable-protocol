@@ -5,18 +5,19 @@
  * applier.
  *
  * Each `describe` implements one vector of CONFORMANCE.md — its Setup, Action
- * and Expected, in that order. Vectors: 9, 21, 22, 26, 49, AP1, AP3. (AP2's
+ * and Expected, in that order. Vectors: 9, 21, 22, 26, 49, 52, AP1, AP3. (AP2's
  * relay row needs an applier that can be handed `undefined`; the shell
  * cannot, so the row is tested on a composed shell in
  * packages/composite/tests/conformance.t2.test.ts.)
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bind, type WcBindableDeclaration } from "@wc-bindable/core";
 import { createRemoteCoreProxy } from "../src/RemoteCoreProxy.js";
 import { RemoteShellProxy, type RemoteShellProxyOptions } from "../src/RemoteShellProxy.js";
 import type { ClientMessage, ServerMessage, ServerTransport } from "../src/types.js";
 import { WebSocketClientTransport } from "../src/transport/WebSocketClientTransport.js";
 import { WebSocketServerTransport, type WebSocketLike } from "../src/transport/WebSocketServerTransport.js";
-import { MockBrowserWebSocket, flush } from "./_helpers.js";
+import { MockBrowserWebSocket, createSyncTransportPair, flush } from "./_helpers.js";
 
 const silentLogger = () => ({ warn: vi.fn(), error: vi.fn() });
 
@@ -1307,5 +1308,99 @@ describe("vector 49: the producer-side shell's lifecycle — Active, BuildingSyn
       expect(logger.warn).not.toHaveBeenCalled();
       expect(transport.repliesTo("dup")).toEqual([]);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 52: a declared property the Core does not have is in none of the snapshot's lists", () => {
+  /** `present` holds a value, `unset` holds `undefined`, and there is no member named `absent`. */
+  class PartialCore extends EventTarget {
+    static wcBindable: WcBindableDeclaration = {
+      protocol: "wc-bindable",
+      version: 1,
+      properties: [
+        { name: "present", event: "present-changed" },
+        { name: "unset", event: "unset-changed" },
+        { name: "absent", event: "absent-changed" },
+      ],
+    };
+    present = 1;
+    unset: unknown = undefined;
+  }
+
+  type Sync = Extract<ServerMessage, { type: "sync" }>;
+
+  it("vector 52: `name in core` is false — the name is in neither `values` nor `undefinedProperties` nor `getterFailures`", () => {
+    const core = new PartialCore();
+    expect("unset" in core).toBe(true);
+    expect("absent" in core).toBe(false);
+    const { transport, logger } = recordingShell(core);
+
+    transport.emitInbound({ type: "sync" });
+
+    const sync = transport.sentMessages[0] as Sync;
+    expect(sync.values).toEqual({ present: 1 });
+    expect(sync.undefinedProperties).toEqual(["unset"]);
+    expect(sync.getterFailures ?? []).toEqual([]);
+    // Not a failure either: nothing is logged for it.
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("vector 52: a later change event for that property is forwarded as an `update`", () => {
+    const core = new PartialCore();
+    const { transport } = activeShell(core);
+
+    core.dispatchEvent(new CustomEvent("absent-changed", { detail: 5 }));
+
+    expect(transport.sentMessages).toEqual([{ type: "update", name: "absent", value: 5 }]);
+  });
+
+  it("vector 52: a consumer sees what a local bind() on the same Core sees", () => {
+    const core = new PartialCore();
+    const local: Array<[string, unknown]> = [];
+    bind(core, (name, value) => { local.push([name, value]); });
+
+    const { client, server } = createSyncTransportPair();
+    new RemoteShellProxy(core, server, { logger: silentLogger() });
+    const proxy = createRemoteCoreProxy(PartialCore.wcBindable, client, { logger: silentLogger() });
+    const remote: Array<[string, unknown]> = [];
+    bind(proxy, (name, value) => { remote.push([name, value]); });
+
+    // The handshake has completed: the pair delivers synchronously.
+    expect("absent" in proxy).toBe(false);
+    expect(remote).toEqual([["present", 1], ["unset", undefined]]);
+    expect(remote).toEqual(local);
+
+    core.dispatchEvent(new CustomEvent("absent-changed", { detail: 5 }));
+    expect("absent" in proxy).toBe(true);
+    expect(remote.at(-1)).toEqual(["absent", 5]);
+    expect(local.at(-1)).toEqual(["absent", 5]);
+  });
+
+  it("vector 52: a `has` trap that throws is a read failure, not an absence", () => {
+    const target = new PartialCore();
+    // EventTarget methods need the real instance as their receiver.
+    const core = new Proxy(target, {
+      has(inner, key) {
+        if (key === "absent") throw new Error("has trap");
+        return Reflect.has(inner, key);
+      },
+      get(inner, key) {
+        const value = Reflect.get(inner, key) as unknown;
+        const isListenerMethod = key === "addEventListener" || key === "removeEventListener";
+        return isListenerMethod ? (value as (...args: unknown[]) => unknown).bind(inner) : value;
+      },
+    });
+    const { transport, logger } = recordingShell(core);
+
+    expect(() => transport.emitInbound({ type: "sync" })).not.toThrow();
+
+    const sync = transport.sentMessages[0] as Sync;
+    expect(sync.values).toEqual({ present: 1 });
+    expect(sync.undefinedProperties).toEqual(["unset"]);
+    expect(sync.getterFailures).toEqual(["absent"]);
+    expect(logger.error).toHaveBeenCalledTimes(1);
   });
 });

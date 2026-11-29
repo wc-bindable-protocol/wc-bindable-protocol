@@ -116,7 +116,9 @@
 - [ ] **composite § 5**: source の accessor が初回読み取りで throw すると握りつぶされ、`bind(shell)` は `undefined` を配信する。§ 5 は「teardown して伝播」と定めている。ベクタがない。
 - [ ] **composite**: 既定の `all-prefixed` で commands を宣言する `RemoteCoreProxy` を source にすると、shell は `localFacade: true` を名乗るが command メンバーは `TypeError` を投げる。
 - [ ] **composite**: 初回接続前に要素 shell へ bind した consumer は、接続時に初期値を受け取らない。
-- [ ] **remote（§ Undefined enumeration）**: shell は `name in core` が `false` のプロパティも `undefinedProperties` に入れる（`core[name]` を読んで `undefined` なら列挙する）。仕様は「`values` にも `undefinedProperties` にも入れない」と定めており、ローカルの `bind()` は `in` が `false` なら初期配信をしない。ベクタはない。#51 の作業中にコードを読んで気づいた（未実行）。
+- [x] **remote（§ Undefined enumeration）**: shell は `name in core` が `false` のプロパティも `undefinedProperties` に入れる。→ #75 のモデルベーステストが最初の実行で検出した。仕様どおり 3 つのリストのどれにも入れないよう修正し、vector 52 を追加。
+- [ ] **remote（transport）**: 同梱の `WebSocketServerTransport` は `isClientMessage` を通らないメッセージを shell に渡さずに捨てる。`id` を持つ不正な `set` / `cmd`（`name` が文字列でない・予約名、`cmd.args` が配列でない）に仕様は `throw`（`WC_BINDABLE_PROTOCOL_ERROR`、予約名は `WC_BINDABLE_RESERVED_NAME`）を求めるが、応答が出ず、consumer はタイムアウトまで待つ。適合する consumer はこれらを送らない。shell 単体は #75 で `throw` を返すようになったので、`value` のない `set` と同じく transport が shell まで通す形に直すのが筋。transport 層の防御を shell に一本化するかどうかの判断が要る。#75 でモデルとの不一致を調べていて気づいた（コードを読んで確認、未実行）。
+- [ ] **remote（テスト）**: モデルベーステストは再入を生成しない（`bind()` のコールバックや `transport.send()` の中からの呼び出し・`dispose()`）。キュー再送中の再入呼び出しは例示テスト 1 件で押さえているだけ。
 - [ ] **composite（§ 5）**: 要素 shell は `in` を own プロパティで答えるため、source が event を出さずにメンバーを後から持つようになった場合、次の更新まで `N in element` が `false` のまま（headless shell は即時）。C11 の修正で getter を「値が分かった時点で定義」に変えた際に残った差。ベクタはない。
 - [ ] **composite**: 要素クラスの static `wcBindable` が書き換え可能（headless shell は不可）。
 - [x] **remote**: 同じ transport 上の 2 回目の `sync` 応答が再処理される。→ 実行して確認した。仕様どおり破棄＋警告に修正し、vector 47 を追加（#74）。あわせて、`sync` 応答より先に届いた `update` を適用していた不具合（同梱 shell でも起きる。初期値が 2 回配信され、`sync` 前に `in` が `true` になる）も同じ vector で修正した。

@@ -248,3 +248,47 @@ describe("draining the queue when a send fails", () => {
     expect(dispose).not.toHaveBeenCalled();
   });
 });
+
+describe("a call made while the queue is being replayed", () => {
+  it("goes out after the entries still waiting, not ahead of them", () => {
+    const sent: ClientMessage[] = [];
+    let handler: ((msg: ServerMessage) => void) | null = null;
+    let reentered = false;
+    const transport: ClientTransport = {
+      send: (msg) => {
+        sent.push(msg);
+        // A transport that runs caller code from inside send(): the first
+        // replayed message triggers one more call.
+        if (msg.type === "set" && !reentered) {
+          reentered = true;
+          proxy.set("url", "/late");
+        }
+      },
+      onMessage: (h) => { handler = h; },
+    };
+    const proxy = createRemoteCoreProxy(TestCore.wcBindable, transport, { logger: silent() });
+    proxy.set("url", "/first");
+    void proxy.invoke("doFetch").catch(() => {});
+
+    deliverSync(handler);
+
+    const wire = sent.map((m) => (m.type === "set" ? `set ${String(m.value)}` : m.type === "cmd" ? `cmd ${m.name}` : m.type));
+    expect(wire).toEqual(["sync", "set /first", "cmd doFetch", "set /late"]);
+    // The queue is empty again and the proxy has left PreSync: the next call goes straight out.
+    proxy.set("url", "/after");
+    expect(sent.at(-1)).toEqual({ type: "set", name: "url", value: "/after" });
+  });
+
+  it("applies the pending limit where a replayed call enters the pending table", async () => {
+    const { proxy, sync, wire } = setup({ maxPendingInvocations: 1 });
+    const first = proxy.setWithAckOptions("url", "/a", { timeoutMs: 0 });
+    void first.catch(() => {});
+    const second = caught(proxy.invoke("doFetch"));
+
+    sync();
+
+    expect((await second).code).toBe("WCB_REMOTE_PENDING_LIMIT");
+    expect(wire()).toEqual(["sync", "set url +id"]);
+    proxy.dispose();
+  });
+});

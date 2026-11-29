@@ -248,17 +248,30 @@ export function isJsonValue(value: unknown): value is JsonValue {
 }
 
 /**
+ * `Array.isArray` throws on a revoked Proxy. An argument list that cannot be
+ * inspected is not one, and the validators never throw.
+ */
+function isArraySafely(value: unknown): boolean {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Validate and copy an argument list for `cmd.args`: the list itself must be
  * a dense plain array, and each argument gets the full `maxDepth` budget.
+ * Never throws.
  */
 export function toJsonArguments(args: unknown, maxDepth = DEFAULT_WIRE_MAX_DEPTH): JsonValueResult {
-  if (!Array.isArray(args)) return { ok: false, reason: "args is not an array", resourceLimit: false };
+  if (!isArraySafely(args)) return { ok: false, reason: "args is not an array", resourceLimit: false };
   return run(args, "args", true, maxDepth, 1);
 }
 
 /** Validate-only counterpart of {@link toJsonArguments}, for receivers. */
 export function describeNonJsonArguments(args: unknown, maxDepth = Number.POSITIVE_INFINITY): string | null {
-  if (!Array.isArray(args)) return "args is not an array";
+  if (!isArraySafely(args)) return "args is not an array";
   const result = run(args, "args", false, maxDepth, 1);
   return result.ok ? null : result.reason;
 }
