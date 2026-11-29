@@ -56,7 +56,7 @@
   → 対応済み（#37）: § Message types — client → server に追記。正の有限数以外は構築時に拒否（`0` で無効化はできない — この期限が `timeoutMs: 0` の呼び出しの唯一の上限になるため）。
 - [ ] `update` で producer が undeclared name を送った場合の producer-side rule を MUST NOT に倒すか、SHOULD の理由を 1 行添える
 - [ ] `return.value` の JsonValue 検証失敗時 → `throw` 変換と `id` 重複規約の関係を明示（「`id` echo は最初の応答なので duplicate-id 規約の対象外」を補足）
-- [ ] `onClose` 発火と `dispose()` 自己呼び出しの順序を明示（TerminalFailure 二重起動リスク回避）
+- [x] `onClose` 発火と `dispose()` 自己呼び出しの順序を明示（TerminalFailure 二重起動リスク回避） → 「先に起きた方が決める」と § Remote proxy lifecycle に規定し、vector 48 を追加（#74）。
 - [ ] prototype-pollution 三語（`__proto__` / `constructor` / `prototype`）を「matched case-sensitively」と明示（`@wc-bindable/` プレフィックスとの非対称解消）
 
 ### CONFORMANCE.md 追補候補
@@ -96,11 +96,11 @@
 
 - [x] **vector 24 と § Return envelope value field**: ベクタは `setWithAck` の `return` に不正な値があれば拒否と読めるが、仕様は「`setWithAck` の `return` の値は無視して解決」と定めている。→ ベクタの読みを採用。「無視して解決」は整形式の封筒についての規則で、`JsonValue` でない値は封筒そのものを malformed にする、と § Return envelope value field に明記した。
 - [x] **vector 24 と旧 producer 互換**: `error: "boom"` を `NonErrorThrow` として復元する動作は、既存テストが旧 producer との互換として固定している。仕様の表はこの封筒を malformed としている（ゲート A6 / #51 の論点）。→ 仕様どおりにした。0.9 以前の producer が送る生の throw は互換の対象外とし、`WC_BINDABLE_PROTOCOL_ERROR` で拒否する。
-- [ ] **vector 34 と vector 40**: 「値の検証は terminal の判定より先」とする vector 34 の cross-profile invariant と、vector 40（その順序は informational）および既存テスト（terminal が先）が食い違う。
+- [x] **vector 34 と vector 40**: 「値の検証は terminal の判定より先」とする vector 34 の cross-profile invariant と、vector 40（その順序は informational）および既存テスト（terminal が先）が食い違う。 → 検査順序を規範化した（name → disposed → terminal → value → AckOptions → aborted signal → capacity、§ Order of call-site checks、vector 46）。`invoke` だけ引数の検証が terminal より先だった実装も揃えた（#74）。
 - [ ] **vector 25 と vector 32 (c)**: `value: undefined` を受け入れる vector 25 と、`JsonValue` でない値は捨てる vector 32 (c) の境界（`undefined` は `JsonValue` ではない）。
 - [ ] **vector 14**: 「登録順から失敗した 1 つを除いた順」とクリーンアップの順序まで固定しているが、SPEC § Teardown Contract は順序を定めていない。
 - [ ] **vector 2 と SPEC § Discovery API**: ベクタは「型の合わない Schema 型フィールドは全て無効」と書くが、SPEC の列挙は配列でない `properties` しか挙げていない（`inputs` / `commands` が配列でない場合が漏れている）。
-- [ ] **vector 21 / 22**: 「shell が Active 状態」と書くが、仕様は shell のライフサイクルを定義していない。
+- [x] **vector 21 / 22**: 「shell が Active 状態」と書くが、仕様は shell のライフサイクルを定義していない。 → § Producer-side shell lifecycle を新設（Active / BuildingSyncSnapshot / Disposed）、vector 49 を追加（#74）。
 - [ ] **vector 23**: いつまでに TerminalFailure になるべきかの記述がない（受信時点か、`syncTimeoutMs` までか）。
 - [ ] **vector 26**: mock がモード A とモード B のどちらに入るかが両方に読める。「inspection」を実行可能なテストにする方法も書かれていない。
 - [ ] **vector 36 / 37**: 「差のあるフィールドを特定する警告」の要求が緩い（参照実装は両方の fingerprint 全体を出力するだけ）。
@@ -119,7 +119,7 @@
 - [ ] **remote（§ Undefined enumeration）**: shell は `name in core` が `false` のプロパティも `undefinedProperties` に入れる（`core[name]` を読んで `undefined` なら列挙する）。仕様は「`values` にも `undefinedProperties` にも入れない」と定めており、ローカルの `bind()` は `in` が `false` なら初期配信をしない。ベクタはない。#51 の作業中にコードを読んで気づいた（未実行）。
 - [ ] **composite（§ 5）**: 要素 shell は `in` を own プロパティで答えるため、source が event を出さずにメンバーを後から持つようになった場合、次の更新まで `N in element` が `false` のまま（headless shell は即時）。C11 の修正で getter を「値が分かった時点で定義」に変えた際に残った差。ベクタはない。
 - [ ] **composite**: 要素クラスの static `wcBindable` が書き換え可能（headless shell は不可）。
-- [ ] **remote**: 同じ transport 上の 2 回目の `sync` 応答が再処理される（仕様は捨てると読める。コードを読んだだけで未実行）。
+- [x] **remote**: 同じ transport 上の 2 回目の `sync` 応答が再処理される。→ 実行して確認した。仕様どおり破棄＋警告に修正し、vector 47 を追加（#74）。あわせて、`sync` 応答より先に届いた `update` を適用していた不具合（同梱 shell でも起きる。初期値が 2 回配信され、`sync` 前に `in` が `true` になる）も同じ vector で修正した。
 - [ ] **remote**: `WebSocketServerTransport` は `dispose()` 後に `onMessage()` を再登録すると、`off` / `removeEventListener` のないソケットで listener が二重になる（契約外の使い方）。
 - [ ] **remote（SHOULD）**: `dispose()` 後に届いた封筒を警告しない。（不正な `update` の警告がフィールドを名指ししない点は、vector 32 の修正で解消。）
 - [ ] **実ブラウザ未検証**: vector 13 と 33 は happy-dom のテストしかない。deferred `"connect"` の throw が `window.onerror` に届く経路はどこでも未検証（#55）。

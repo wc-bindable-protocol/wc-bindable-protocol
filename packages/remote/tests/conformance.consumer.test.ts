@@ -8,7 +8,7 @@ import type { ClientMessage, ClientTransport, ServerMessage } from "../src/types
 import { BASELINE_CAPABILITIES, MockBrowserWebSocket, baselineSync } from "./_helpers.js";
 
 // CONFORMANCE.md vectors for the consumer-side proxy of @wc-bindable/remote:
-// 5, 6, 10, 16, 18, 23, 24, 25, 27, 28, 29, 31, 32, 34, 35, 36, 37.
+// 5, 6, 10, 16, 18, 23, 24, 25, 27, 28, 29, 31, 32, 34, 35, 36, 37, 46, 47, 48.
 // (Vector 44 lives in syncTimeout.test.ts.)
 //
 // Each `describe` is one vector, written from the vector's Setup / Action /
@@ -1875,19 +1875,16 @@ describe("vector 34: set() throws synchronously on a terminal transport and not 
       expect(thrownBy(() => proxy.set("x", { d: new Date() }))).toMatchObject({ code: "WC_BINDABLE_INVALID_JSON_VALUE" });
     });
 
-    it("on a terminal transport: an undeclared name throws its validation code, and a non-JsonValue still throws synchronously", async () => {
+    it("on a terminal transport: an undeclared name throws its validation code, and a non-JsonValue throws the terminal code", async () => {
       const { proxy, transport } = await active();
       transport.setTerminal();
 
+      // The name is checked before the proxy's state, the value after it
+      // (the order of call-site checks; vector 46).
       expect(thrownBy(() => proxy.set("not-a-declared-input", 1))).toMatchObject({ code: "WC_BINDABLE_UNDECLARED_INPUT" });
-
-      // Two checks fail at once here. The vector reads "before the
-      // terminal-vs-transient gate runs"; the `undefined`-input vector records
-      // the order as informational (reference order: terminal before value).
-      // What both agree on is a synchronous throw carrying a registered code.
       const thrown = thrownBy(() => proxy.set("x", { d: new Date() }));
       expect(thrown).toBeInstanceOf(Error);
-      expect(["WC_BINDABLE_INVALID_JSON_VALUE", TERMINAL_FAILURE]).toContain(thrown!.code);
+      expect(thrown).toMatchObject({ code: TERMINAL_FAILURE });
     });
   });
 });
@@ -2093,4 +2090,456 @@ describe("vector 37: a non-`protocol` fingerprint mismatch warns and continues b
   // equivalent) option, so the vector's strict-mode sub-case — and the
   // strict-mode invariance run of the `protocol`-mismatch vector — do not
   // apply to this implementation.
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 46: when a call fails more than one check, the first check in the normative order decides", () => {
+  // name → disposed → terminal → value → options → aborted signal → capacity.
+  const declaration = declare({ inputs: ["x"], commands: ["run"] });
+  const UNDECLARED_INPUT = "WC_BINDABLE_UNDECLARED_INPUT";
+  const UNDECLARED_COMMAND = "WC_BINDABLE_UNDECLARED_COMMAND";
+  const INVALID_JSON_VALUE = "WC_BINDABLE_INVALID_JSON_VALUE";
+  const INVALID_ACK_OPTIONS = "WC_BINDABLE_INVALID_ACK_OPTIONS";
+  const ABORTED = "WC_BINDABLE_ABORTED";
+  const QUEUE_FULL = "WC_BINDABLE_PRE_SYNC_QUEUE_FULL";
+
+  const aborted = () => {
+    const controller = new AbortController();
+    controller.abort();
+    return controller.signal;
+  };
+
+  /** The code each of the three call shapes fails with, and whether anything reached the wire. */
+  async function codes(
+    proxy: RemoteCoreProxy,
+    transport: Harness,
+    call: { set?: () => void; setWithAck?: () => Promise<unknown>; invoke?: () => Promise<unknown> },
+  ) {
+    const before = transport.outboundMessages().length;
+    const result: Record<string, unknown> = {};
+    if (call.set) result.set = (thrownBy(call.set) as Coded | undefined)?.code;
+    if (call.setWithAck) {
+      const outcome = await onReturn(call.setWithAck());
+      result.setWithAck = outcome.state === "rejected" ? outcome.error?.code : outcome.state;
+    }
+    if (call.invoke) {
+      const outcome = await onReturn(call.invoke());
+      result.invoke = outcome.state === "rejected" ? outcome.error?.code : outcome.state;
+    }
+    result.sent = transport.outboundMessages().length - before;
+    return result;
+  }
+
+  async function active() {
+    const opened = open(declaration);
+    opened.transport.emitInbound(syncResponse(declaration));
+    await flush();
+    return opened;
+  }
+  async function terminal() {
+    const opened = await active();
+    opened.transport.setTerminal();
+    return opened;
+  }
+  async function disposed() {
+    const opened = await active();
+    opened.proxy.dispose();
+    return opened;
+  }
+
+  it("vector 46: name before disposed — an undeclared name on a disposed proxy is reported as undeclared", async () => {
+    const { proxy, transport } = await disposed();
+
+    expect(await codes(proxy, transport, {
+      set: () => proxy.set("nope", 1),
+      setWithAck: () => proxy.setWithAck("nope", 1),
+      invoke: () => proxy.invoke("nope"),
+    })).toEqual({ set: UNDECLARED_INPUT, setWithAck: UNDECLARED_INPUT, invoke: UNDECLARED_COMMAND, sent: 0 });
+  });
+
+  it("vector 46: name before terminal and before value", async () => {
+    const { proxy, transport } = await terminal();
+
+    expect(await codes(proxy, transport, {
+      set: () => proxy.set("nope", undefined),
+      setWithAck: () => proxy.setWithAck("nope", undefined),
+      invoke: () => proxy.invoke("nope", undefined),
+    })).toEqual({ set: UNDECLARED_INPUT, setWithAck: UNDECLARED_INPUT, invoke: UNDECLARED_COMMAND, sent: 0 });
+  });
+
+  it("vector 46: disposed before terminal — a proxy disposed after its transport closed reports DISPOSED", async () => {
+    const { proxy, transport } = await terminal();
+    proxy.dispose();
+
+    expect(await codes(proxy, transport, {
+      set: () => proxy.set("x", 1),
+      setWithAck: () => proxy.setWithAck("x", 1),
+      invoke: () => proxy.invoke("run"),
+    })).toEqual({ set: DISPOSED, setWithAck: DISPOSED, invoke: DISPOSED, sent: 0 });
+  });
+
+  it("vector 46: disposed before value", async () => {
+    const { proxy, transport } = await disposed();
+
+    expect(await codes(proxy, transport, {
+      set: () => proxy.set("x", undefined),
+      setWithAck: () => proxy.setWithAck("x", new Date(0)),
+      invoke: () => proxy.invoke("run", undefined),
+    })).toEqual({ set: DISPOSED, setWithAck: DISPOSED, invoke: DISPOSED, sent: 0 });
+  });
+
+  it("vector 46: terminal before value — the same for set, setWithAck and invoke", async () => {
+    const { proxy, transport } = await terminal();
+
+    expect(await codes(proxy, transport, {
+      set: () => proxy.set("x", new Date(0)),
+      setWithAck: () => proxy.setWithAck("x", undefined),
+      invoke: () => proxy.invoke("run", undefined),
+    })).toEqual({ set: TERMINAL_FAILURE, setWithAck: TERMINAL_FAILURE, invoke: TERMINAL_FAILURE, sent: 0 });
+  });
+
+  it("vector 46: value before options and before an aborted signal", async () => {
+    const { proxy, transport } = await active();
+
+    expect(await codes(proxy, transport, {
+      setWithAck: () => proxy.setWithAckOptions("x", undefined, { timeoutMs: -1, signal: aborted() }),
+      invoke: () => proxy.invokeWithOptions("run", [undefined], { timeoutMs: -1, signal: aborted() }),
+    })).toEqual({ setWithAck: INVALID_JSON_VALUE, invoke: INVALID_JSON_VALUE, sent: 0 });
+  });
+
+  it.each([
+    ["after the sync response", true],
+    ["before the sync response", false],
+  ])("vector 46: options before an aborted signal — %s", async (_label, synced) => {
+    const { proxy, transport } = synced ? await active() : open(declaration);
+
+    expect(await codes(proxy, transport, {
+      setWithAck: () => proxy.setWithAckOptions("x", 1, { timeoutMs: -1, signal: aborted() }),
+      invoke: () => proxy.invokeWithOptions("run", [], { timeoutMs: Number.NaN, signal: aborted() }),
+    })).toEqual({ setWithAck: INVALID_ACK_OPTIONS, invoke: INVALID_ACK_OPTIONS, sent: 0 });
+  });
+
+  it("vector 46: capacity last — with the pre-sync queue full, a bad value, bad options and an aborted signal are each reported as themselves", async () => {
+    const { proxy, transport } = open(declaration, { maxPreSyncQueue: 1 });
+    const queued = watch(proxy.invoke("run")); // fills the queue
+
+    expect(thrownBy(() => proxy.set("x", undefined))).toMatchObject({ code: INVALID_JSON_VALUE });
+    expect(await codes(proxy, transport, {
+      setWithAck: () => proxy.setWithAckOptions("x", undefined, {}),
+      invoke: () => proxy.invoke("run", undefined),
+    })).toEqual({ setWithAck: INVALID_JSON_VALUE, invoke: INVALID_JSON_VALUE, sent: 0 });
+    expect(await codes(proxy, transport, {
+      setWithAck: () => proxy.setWithAckOptions("x", 1, { timeoutMs: -1 }),
+      invoke: () => proxy.invokeWithOptions("run", [], { timeoutMs: -1 }),
+    })).toEqual({ setWithAck: INVALID_ACK_OPTIONS, invoke: INVALID_ACK_OPTIONS, sent: 0 });
+    expect(await codes(proxy, transport, {
+      setWithAck: () => proxy.setWithAckOptions("x", 1, { signal: aborted() }),
+      invoke: () => proxy.invokeWithOptions("run", [], { signal: aborted() }),
+    })).toEqual({ setWithAck: ABORTED, invoke: ABORTED, sent: 0 });
+
+    // Only a call with nothing else wrong meets the bound.
+    expect(await codes(proxy, transport, {
+      set: () => proxy.set("x", 1),
+      setWithAck: () => proxy.setWithAck("x", 1),
+      invoke: () => proxy.invoke("run"),
+    })).toEqual({ set: QUEUE_FULL, setWithAck: QUEUE_FULL, invoke: QUEUE_FULL, sent: 0 });
+    expect(queued.state).toBe("pending");
+  });
+
+  it("vector 46: a call that fails every check reports the name", async () => {
+    const { proxy, transport } = await terminal();
+    proxy.dispose();
+
+    expect(await codes(proxy, transport, {
+      setWithAck: () => proxy.setWithAckOptions("nope", undefined, { timeoutMs: -1, signal: aborted() }),
+      invoke: () => proxy.invokeWithOptions("nope", [undefined], { timeoutMs: -1, signal: aborted() }),
+    })).toEqual({ setWithAck: UNDECLARED_INPUT, invoke: UNDECLARED_COMMAND, sent: 0 });
+  });
+
+  // The order says which code wins, not whether each check runs: alone, each
+  // failure still carries its own code (vector 30).
+  it("each check alone still reports its own code", async () => {
+    const { proxy, transport } = await active();
+
+    expect(await codes(proxy, transport, { set: () => proxy.set("x", undefined) })).toMatchObject({ set: INVALID_JSON_VALUE });
+    expect(await codes(proxy, transport, { setWithAck: () => proxy.setWithAckOptions("x", 1, { timeoutMs: -1 }) })).toMatchObject({ setWithAck: INVALID_ACK_OPTIONS });
+    expect(await codes(proxy, transport, { invoke: () => proxy.invokeWithOptions("run", [], { signal: aborted() }) })).toMatchObject({ invoke: ABORTED });
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 47: a `sync` response that answers no request, and an `update` that precedes the response, are dropped", () => {
+  const declaration = declare({ properties: ["value", "other"], commands: ["run"] });
+
+  describe("a second `sync` response on the same transport", () => {
+    async function afterFirstSync() {
+      const opened = open(declaration);
+      opened.transport.emitInbound(syncResponse(declaration, { value: 1, other: "kept" }));
+      await flush();
+      const { calls } = observe(opened.proxy);
+      calls.length = 0;
+      return { ...opened, calls, warnsBefore: opened.log.warns.length };
+    }
+
+    it("vector 47: fires no onUpdate, leaves the cache and `in` alone, and logs one warning", async () => {
+      const { proxy, transport, log, calls, warnsBefore } = await afterFirstSync();
+
+      transport.emitInbound(syncResponse(declaration, { value: 2 }, { undefinedProperties: ["other"] }));
+      await flush();
+
+      expect(calls).toEqual([]);
+      expect(read(proxy, "value")).toBe(1);
+      expect(read(proxy, "other")).toBe("kept");
+      expect("other" in proxy).toBe(true);
+      expect(log.warns.length - warnsBefore).toBe(1);
+      expect(log.errors).toEqual([]);
+      expect(transport.disposed).toBe(false);
+    });
+
+    it("vector 47: the channel stays usable — a pending call and later updates are unaffected", async () => {
+      const { proxy, transport, calls } = await afterFirstSync();
+      const pending = watch(proxy.invoke("run"));
+
+      transport.emitInbound(syncResponse(declaration, { value: 2 }));
+      await flush();
+      expect(pending.state).toBe("pending");
+
+      transport.emitInbound({ type: "update", name: "value", value: 3 });
+      transport.emitInbound({ type: "return", id: cmds(transport).at(-1)!.id, value: "done" });
+      await flush();
+
+      expect(calls).toEqual([["value", 3]]);
+      expect(pending).toMatchObject({ state: "resolved", value: "done" });
+    });
+
+    // It answers no request, so its content does not matter: a malformed one
+    // does not end the channel either.
+    it.each([
+      ["without `values`", { type: "sync" }],
+      ["without the wire baseline", { type: "sync", values: { value: 2 } }],
+      ["with a different `protocol`", syncResponse(declaration, {}, { declarationFingerprint: { protocol: "wc-bindable-2", version: 1, properties: ["other", "value"], inputs: [], commands: ["run"] } })],
+    ] as Array<[string, unknown]>)("a second response %s is dropped the same way, not treated as a malformed handshake", async (_label, second) => {
+      const { proxy, transport, log, calls } = await afterFirstSync();
+
+      transport.emitInbound(second);
+      await flush();
+
+      expect(calls).toEqual([]);
+      expect(read(proxy, "value")).toBe(1);
+      expect(transport.disposed).toBe(false);
+      expect(log.errors).toEqual([]);
+      expect(thrownBy(() => proxy.invoke("run"))).toBeUndefined();
+    });
+
+    it("a second response delivered from inside a bind() callback of the first is dropped too", async () => {
+      const { proxy, transport } = open(declaration);
+      const calls: Array<[string, unknown]> = [];
+      let reentered = false;
+      bind(proxy, (name, value) => {
+        calls.push([name, value]);
+        if (!reentered) {
+          reentered = true;
+          transport.emitInbound(syncResponse(declaration, { value: "from the nested response" }));
+        }
+      });
+
+      transport.emitInbound(syncResponse(declaration, { value: 1, other: 2 }));
+      await flush();
+
+      expect(calls).toEqual([["value", 1], ["other", 2]]);
+      expect(read(proxy, "value")).toBe(1);
+    });
+
+    it("after a reconnect the new transport's response is processed: one response per request", async () => {
+      const { proxy, transport, calls } = await afterFirstSync();
+      transport.simulateTerminalFailure();
+      const second = recordingTransport();
+      proxy.reconnect(second.client);
+      expect(second.outboundMessages()).toEqual([{ type: "sync" }]);
+
+      second.emitInbound(syncResponse(declaration, { value: 2, other: "kept" }));
+      second.emitInbound(syncResponse(declaration, { value: 3, other: "kept" })); // a duplicate, again
+      await flush();
+
+      expect(calls).toEqual([["value", 2], ["other", "kept"]]);
+      expect(read(proxy, "value")).toBe(2);
+    });
+  });
+
+  describe("an `update` that arrives before the `sync` response", () => {
+    // A producer forwards a change that happens before it has read the
+    // `sync` request, and on an ordered channel that `update` lands first.
+    it("vector 47: is not applied — the property is absent until the response, and the initial state is delivered once", async () => {
+      const { proxy, transport, log } = open(declaration);
+      const { calls } = observe(proxy);
+
+      transport.emitInbound({ type: "update", name: "value", value: "changed early" });
+      await flush();
+
+      expect(calls).toEqual([]);
+      expect("value" in proxy).toBe(false);
+      expect(read(proxy, "value")).toBeUndefined();
+      // Not an error: a producer that does this is conforming.
+      expect(log.warns).toEqual([]);
+      expect(log.errors).toEqual([]);
+
+      // The snapshot was built after the change, so it carries the value.
+      transport.emitInbound(syncResponse(declaration, { value: "changed early" }));
+      await flush();
+
+      expect(calls).toEqual([["value", "changed early"]]);
+      expect("value" in proxy).toBe(true);
+    });
+
+    it("vector 47: after a reconnect, an update that precedes the new response does not change the cache or notify", async () => {
+      const { proxy, transport } = open(declaration);
+      transport.emitInbound(syncResponse(declaration, { value: "before" }));
+      await flush();
+      const { calls } = observe(proxy);
+      calls.length = 0;
+      transport.simulateTerminalFailure();
+      const second = recordingTransport();
+      proxy.reconnect(second.client);
+
+      second.emitInbound({ type: "update", name: "value", value: "early on the new transport" });
+      await flush();
+
+      // The cache is last-known-value until the new snapshot is processed.
+      expect(calls).toEqual([]);
+      expect(read(proxy, "value")).toBe("before");
+
+      second.emitInbound(syncResponse(declaration, { value: "after" }));
+      second.emitInbound({ type: "update", name: "value", value: "later" });
+      await flush();
+      expect(calls).toEqual([["value", "after"], ["value", "later"]]);
+    });
+
+    it("a reply that arrives before the response is still delivered: only `update` waits for the snapshot", async () => {
+      const { proxy, transport } = open(declaration, { preSyncBehavior: "eager" });
+      const pending = watch(proxy.invoke("run")); // sent at once in this mode
+
+      transport.emitInbound({ type: "return", id: cmds(transport).at(-1)!.id, value: "early reply" });
+      await flush();
+
+      expect(pending).toMatchObject({ state: "resolved", value: "early reply" });
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 48: `dispose()` and a transport close — whichever comes first decides, and the other changes nothing", () => {
+  const declaration = declare({ inputs: ["x"], commands: ["run"] });
+
+  /** A transport whose own `dispose()` reports the close synchronously, as a socket wrapper may. */
+  function closingOnDispose() {
+    const sent: ClientMessage[] = [];
+    let messageHandler: ((message: ServerMessage) => void) | null = null;
+    let closeHandler: (() => void) | null = null;
+    let disposeCalls = 0;
+    const client: ClientTransport = {
+      send(message) { sent.push(message); },
+      onMessage(handler) { messageHandler = handler; },
+      onClose(handler) { closeHandler = handler; },
+      dispose() {
+        disposeCalls += 1;
+        closeHandler?.();
+      },
+    };
+    return {
+      client,
+      sent,
+      emitInbound: (message: unknown) => messageHandler!(message as ServerMessage),
+      close: () => closeHandler?.(),
+      disposeCalls: () => disposeCalls,
+    };
+  }
+
+  async function withTwoPending() {
+    const transport = closingOnDispose();
+    const log = recordingLogger();
+    const proxy = createRemoteCoreProxy(declaration, transport.client, { logger: log.logger });
+    transport.emitInbound(syncResponse(declaration));
+    await flush();
+    const order: string[] = [];
+    const settlements = { p1: 0, p2: 0 };
+    const p1 = proxy.setWithAckOptions("x", 1, { timeoutMs: 0 });
+    const p2 = proxy.invokeWithOptions("run", [], { timeoutMs: 0 });
+    const w1 = watch(p1, order, "p1");
+    const w2 = watch(p2, order, "p2");
+    void p1.then(() => { settlements.p1 += 1; }, () => { settlements.p1 += 1; });
+    void p2.then(() => { settlements.p2 += 1; }, () => { settlements.p2 += 1; });
+    return { transport, proxy, log, order, settlements, w1, w2 };
+  }
+
+  it("vector 48: dispose() first — pending calls reject with DISPOSED, once, although the transport reports its close from inside dispose()", async () => {
+    const { transport, proxy, order, settlements, w1, w2 } = await withTwoPending();
+
+    proxy.dispose();
+    await flush();
+
+    expect(order).toEqual(["p1:rejected", "p2:rejected"]);
+    expect(w1.error).toMatchObject({ code: DISPOSED });
+    expect(w2.error).toMatchObject({ code: DISPOSED });
+    expect(settlements).toEqual({ p1: 1, p2: 1 });
+    expect(transport.disposeCalls()).toBe(1);
+    // Disposed, not TerminalFailure: later calls say so, and reconnect() is refused.
+    expect(thrownBy(() => proxy.set("x", 2))).toMatchObject({ code: DISPOSED });
+    expect(thrownBy(() => proxy.reconnect(closingOnDispose().client))).toMatchObject({ code: DISPOSED });
+  });
+
+  it("vector 48: close first — pending calls reject with TERMINAL_FAILURE, and a later dispose() settles nothing more", async () => {
+    const { transport, proxy, order, settlements, w1, w2 } = await withTwoPending();
+
+    transport.close();
+    await flush();
+    expect(order).toEqual(["p1:rejected", "p2:rejected"]);
+    expect(w1.error).toMatchObject({ code: TERMINAL_FAILURE });
+    expect(w2.error).toMatchObject({ code: TERMINAL_FAILURE });
+    expect(thrownBy(() => proxy.set("x", 2))).toMatchObject({ code: TERMINAL_FAILURE });
+
+    proxy.dispose();
+    await flush();
+
+    expect(settlements).toEqual({ p1: 1, p2: 1 });
+    expect(w1.error).toMatchObject({ code: TERMINAL_FAILURE });
+    // The proxy released the transport when it closed, and does not do so again.
+    expect(transport.disposeCalls()).toBe(1);
+    // Now Disposed: the code changes for later calls only.
+    expect(thrownBy(() => proxy.set("x", 3))).toMatchObject({ code: DISPOSED });
+  });
+
+  it("vector 48: a close reported after dispose() is ignored, and dispose() stays idempotent", async () => {
+    const { transport, proxy, log, settlements } = await withTwoPending();
+    proxy.dispose();
+    await flush();
+    const logged = log.warns.length + log.errors.length;
+
+    expect(thrownBy(() => transport.close())).toBeUndefined();
+    expect(thrownBy(() => proxy.dispose())).toBeUndefined();
+    await flush();
+
+    expect(settlements).toEqual({ p1: 1, p2: 1 });
+    expect(transport.disposeCalls()).toBe(1);
+    expect(log.warns.length + log.errors.length).toBe(logged);
+    expect(thrownBy(() => proxy.set("x", 2))).toMatchObject({ code: DISPOSED });
+  });
+
+  it("vector 48: calls queued before the sync response follow the same rule", async () => {
+    const transport = closingOnDispose();
+    const proxy = createRemoteCoreProxy(declaration, transport.client, { logger: recordingLogger().logger });
+    const order: string[] = [];
+    const w1 = watch(proxy.setWithAck("x", 1), order, "p1");
+    const w2 = watch(proxy.invoke("run"), order, "p2");
+
+    proxy.dispose();
+    await flush();
+
+    expect(order).toEqual(["p1:rejected", "p2:rejected"]);
+    expect(w1.error).toMatchObject({ code: DISPOSED });
+    expect(w2.error).toMatchObject({ code: DISPOSED });
+    expect(transport.sent).toEqual([{ type: "sync" }]);
+  });
 });

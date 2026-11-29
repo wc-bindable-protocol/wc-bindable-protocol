@@ -515,6 +515,13 @@ export class RemoteCoreProxy extends EventTarget {
    */
   private _isPreSync = false;
   /**
+   * Whether the `sync` request this transport carried has been answered.
+   * The proxy sends one request per transport, so a response that arrives
+   * once this is set is unsolicited (SPEC-extensions.md § Consumer-side
+   * malformed message handling, the late-or-duplicate-`sync` row).
+   */
+  private _syncAnswered = false;
+  /**
    * FIFO queue of pre-sync `set` / `setWithAck` / `invoke` calls waiting for the
    * first `sync` response. Drained in caller order when the response
    * arrives. Drained-and-rejected on terminal failure before sync.
@@ -553,7 +560,10 @@ export class RemoteCoreProxy extends EventTarget {
 
   /** Set an input property on the remote Core. */
   set(name: string, value: unknown): void {
-    // Check order (shared with setWithAck): name → disposed → terminal → value.
+    // The order of call-site checks is normative and the same for every
+    // method (SPEC-extensions.md § Order of call-site checks; CONFORMANCE.md
+    // vector 46): name → disposed → terminal → value → options → aborted
+    // signal → capacity. `set` has no options and no signal.
     this._validateInputName(name);
     const transport = this._requireTransport();
     // Validate-and-copy: what is serialized is exactly what was validated.
@@ -607,7 +617,8 @@ export class RemoteCoreProxy extends EventTarget {
     } catch (err) {
       return Promise.reject(err);
     }
-    // Check order (shared with set): name → disposed → terminal → value.
+    // § Order of call-site checks: name → disposed → terminal → value, then
+    // options → aborted signal → capacity inside the two paths below.
     if (this._disposedError) {
       return Promise.reject(this._disposedError);
     }
@@ -628,11 +639,6 @@ export class RemoteCoreProxy extends EventTarget {
     // `preSyncBehavior: "eager"` opts out and sends at once.
     if (this._isPreSync && this._preSyncBehavior === "queue") {
       return this._enqueuePreSync<void>("set-ack", name, wireValue, undefined, options, context);
-    }
-
-    const signal = options.signal;
-    if (signal?.aborted) {
-      return Promise.reject(createAbortError(signal, context));
     }
 
     return this._createPendingRequest<void>(
@@ -707,8 +713,13 @@ export class RemoteCoreProxy extends EventTarget {
         `RemoteCoreProxy: command "${name}" is not declared in wcBindable.commands`,
       ));
     }
+    // § Order of call-site checks: name → disposed → terminal → value.
     if (this._disposedError) {
       return Promise.reject(this._disposedError);
+    }
+    const transport = this._transport;
+    if (!transport) {
+      return Promise.reject(this._connectionError ?? createTerminalFailureError("Transport closed"));
     }
     // Validate-and-copy the arguments; an `undefined` argument cannot be
     // encoded in `cmd.args` and is rejected like any other non-JsonValue.
@@ -723,14 +734,6 @@ export class RemoteCoreProxy extends EventTarget {
     // preserved across mixed traffic. `preSyncBehavior: "eager"` opts out.
     if (this._isPreSync && this._preSyncBehavior === "queue") {
       return this._enqueuePreSync<unknown>("invoke", name, undefined, wireArgs, options, `invoke("${name}")`);
-    }
-    const transport = this._transport;
-    if (!transport) {
-      return Promise.reject(this._connectionError ?? createTerminalFailureError("Transport closed"));
-    }
-    const signal = options?.signal;
-    if (signal?.aborted) {
-      return Promise.reject(createAbortError(signal, `invoke("${name}")`));
     }
 
     return this._createPendingRequest<unknown>(
@@ -760,6 +763,11 @@ export class RemoteCoreProxy extends EventTarget {
         reject(err);
         return;
       }
+      const signal = options?.signal;
+      if (signal?.aborted) {
+        reject(createAbortError(signal, timeoutContext));
+        return;
+      }
       if (this._pending.size >= this._maxPendingInvocations) {
         reject(createCodedError(
           PENDING_LIMIT_ERROR_CODE,
@@ -767,7 +775,6 @@ export class RemoteCoreProxy extends EventTarget {
         ));
         return;
       }
-      const signal = options?.signal;
       const id = createCommandId(() => ++this._cmdId);
       let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
       const cleanup = () => {
@@ -837,10 +844,6 @@ export class RemoteCoreProxy extends EventTarget {
     timeoutContext: string,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      if (this._preSyncQueue.length >= this._maxPreSyncQueue) {
-        reject(createPreSyncQueueFullError(this._maxPreSyncQueue));
-        return;
-      }
       // Validate timeoutMs at the call site so an invalid value surfaces as
       // an async rejection rather than being silently held until drain.
       let timeoutMs: number | null;
@@ -853,6 +856,12 @@ export class RemoteCoreProxy extends EventTarget {
       const signal = options?.signal;
       if (signal?.aborted) {
         reject(createAbortError(signal, timeoutContext));
+        return;
+      }
+      // Capacity comes last (§ Order of call-site checks): a call that would
+      // fail for a reason of its own is not reported as a full queue.
+      if (this._preSyncQueue.length >= this._maxPreSyncQueue) {
+        reject(createPreSyncQueueFullError(this._maxPreSyncQueue));
         return;
       }
 
@@ -1224,6 +1233,7 @@ export class RemoteCoreProxy extends EventTarget {
     // `_preSyncQueue` (or refused with WC_BINDABLE_PRE_SYNC_QUEUE_FULL when
     // the bound is reached).
     this._isPreSync = true;
+    this._syncAnswered = false;
 
     transport.onMessage((msg) => {
       /* v8 ignore next -- stale transport callbacks after reconnect are ignored defensively */
@@ -1295,6 +1305,19 @@ export class RemoteCoreProxy extends EventTarget {
     }
     switch (msg.type) {
       case "sync": {
+        // A second response on the same transport answers no request. It is
+        // dropped whole: reprocessing it would re-fire an initial-sync event
+        // for every property and replace a cache the consumer already
+        // committed (CONFORMANCE.md vector 47). Set before anything is
+        // dispatched, so a response delivered from inside a `bind()`
+        // callback is dropped as well.
+        if (this._syncAnswered) {
+          this._logger.warn(
+            "RemoteCoreProxy: dropped a sync response: the sync request on this transport has already been answered",
+          );
+          return;
+        }
+        this._syncAnswered = true;
         // The awaited response is here, whatever it turns out to say.
         this._clearSyncTimer();
         // A malformed `sync` ends the channel (§ Consumer-side malformed
@@ -1380,6 +1403,15 @@ export class RemoteCoreProxy extends EventTarget {
         break;
       }
       case "update": {
+        // An `update` that arrives before the `sync` response is dropped,
+        // without a log entry: it is not an error. A producer forwards a
+        // change that happens before it reads the `sync` request, and on an
+        // ordered channel that `update` lands first. The snapshot is built
+        // afterwards, so it already carries the value. Applying the update
+        // would make the property present before the sync response and
+        // deliver the initial state twice (CONFORMANCE.md vector 47); after a
+        // reconnect it would change the cache before the new snapshot does.
+        if (!this._syncAnswered) break;
         // Update local cache by property name, then dispatch a per-property
         // event so local bind() picks it up. The proxy uses synthetic event
         // names (see createRemoteCoreProxy) to avoid collisions when multiple

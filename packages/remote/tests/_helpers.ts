@@ -88,6 +88,35 @@ export function createSyncTransportPair(): {
   return { client, server };
 }
 
+/**
+ * A client transport a test drives by hand. `deliver` hands the proxy a
+ * server message, `close` reports the transport closed, and `sent` records
+ * what the proxy sent. A second `sync` response belongs on a second
+ * transport, after `close()` and `proxy.reconnect()`: on the same one it
+ * answers no request and is dropped.
+ */
+export function manualClientTransport(): {
+  client: ClientTransport;
+  sent: ClientMessage[];
+  deliver(message: ServerMessage): void;
+  close(): void;
+} {
+  let handler: ((msg: ServerMessage) => void) | null = null;
+  let closeHandler: (() => void) | null = null;
+  const sent: ClientMessage[] = [];
+  const client: ClientTransport = {
+    send: (msg) => { sent.push(msg); },
+    onMessage: (h) => { handler = h; },
+    onClose: (h) => { closeHandler = h; },
+  };
+  return {
+    client,
+    sent,
+    deliver: (message) => handler!(message),
+    close: () => closeHandler!(),
+  };
+}
+
 /** Flush microtasks so async transport deliveries complete. */
 export function flush(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));

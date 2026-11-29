@@ -73,12 +73,16 @@ Compound shorthand: `{1O, 2}` means "Level 1 observer facet + Level 2"; `{3-cons
 | 37 | Non-`protocol` fingerprint mismatch — warn+continue (default mode), TerminalFailure (strict mode) | `{3-consumer}` and `{3-both}`. The strict-mode branch is conditional on implementations that ship a `strictFingerprint` (or equivalent) option; implementations that do not ship strict mode satisfy only the default-mode sub-case | Setup: proxy constructed with a local declaration that agrees with the producer on `protocol` but differs on at least one of `version` / `properties` / `inputs` / `commands` (e.g. local declares `commands: ["fetch"]`, producer's fingerprint carries `commands: ["fetch", "abort"]`). Two sub-cases: **Default mode** — (a) the proxy does NOT transition to TerminalFailure; (b) the consumer logger receives a warn-level entry identifying which field(s) differ; (c) pending queue entries are NOT rejected on the basis of the mismatch (subsequent per-message rejections — e.g. an `invoke("abort")` against a consumer that doesn't know `"abort"` — still fire per their own rules); (d) the proxy proceeds to Active. **Strict mode** (`strictFingerprint: true` or implementation-equivalent) — (a) every queued pending entry rejects in caller order with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"` (the trigger code); (b) the proxy transitions to TerminalFailure; (c) **after** the transition, subsequent `set` throws synchronously with `error.code === "WC_BINDABLE_TERMINAL_FAILURE"`, and subsequent `setWithAck` / `invoke` return already-rejected promises with the same `WC_BINDABLE_TERMINAL_FAILURE` code (per vector 34's terminal-path rule — distinct from the drain code, same separation as vector 35); (d) **no wire reply is emitted**; (e) the transport is signaled to dispose. The split — `protocol` always terminal (vector 35), non-`protocol` opt-in terminal — is the canonical asymmetry between the two compatibility tiers | [SPEC-extensions.md § Declaration fingerprint](SPEC-extensions.md#declaration-fingerprint) (`Non-protocol mismatch` bullet + `Strict-mode opt-in` paragraph) |
 | 38 | Deferred discovery — a late `customElements.define()` completes the bind | `{1O}` for general-purpose browser JS implementations. MAY be skipped **only** under the spec-defined fallback conditions: a runtime without `customElements`, or an explicitly scoped profile documenting non-support of deferred discovery. Ignoring `syncOn: "define"` while claiming general-purpose `{1O}` is a documentation gap, not a skip reason — see body | Binding an un-upgraded custom element with `syncOn: "define"` installs nothing up front; once the tag is defined, the implementation upgrades the target, re-runs discovery, and registers on `syncOn: "call"` terms — delivering both the initial property read and every subsequent event. A cleanup invoked while the wait is pending registers nothing even after a later `define()` and MUST release the target rather than merely flagging the work dead; concurrent waits on the same element are independent and one waiter's throw does not stop its siblings; an `onUpdate` that calls its own `unbind()` during the deferred initial sync leaves no listener attached | [SPEC.md § Deferring Discovery Until Definition](SPEC.md#deferring-discovery-until-definition) |
 | 39 | Deferred discovery — the non-deferral matrix | `{1O}`, same scope and skip conditions as vector 38 (the headless row is REQUIRED even for implementations that skip the rest) | Under `syncOn: "define"`: an already-readable declaration is indistinguishable from `syncOn: "call"` (same synchronous frame, `whenDefined()` never consulted); a dashless element, a non-element target, and a runtime without `customElements` do not wait at all; a tag that is defined but not wc-bindable registers nothing after the single re-run; a reserved hyphenated name (`font-face`, …) produces no unhandled rejection; and `"call"` / `"connect"` / unrecognized values keep the historical silent no-op for an un-upgraded element. Also covers the array form: `["define", "connect"]` gates discovery *and* the initial read independently, order is insignificant, `"call"` entries are inert, duplicates are idempotent, and every malformed shape falls back to `"call"` without throwing | [SPEC.md § Deferring Discovery Until Definition](SPEC.md#deferring-discovery-until-definition) + [§ Composing `syncOn` modes](SPEC.md#composing-syncon-modes) + [§ Teardown Contract](SPEC.md#teardown-contract) |
-| 40 | `undefined` input | `{3-consumer}` and `{3-both}` | `set(name, undefined)` throws, and `setWithAck` / `setWithAckOptions(name, undefined)` return an already-rejected `Promise`, each with `error.code === "WC_BINDABLE_INVALID_JSON_VALUE"`, before and after the `sync` response, and no frame is sent — not even when the pre-sync queue drains. An `undefined` `invoke` argument rejects the same way. Where the implementation exposes an assignable input facade, `proxy.x = undefined` throws the same error. Precedence among simultaneous failures is recorded informationally (reference order: name → disposed → terminal → value) | [SPEC-extensions.md § Methods](SPEC-extensions.md#methods) (call-site `JsonValue` validation) + [§ Design invariants](SPEC-extensions.md#design-invariants) invariant 3 |
+| 40 | `undefined` input | `{3-consumer}` and `{3-both}` | `set(name, undefined)` throws, and `setWithAck` / `setWithAckOptions(name, undefined)` return an already-rejected `Promise`, each with `error.code === "WC_BINDABLE_INVALID_JSON_VALUE"`, before and after the `sync` response, and no frame is sent — not even when the pre-sync queue drains. An `undefined` `invoke` argument rejects the same way. Where the implementation exposes an assignable input facade, `proxy.x = undefined` throws the same error. Which code wins when more than one check fails is vector 46 | [SPEC-extensions.md § Methods](SPEC-extensions.md#methods) (call-site `JsonValue` validation) + [§ Design invariants](SPEC-extensions.md#design-invariants) invariant 3 |
 | 41 | Producer inbound validation | `{3-producer}` and `{3-both}` | Inbound `set.value` / `cmd.args[i]` that fail `JsonValue` are rejected before the Core is touched — for `cmd`, before the method is even looked up (an instrumented accessor for the command is never read): a `throw` coded `WC_BINDABLE_INVALID_JSON_VALUE` against a well-formed `id`, log + drop otherwise. A message whose `id` is `""` or not a string is dropped at entry. A `set` without `value` is malformed: a `throw` coded `WC_BINDABLE_PROTOCOL_ERROR` against a well-formed `id`, log + drop otherwise, and the setter does not run | [SPEC-extensions.md § Design invariants](SPEC-extensions.md#design-invariants) invariant 3 (producer-side client → server traffic) + [§ Message types — client → server](SPEC-extensions.md#message-types--client--server) |
 | 42 | Producer-side applier: commands | `{3-producer}` and `{3-both}` (the `cmd.args` wire check is `{3-consumer}`) | The producer-side shell calls `core[name](...args)` with `this === core` and exactly the arguments carried in `cmd.args` — count and order kept, no wrapping, padding or truncation — whatever the method's declared parameter count. A thenable return value is adopted and any other value resolves; `undefined` and `null` returns stay distinct; the `async` hint changes nothing. A `Date` / `1n` / cyclic return value (directly, or as a thenable's resolution) produces a `throw` coded `WC_BINDABLE_INVALID_RETURN_VALUE`, never a timeout. A declared command the Core does not implement produces a `throw` coded `WC_BINDABLE_REMOTE_THROW` | [SPEC-extensions.md § Applier profile](SPEC-extensions.md#applier-profile) A3 + [§ `invoke` end-to-end](SPEC-extensions.md#invoke-end-to-end) + [§ Return envelope value field](SPEC-extensions.md#return-envelope-value-field) |
 | 43 | Non-`JsonValue` property values | `{3-producer}` and `{3-both}` | A property value that fails `JsonValue` validation is dropped, never converted: on a change event no `update` is sent and a warn-log names the property; in a `sync` response the name is absent from `values` and `undefinedProperties` and listed in `getterFailures`. End to end, the consumer keeps its cached value, `name in proxy` does not change, and no `onUpdate` fires | [SPEC-extensions.md § Design invariants](SPEC-extensions.md#design-invariants) invariant 3 (producer-side server → client traffic) + [§ `getterFailures` semantics](SPEC-extensions.md#getterfailures-semantics) |
 | 44 | Consumer-side `sync` response timeout | `{3-consumer}` and `{3-both}` | A proxy whose producer never answers the `sync` request MUST, once `syncTimeoutMs` (default 30 000 ms) elapses, reject every call made since the transport was attached — in caller order, and including calls issued with `timeoutMs: 0` — with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`, transition to TerminalFailure (subsequent `set` throws and `setWithAck` / `invoke` reject with `WC_BINDABLE_TERMINAL_FAILURE`), and signal the transport to dispose. A `sync` response that arrives in time cancels the deadline, and attaching a new transport starts a new one | [SPEC-extensions.md § Message types — client → server](SPEC-extensions.md#message-types--client--server) (Consumer-side `sync` response timeout) + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_PROTOCOL_ERROR` row) |
 | 45 | `requires` hint | `{1O, 2}` (and `{3-consumer}` / `{3-both}` for the proxy's local bindable declaration, as for vectors 1 and 2) | A `commands[].requires` that is an array of non-empty strings is accepted, an empty array included, and a name that is declared in neither `properties` nor `inputs` does **not** invalidate the declaration. A `requires` of any other type — a string, an array holding a non-string or an empty string, a sparse array — invalidates it. `bind()` behaves identically with and without the hint and never reads a member because the hint names it | [SPEC.md § Command Descriptor](SPEC.md#command-descriptor) + [SPEC-extensions.md § The `requires` hint](SPEC-extensions.md#the-requires-hint) |
+| 46 | Order of call-site checks | `{3-consumer}` and `{3-both}` | When a call to `set` / `setWithAck` / `setWithAckOptions` / `invoke` / `invokeWithOptions` fails more than one check, the failure reported is the first in the order: name → disposed → terminal → value → `AckOptions` → aborted signal → capacity. The same order for every method; `set` throws synchronously, the others return an already-rejected `Promise`, and nothing is sent | [SPEC-extensions.md § Order of call-site checks](SPEC-extensions.md#order-of-call-site-checks) |
+| 47 | Messages outside their window | `{3-consumer}` and `{3-both}` | A `sync` response that answers no outstanding request (a second one on the same transport) is dropped with a warn-log: no `onUpdate`, no cache write, the channel untouched, whatever it contains. An `update` that arrives before the `sync` response is dropped without a log entry: the property stays absent, and the initial state is delivered once, by the response. A `return` / `throw` is delivered whenever it arrives | [SPEC-extensions.md § Remote proxy lifecycle](SPEC-extensions.md#remote-proxy-lifecycle) ("What a consumer does with a message outside its window") + [§ Consumer-side malformed message handling](SPEC-extensions.md#consumer-side-malformed-message-handling) |
+| 48 | `dispose()` and a transport close | `{3-consumer}` and `{3-both}` | Whichever comes first decides. `dispose()` first: pending and queued entries reject in caller order with `WC_BINDABLE_DISPOSED`, and a close reported afterwards, including from inside the transport's own `dispose()`, is ignored. Close first: they reject with `WC_BINDABLE_TERMINAL_FAILURE`, and a later `dispose()` settles nothing further. Each entry settles exactly once, and the transport is released exactly once | [SPEC-extensions.md § Remote proxy lifecycle](SPEC-extensions.md#remote-proxy-lifecycle) ("`dispose()` and a transport close") |
+| 49 | Producer-side shell lifecycle | `{3-producer}` and `{3-both}` | Active: `set` / `cmd` are served and changes forwarded before any `sync` request. BuildingSyncSnapshot: an `update` produced while a snapshot is built is sent after the `sync` response, in order, and not at all if the response could not be sent; no second snapshot is started inside the first. Disposed: an inbound message does nothing, no change is forwarded, a command still running sends no reply, and the transport is released once | [SPEC-extensions.md § Producer-side shell lifecycle](SPEC-extensions.md#producer-side-shell-lifecycle) |
 
 ## Known divergences in the reference implementation
 
@@ -988,7 +992,7 @@ Use a recording transport that asserts nothing was sent on the wire.
 
 ### 21. Duplicate pending `id` rejection (producer side)
 
-**Setup.** A producer-side shell in Active state. The consumer (or a test harness simulating one) sends two `cmd` envelopes carrying the **same `id`** before the first one has been settled (no `return` / `throw` emitted yet). The producer's command implementation is asynchronous so the first call is still pending when the second arrives:
+**Setup.** A producer-side shell in Active state ([SPEC-extensions.md § Producer-side shell lifecycle](SPEC-extensions.md#producer-side-shell-lifecycle)). The consumer (or a test harness simulating one) sends two `cmd` envelopes carrying the **same `id`** before the first one has been settled (no `return` / `throw` emitted yet). The producer's command implementation is asynchronous so the first call is still pending when the second arrives:
 
 ```javascript
 class SlowProducer extends EventTarget {
@@ -1036,7 +1040,7 @@ transport.emitInbound({ type: "cmd", name: "slow", id: "dup-1", args: [] });
 
 ### 22. Empty-string `id` rejection (producer side)
 
-**Setup.** A producer-side shell in Active state. The harness emits malformed inbound messages whose `id` is `""` (or otherwise not a non-empty string):
+**Setup.** A producer-side shell in Active state ([SPEC-extensions.md § Producer-side shell lifecycle](SPEC-extensions.md#producer-side-shell-lifecycle)). The harness emits malformed inbound messages whose `id` is `""` (or otherwise not a non-empty string):
 
 ```javascript
 const transport = new RecordingTransport();
@@ -1780,7 +1784,12 @@ try { proxy.set("x", 2); } catch (e) { threwOnTerminal = true; thrownError = e; 
 - `thrownError.code === "WC_BINDABLE_TERMINAL_FAILURE"` — the locally-synthesized-error MUST in [SPEC-extensions.md § Error envelope](SPEC-extensions.md#error-envelope) applies to `set()`'s terminal throw (the consumer-side proxy builds the Error from a known protocol condition). Implementations MUST NOT use `WC_BINDABLE_PROTOCOL_ERROR` for this case (that code is reserved for wire-protocol bugs / version mismatches) and MUST NOT use `WC_BINDABLE_DISPOSED` (that code is reserved for consumer-initiated `dispose()`). Implementations MAY also carry a richer `thrownError.message` for human diagnostics, but the `code` value is the load-bearing assertion.
 - After the throw: `proxy.setWithAck("x", 3)` MUST return an already-rejected `Promise` (with the same `code === "WC_BINDABLE_TERMINAL_FAILURE"`); `proxy.invoke("fetch")` MUST likewise reject.
 
-**Cross-profile invariant.** Validation throws still apply at the `set()` call site regardless of terminal/transient state — `proxy.set("not-a-declared-input", X)` and `proxy.set("validInput", { d: new Date() })` MUST throw synchronously on the validation gate, *before* the terminal-vs-transient gate runs. This composes with vector 17's call-site-validation rule.
+**Cross-profile invariant.** `set()` still fails at the call site, synchronously, in every state. Which failure it reports follows [SPEC-extensions.md § Order of call-site checks](SPEC-extensions.md#order-of-call-site-checks) (vector 46):
+
+- In a **transient** outage the proxy has not been told of anything, so validation is all there is: `proxy.set("not-a-declared-input", X)` and `proxy.set("validInput", { d: new Date() })` MUST throw their validation errors.
+- In **TerminalFailure** the name is checked before the proxy's state, and the value after it: `proxy.set("not-a-declared-input", X)` MUST throw `WC_BINDABLE_UNDECLARED_INPUT`, and `proxy.set("validInput", { d: new Date() })` MUST throw `WC_BINDABLE_TERMINAL_FAILURE`.
+
+This composes with vector 17's call-site-validation rule: whether a call is queued or sent, its checks run when it is made.
 
 **Why the bifurcation matters.** The `set()` row of [SPEC-extensions.md § Failure & recovery quick reference](SPEC-extensions.md#failure--recovery-quick-reference) (both the failure-and-recovery table and the retry-guidance table) calls this out as the spec's most-confused surface. A consumer that uses `set(); invoke()` over a flaky link without realizing `set` is at-most-once on transient outages will see `invoke` run against producer state that never received the `set` update — a class of silent corruption that `setWithAck` exists to make detectable. This vector exists so an implementation cannot pass the surrounding test suite while collapsing the two paths (e.g. always throwing, or never throwing) — the bifurcation is the canonical safety mechanism the consumer relies on.
 
@@ -2174,7 +2183,7 @@ await Promise.all(pending);
 
 **Facade sub-case (conditional).** Whether `proxy.x` exists for a declared input is implementation-defined ([SPEC-extensions.md § Consumer-side proxy `has` trap contract](SPEC-extensions.md#consumer-side-proxy-has-trap-contract), "Scope: inputs and commands"). An implementation whose input facade routes assignment to `set()` (the reference implementation does) therefore throws from the assignment expression: `proxy.x = undefined` throws `WC_BINDABLE_INVALID_JSON_VALUE` and sends nothing. Implementations without an assignable facade skip this sub-case.
 
-**Precedence (informational).** When more than one check fails at once, the spec does not pin which code wins. The reference implementation checks name → disposed → terminal → value: `set("nope", undefined)` throws `WC_BINDABLE_UNDECLARED_INPUT`, `set("x", undefined)` on a disposed proxy throws `WC_BINDABLE_DISPOSED`, and on a terminally failed one `WC_BINDABLE_TERMINAL_FAILURE`. Record the observed order; a different order is not a conformance failure. Each single failure still MUST carry its own registered code (vector 30).
+**Precedence.** When more than one check fails at once, the order is normative ([SPEC-extensions.md § Order of call-site checks](SPEC-extensions.md#order-of-call-site-checks); vector 46): `set("nope", undefined)` throws `WC_BINDABLE_UNDECLARED_INPUT`, `set("x", undefined)` on a disposed proxy throws `WC_BINDABLE_DISPOSED`, and on a terminally failed one `WC_BINDABLE_TERMINAL_FAILURE`. Each single failure still MUST carry its own registered code (vector 30).
 
 **Spec reference.** [SPEC-extensions.md § Methods](SPEC-extensions.md#methods) (the call-site `JsonValue` validation paragraph, the `set` / `invoke` rows) + [§ Design invariants](SPEC-extensions.md#design-invariants) invariant 3 (the `undefined` paragraph, consumer-side client → server traffic) + [§ Pre-sync call state machine](SPEC-extensions.md#pre-sync-call-state-machine).
 
@@ -2442,6 +2451,178 @@ const invalid = ["connected", [42], [""], ["connected", null], [, "connected"], 
 **Conformance interpretation.** The vector pins both halves of "declaration only": core checks the type, so a consumer that does interpret the hint can trust its shape, and core does nothing else with it. An implementation that rejects the dangling name, or that reads the named members, fails this vector.
 
 **Spec reference.** [SPEC.md § Command Descriptor](SPEC.md#command-descriptor) + [§ Discovery API](SPEC.md#discovery-api) + [SPEC-extensions.md § The `requires` hint](SPEC-extensions.md#the-requires-hint).
+
+---
+
+### 46. Order of call-site checks — the first failing check decides
+
+**Setup.** A consumer-side proxy with one declared input `x` and one declared command `run`, over a mock transport that can be made terminal (as in vector 34). Three starting states are used: Active, TerminalFailure (`transport.setTerminal()`), and Disposed (`proxy.dispose()`).
+
+```javascript
+const aborted = () => { const c = new AbortController(); c.abort(); return c.signal; };
+const codeOf = async (call) => {            // works for a throw and for a rejection
+  try { await call(); return "no failure"; } catch (e) { return e.code; }
+};
+```
+
+**Action.** Make calls that fail two checks at once, and record `error.code`. Every row applies to each method that has the parameters involved.
+
+| State | Call | Fails | Expected code |
+|---|---|---|---|
+| Disposed | `set("nope", 1)` / `setWithAck("nope", 1)` / `invoke("nope")` | name, disposed | `WC_BINDABLE_UNDECLARED_INPUT` / `_COMMAND` |
+| TerminalFailure | `set("nope", undefined)` / `invoke("nope", undefined)` | name, terminal, value | `WC_BINDABLE_UNDECLARED_INPUT` / `_COMMAND` |
+| TerminalFailure, then `dispose()` | `set("x", 1)` / `setWithAck("x", 1)` / `invoke("run")` | disposed, terminal | `WC_BINDABLE_DISPOSED` |
+| Disposed | `set("x", undefined)` / `invoke("run", undefined)` | disposed, value | `WC_BINDABLE_DISPOSED` |
+| TerminalFailure | `set("x", new Date())` / `setWithAck("x", undefined)` / `invoke("run", undefined)` | terminal, value | `WC_BINDABLE_TERMINAL_FAILURE` |
+| Active | `setWithAckOptions("x", undefined, { timeoutMs: -1, signal: aborted() })` / `invokeWithOptions("run", [undefined], { timeoutMs: -1, signal: aborted() })` | value, options, signal | `WC_BINDABLE_INVALID_JSON_VALUE` |
+| Active, and before the `sync` response | `setWithAckOptions("x", 1, { timeoutMs: -1, signal: aborted() })` / `invokeWithOptions("run", [], { timeoutMs: NaN, signal: aborted() })` | options, signal | `WC_BINDABLE_INVALID_ACK_OPTIONS` |
+| Before the `sync` response, pre-sync queue full | a call with a bad value / bad options / an aborted signal | that check, capacity | the code of that check, not `WC_BINDABLE_PRE_SYNC_QUEUE_FULL` |
+| Before the `sync` response, pre-sync queue full | a call with nothing else wrong | capacity | `WC_BINDABLE_PRE_SYNC_QUEUE_FULL` |
+
+**Expected.**
+- Each call reports the code in the last column: the first failing check in the order name → disposed → terminal → value → `AckOptions` → aborted signal → capacity.
+- The order is the same for `set`, `setWithAck`, `setWithAckOptions`, `invoke` and `invokeWithOptions`. In particular `invoke` checks the proxy's state before its arguments, as `set` does.
+- `set` throws synchronously; the other methods return an already-rejected `Promise`.
+- No call in the table sends a wire message.
+- A call that fails all of them (`setWithAckOptions("nope", undefined, { timeoutMs: -1, signal: aborted() })` on a proxy disposed after a terminal failure) reports the name.
+
+**Conformance interpretation.** The order decides which code wins; it does not excuse a check. A call that fails exactly one check carries that check's code (vector 30).
+
+**Spec reference.** [SPEC-extensions.md § Order of call-site checks](SPEC-extensions.md#order-of-call-site-checks).
+
+---
+
+### 47. A `sync` response that answers no request, and an `update` that precedes the response, are dropped
+
+**Setup.** A consumer-side proxy with declared properties `value` and `other`, a recording transport, and a logger that records its entries.
+
+**Action — a second `sync` response.**
+
+```javascript
+transport.emitInbound({ type: "sync", values: { value: 1, other: "kept" }, ...baseline });
+const calls = [];
+bind(proxy, (name, value) => calls.push([name, value]));
+calls.length = 0;                                   // the bind-time reads are not the subject
+
+transport.emitInbound({ type: "sync", values: { value: 2 }, undefinedProperties: ["other"], ...baseline });
+```
+
+**Expected — a second `sync` response.**
+- `calls` is empty: no `onUpdate` fired.
+- `proxy.value === 1`, `proxy.other === "kept"` and `"other" in proxy`: the cache was not touched.
+- Exactly one warn-level log entry, and no error-level one.
+- The transport was not disposed; a call pending at the time is still pending and settles on its own reply; a later `update` is applied.
+- The same holds when the second response is malformed — no `values`, no wire baseline, a different `protocol` in its fingerprint. It answers no request, so it is not a handshake and cannot fail one.
+
+**Action — an `update` before the `sync` response.**
+
+```javascript
+const calls = [];
+bind(proxy, (name, value) => calls.push([name, value]));
+
+transport.emitInbound({ type: "update", name: "value", value: "changed early" });
+const before = { calls: calls.slice(), present: "value" in proxy };
+
+transport.emitInbound({ type: "sync", values: { value: "changed early" }, ...baseline });
+```
+
+**Expected — an `update` before the `sync` response.**
+- `before.calls` is empty and `before.present === false`: the update was not applied.
+- Nothing was logged. A producer forwards a change that happens before it reads the `sync` request, and on an ordered channel that `update` arrives first; it is conforming.
+- After the response, `calls` is `[["value", "changed early"]]`: the initial state is delivered once.
+
+**Variant — after a reconnect.** With `value: "before"` cached, take the transport to its terminal state and `reconnect()`. An `update` on the new transport that precedes its `sync` response changes nothing and notifies nobody; `proxy.value` stays `"before"` until the new response is processed.
+
+**Control.** A `return` that arrives before the `sync` response settles its pending entry. (Reaching this needs a consumer that sends calls before the response, which the default profile does not.)
+
+**Why this vector exists.** Both cases were found by running the reference implementation, not by review: it processed a second response, and it applied an early update, which made a property present before the handshake and delivered the same initial value twice. The second case is reachable with conforming peers.
+
+**Spec reference.** [SPEC-extensions.md § Remote proxy lifecycle](SPEC-extensions.md#remote-proxy-lifecycle) ("What a consumer does with a message outside its window") + [§ Consumer-side malformed message handling](SPEC-extensions.md#consumer-side-malformed-message-handling) (the late-or-duplicate-`sync` row and the early-`update` row).
+
+---
+
+### 48. `dispose()` and a transport close — whichever comes first decides
+
+**Setup.** A consumer-side proxy in Active state with two pending calls issued in caller order, both with `timeoutMs: 0`, over a transport whose own `dispose()` reports the close synchronously:
+
+```javascript
+const transport = {
+  disposeCalls: 0,
+  send() {},
+  onMessage(h) { this.message = h; },
+  onClose(h)   { this.closed = h; },
+  dispose()    { this.disposeCalls++; this.closed?.(); },   // reports its own close
+};
+
+const p1 = proxy.setWithAckOptions("x", 1, { timeoutMs: 0 });
+const p2 = proxy.invokeWithOptions("run", [], { timeoutMs: 0 });
+```
+
+**Action and Expected — `dispose()` first.** Call `proxy.dispose()`.
+- `p1` then `p2` reject, each with `error.code === "WC_BINDABLE_DISPOSED"`, and each settles exactly once. The close the transport reported from inside its `dispose()` did not turn the rejection into `WC_BINDABLE_TERMINAL_FAILURE`, and did not settle anything a second time.
+- `transport.disposeCalls === 1`.
+- The proxy is Disposed: a later `set` throws `WC_BINDABLE_DISPOSED`, and `reconnect()` throws.
+
+**Action and Expected — close first.** Call `transport.closed()`, then `proxy.dispose()`.
+- At the close, `p1` then `p2` reject with `WC_BINDABLE_TERMINAL_FAILURE`, and a `set` throws that code.
+- `dispose()` settles nothing further: the two rejections keep their code and their count of one.
+- `transport.disposeCalls === 1`: the proxy released the transport when it closed and does not release it again.
+- After `dispose()`, a `set` throws `WC_BINDABLE_DISPOSED`.
+
+**Action and Expected — a close after `dispose()`.** After `proxy.dispose()`, call `transport.closed()` and `proxy.dispose()` again: neither throws, nothing is settled, nothing is logged, and `transport.disposeCalls` is still `1`.
+
+**Variant — queued calls.** The same with two calls made before the `sync` response: `dispose()` rejects both with `WC_BINDABLE_DISPOSED`, in caller order, and nothing but the `sync` request was ever sent.
+
+**Spec reference.** [SPEC-extensions.md § Remote proxy lifecycle](SPEC-extensions.md#remote-proxy-lifecycle) ("`dispose()` and a transport close: whichever comes first decides") + [§ Lifecycle methods](SPEC-extensions.md#lifecycle-methods).
+
+---
+
+### 49. The producer-side shell's lifecycle — Active, BuildingSyncSnapshot, Disposed
+
+**Setup.** A producer-side shell over a recording transport, and a Core with a getter that has a side effect, which is how an `update` comes to be produced while a snapshot is being built:
+
+```javascript
+class Ledger extends EventTarget {
+  static wcBindable = {
+    protocol: "wc-bindable",
+    version: 1,
+    properties: [
+      { name: "total", event: "ledger:total" },
+      { name: "count", event: "ledger:count" },
+    ],
+    inputs: [{ name: "rate" }],
+    commands: [{ name: "bump" }, { name: "slow", async: true }],
+  };
+  count = 0;
+  get total() {                     // reading it recomputes `count` and announces it
+    this.count++;
+    this.dispatchEvent(new CustomEvent("ledger:count", { detail: this.count }));
+    this.onRead?.();                // a hook the test uses to act during the build
+    return 100;
+  }
+  bump() { /* count += 10, announce, return count */ }
+  slow() { return new Promise((resolve) => { this.release = resolve; }); }
+}
+```
+
+**Active.**
+- Before any `sync` request, a `set` is applied and a `cmd` runs and is answered; the change the command causes is sent as an `update`. The producer has no counterpart to the consumer's PreSync.
+- Two `sync` requests, one after the other, get two responses, each a fresh snapshot.
+
+**BuildingSyncSnapshot.**
+- One `sync` request produces, in this order: the `sync` response, then `{ type: "update", name: "count", value: 1 }`. The update was produced while the snapshot was read; it is sent after the response, not before it and not lost.
+- With several updates produced during the build, they follow the response in the order they were produced.
+- A `sync` request delivered from inside the build (`onRead`) does not start a second snapshot inside the first. A shell either answers it with the response being built, so that one response is sent in all (the reference implementation does this), or answers it afterwards with a complete second sequence. It never sends an `update` buffered for the first response ahead of that response.
+- A `set` and a `cmd` delivered from inside the build are handled: the setter runs, and the `return` for the command is sent at once, ahead of the `sync` response. The `update` the command causes is buffered like any other.
+- If the transport refuses the `sync` response, the updates buffered for it are not sent either. The shell is Active again, and the next `sync` request is answered in full.
+
+**Disposed.**
+- After `dispose()`: an inbound `sync`, `set` or `cmd` does nothing — the Core is not read, the setter and the command do not run, and nothing is sent, not even a `throw` for a message with an `id`. A change event from the Core is not forwarded.
+- A command that was still running when the shell was disposed sends no reply when it settles.
+- `dispose()` is idempotent, and the transport's `dispose` is called once.
+- A transport that reports its close puts the shell in Disposed. When the transport reports the close from inside its own `dispose()`, the shell still releases it once.
+
+**Spec reference.** [SPEC-extensions.md § Producer-side shell lifecycle](SPEC-extensions.md#producer-side-shell-lifecycle) + [§ Message types — client → server](SPEC-extensions.md#message-types--client--server) (the duplicate-id rule; conflation of `sync` requests).
 
 ---
 
