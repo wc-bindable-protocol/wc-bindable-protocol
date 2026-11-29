@@ -133,17 +133,6 @@ describe("fire-and-forget set() before the sync response (vector 17, default pro
     expect(sent.at(-1)).toEqual({ type: "set", name: "url", value: { path: "/before" } });
   });
 
-  it("is sent to a legacy producer too: set does not depend on setAck", async () => {
-    const { proxy, wire, sync } = setup();
-    const acked = caught(proxy.setWithAck("url", "/acked"));
-    proxy.set("url", "/plain");
-
-    sync({ setAck: false });
-
-    expect((await acked).code).toBe("WC_BINDABLE_SET_ACK_UNSUPPORTED");
-    expect(wire()).toEqual(["sync", "set url"]);
-  });
-
   it("still validates at the call site: an undeclared name or a non-JsonValue throws and is not queued", () => {
     const { proxy, sent, sync } = setup();
 

@@ -5,6 +5,37 @@ import type {
   ClientMessage,
   ServerMessage,
 } from "../src/types.js";
+import { buildDeclarationFingerprint } from "../src/declarationFingerprint.js";
+
+/**
+ * The capabilities every `sync` response carries (SPEC-extensions.md § Wire
+ * baseline). A consumer refuses a response without all three.
+ */
+export const BASELINE_CAPABILITIES = { setAck: true, undefinedProperties: true, getterFailures: true } as const;
+
+/**
+ * A well-formed `sync` response from a producer whose declaration is
+ * `declaration`: `values`, the baseline capabilities and the declaration's
+ * fingerprint. `overrides` is applied last; a key set to `undefined` is
+ * removed, so a test can build a response that lacks one field.
+ */
+export function baselineSync(
+  declaration: WcBindableDeclaration,
+  values: Record<string, unknown> = {},
+  overrides: Record<string, unknown> = {},
+): ServerMessage {
+  const message: Record<string, unknown> = {
+    type: "sync",
+    values,
+    capabilities: { ...BASELINE_CAPABILITIES },
+    declarationFingerprint: buildDeclarationFingerprint(declaration),
+  };
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) delete message[key];
+    else message[key] = value;
+  }
+  return message as unknown as ServerMessage;
+}
 
 /** A mock transport pair that directly connects client and server. */
 export function createMockTransportPair(): {
@@ -63,43 +94,36 @@ export function flush(): Promise<void> {
 }
 
 /**
- * Drive a proxy out of PreSync into Active by synthesizing a minimal
- * `sync` response and feeding it through the supplied `handler`. After
- * this returns, the proxy's pre-sync queue is drained and subsequent
- * `setWithAck` / `invoke` calls take the steady-state path (immediate
- * wire send) — which is what most tests want when they are not
- * exercising the pre-sync queue behavior itself.
+ * Drive a proxy out of PreSync into Active by feeding a well-formed `sync`
+ * response through the supplied `handler`. After this returns, the proxy's
+ * pre-sync queue is drained and subsequent `setWithAck` / `invoke` calls
+ * take the steady-state path (immediate wire send) — which is what most
+ * tests want when they are not exercising the pre-sync queue itself.
  *
- * Defaults to advertising `setAck: true` so `setWithAck` works; pass
- * `setAck: false` to simulate a legacy server. Pass `values` /
- * `undefinedProperties` / `getterFailures` / `declarationFingerprint`
- * to override individual fields for tests that need them.
+ * The response carries the wire baseline for `declaration` (default: the
+ * declaration of {@link TestCore}, which most tests use). Pass `values` /
+ * `undefinedProperties` / `getterFailures` / `capabilities` /
+ * `declarationFingerprint` to replace individual fields.
  */
 export function deliverSync(
   handler: ((msg: ServerMessage) => void) | null | undefined,
   opts: {
-    setAck?: boolean;
+    declaration?: WcBindableDeclaration;
     values?: Record<string, unknown>;
     undefinedProperties?: string[];
     getterFailures?: string[];
-    capabilities?: { setAck?: boolean; undefinedProperties?: boolean; getterFailures?: boolean };
-    declarationFingerprint?: import("../src/types.js").DeclarationFingerprint;
+    capabilities?: Record<string, unknown>;
+    declarationFingerprint?: unknown;
   } = {},
 ): void {
   if (!handler) {
     throw new Error("deliverSync: handler is not registered yet; call after createRemoteCoreProxy()");
   }
-  const setAck = opts.setAck ?? true;
-  const capabilities = opts.capabilities ?? { setAck };
-  const msg: ServerMessage = {
-    type: "sync",
-    values: opts.values ?? {},
-    ...(capabilities ? { capabilities } : {}),
-    ...(opts.undefinedProperties ? { undefinedProperties: opts.undefinedProperties } : {}),
-    ...(opts.getterFailures ? { getterFailures: opts.getterFailures } : {}),
-    ...(opts.declarationFingerprint ? { declarationFingerprint: opts.declarationFingerprint } : {}),
-  };
-  handler(msg);
+  const overrides: Record<string, unknown> = {};
+  for (const key of ["undefinedProperties", "getterFailures", "capabilities", "declarationFingerprint"] as const) {
+    if (opts[key] !== undefined) overrides[key] = opts[key];
+  }
+  handler(baselineSync(opts.declaration ?? TestCore.wcBindable, opts.values ?? {}, overrides));
 }
 
 /** A simple test Core with wcBindable declaration. */

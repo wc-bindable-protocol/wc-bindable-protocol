@@ -168,14 +168,25 @@ describe("locally-synthesized errors carry a code (vector 30)", () => {
     });
   });
 
-  describe("setAck capability", () => {
-    it("rejects an eagerly-sent pre-sync setWithAck with WC_BINDABLE_SET_ACK_UNSUPPORTED once sync reveals a legacy producer", async () => {
+  describe("a sync response without the wire baseline", () => {
+    it("rejects an eagerly-sent pre-sync setWithAck with WC_BINDABLE_PROTOCOL_ERROR once the response is refused", async () => {
       const { proxy, sync } = unresponsive({ preSyncBehavior: "eager" });
       const pending = caught(proxy.setWithAck("url", "/api"));
 
-      sync({ setAck: false });
+      sync({ capabilities: { setAck: false, undefinedProperties: true, getterFailures: true } });
 
-      expect(await pending).toMatchObject({ code: "WC_BINDABLE_SET_ACK_UNSUPPORTED" });
+      expect(await pending).toMatchObject({ code: "WC_BINDABLE_PROTOCOL_ERROR" });
+    });
+
+    it("rejects a queued one the same way, and later calls with WC_BINDABLE_TERMINAL_FAILURE", async () => {
+      const { proxy, sent, sync } = unresponsive();
+      const pending = caught(proxy.setWithAck("url", "/api"));
+
+      sync({ capabilities: {} });
+
+      expect(await pending).toMatchObject({ code: "WC_BINDABLE_PROTOCOL_ERROR" });
+      expect(await caught(proxy.setWithAck("url", "/later"))).toMatchObject({ code: "WC_BINDABLE_TERMINAL_FAILURE" });
+      expect(sent).toEqual([{ type: "sync" }]);
     });
   });
 

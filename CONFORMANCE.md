@@ -14,6 +14,8 @@ Each vector below is structured the same way: **Setup → Action → Expected �
 >
 > **How the reference implementation tracks these vectors.** Every vector is named in the title of at least one test in this repository — `vector 23`, `AP1`, `C12` — and `node scripts/check-conformance.mjs` fails when a vector has no test, or when a test names a vector that does not exist. The vectors the reference implementation does not satisfy are listed in [§ Known divergences in the reference implementation](#known-divergences-in-the-reference-implementation); the ones that do not apply to it are in [`conformance-exceptions.json`](conformance-exceptions.json), each with a reason.
 
+> **`sync` responses in the samples.** A consumer refuses a `sync` response that lacks the wire baseline ([SPEC-extensions.md § Wire baseline](SPEC-extensions.md#wire-baseline); vectors 10 and 36). In the samples, `...baseline` stands for the two fields every well-formed response carries: `capabilities: { setAck: true, undefinedProperties: true, getterFailures: true }` and `declarationFingerprint`, the fingerprint of the declaration the proxy under test was created with. A sample that is about one of those two fields writes it out instead.
+
 ## Summary
 
 Conformance is **facet-based, not monolithic** — an implementation does not need to pass every vector to be conformant; it needs to pass the vectors applicable to the level + role combination it claims. The facets:
@@ -41,7 +43,7 @@ Compound shorthand: `{1O, 2}` means "Level 1 observer facet + Level 2"; `{3-cons
 | 7 | JsonValue | `{3-consumer}` and `{3-producer}` (and `{3-both}`) — every side that serializes payloads to the wire | Non-finite numbers, non-plain-prototype objects, `Array` subclass instances, sparse-hole arrays, accessor-property objects, non-enumerable objects, functions, `BigInt`, cyclic references, and `undefined` at any position (top level, object property, array element) are rejected by `JsonValue` validation — for `set` / `setWithAck` values and for `invoke` arguments alike. Symbol-keyed objects are rejected **by default**; an implementation MAY accept them only by documenting the opt-out and silently dropping the symbol keys at serialization (see the detail section) | [SPEC-extensions.md § Design invariants → invariant 3](SPEC-extensions.md#extension-2--wire-format-remote-proxying) |
 | 8 | Teardown | `{1O, 2}` (and any other 1O implementation that hands a cleanup function back to the caller) | If `addEventListener` throws on the Nth listener install, the previous N-1 listeners MUST be removed before the throw propagates | [SPEC.md § Teardown Contract](SPEC.md#teardown-contract) |
 | 9 | setWithAck | `{3-both}` end-to-end; producer-side semantics tested on `{3-producer}`, consumer-side semantics tested on `{3-consumer}` | The returned `Promise` MUST NOT resolve before the JS-level assignment `target[name] = value` has executed on the producer side | [SPEC-extensions.md § Methods](SPEC-extensions.md#methods) (the `setWithAck` row) + [§ setWithAck end-to-end](SPEC-extensions.md#setwithack-end-to-end) |
-| 10 | setWithAck legacy | `{3-consumer}` and `{3-both}` (the consumer-side rejection rule is what is tested; producer side participates only as a stub that omits `setAck`) | If the producer's `sync` response omits / sets-false `capabilities.setAck`, `setWithAck` MUST return an already-rejected `Promise` whose `error.code === "WC_BINDABLE_SET_ACK_UNSUPPORTED"` and MUST NOT send an id-bearing `set` on the wire. The pinned code is what makes consumer recovery (typical pattern: fall back to fire-and-forget `set`) robust against `error.message` localization / runtime differences | [SPEC-extensions.md § Message types — server → client](SPEC-extensions.md#message-types--server--client) (setAck capability bullets) + [§ Pre-sync call state machine](SPEC-extensions.md#pre-sync-call-state-machine) + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_SET_ACK_UNSUPPORTED` row) |
+| 10 | Wire baseline: capabilities | `{3-consumer}` and `{3-both}` (the producer side participates only as a stub) | A `sync` response that does not advertise `capabilities.setAck`, `capabilities.undefinedProperties` and `capabilities.getterFailures`, each as `true`, MUST be handled as a malformed `sync`: every queued call rejects in caller order with `WC_BINDABLE_PROTOCOL_ERROR`, nothing but the `sync` request is ever sent, the proxy enters TerminalFailure and the transport is disposed. A response that carries the baseline is accepted, and a capability the consumer does not know is ignored | [SPEC-extensions.md § Wire baseline](SPEC-extensions.md#wire-baseline) + [§ Consumer-side malformed message handling](SPEC-extensions.md#consumer-side-malformed-message-handling) |
 | 11 | onUpdate validity | **`{2}` MUST**; `{1O without 2}` SHOULD (MAY defer to first invocation — see body) | **`{2}` (binding pass/fail):** `bind(target, "not-a-function")` (and other non-function `onUpdate` values) MUST throw a synchronous `TypeError` at `bind()` entry, **including** on an empty-`properties` target where deferred detection would never fire. **`{1O without 2}` (informational):** SHOULD throw synchronously; an implementation that defers MUST still surface the `TypeError` at the first attempted `onUpdate` invocation, so a non-empty-`properties` target produces the throw at initial-sync delivery time | [SPEC.md § onUpdate validity](SPEC.md#onupdate-validity) |
 | 12 | Hostile discovery | `{1O, 2}` (any implementation exposing `getWcBindableDeclaration` / `isWcBindable`) | A target whose `constructor.wcBindable` access throws (Proxy `get` trap that raises, throwing accessor on a Schema field, null-prototype constructor) MUST result in `getWcBindableDeclaration() === undefined`, `isWcBindable() === false`, and `bind()` returning a non-bindable no-op cleanup — no error escapes the helpers | [SPEC.md § Discovery API](SPEC.md#discovery-api) (MUST NOT throw) |
 | 13 | Deferred sync ordering | `{1O}` for general-purpose browser JS implementations targeting `HTMLElement` with `syncOn: "connect"`. MAY be skipped **only** under the spec-defined fallback conditions: non-browser runtime without DOM globals, non-`HTMLElement` / synthetic / already-connected target, or an explicitly scoped profile that documents non-support of browser DOM deferred-sync. A `{1O}` implementation **SHOULD NOT** skip this vector merely by ignoring `syncOn: "connect"` — see body | Under `syncOn: "connect"`, a setter-driven property mutation on the still-unconnected target (which dispatches the change event as a side effect) MUST surface the event to `onUpdate` first; the deferred initial sync runs afterward and delivers `target[prop.name]` as read at connection time | [SPEC.md § Initial Value Synchronization → Ordering vs subsequent events](SPEC.md#ordering-vs-subsequent-events) |
@@ -54,7 +56,7 @@ Compound shorthand: `{1O, 2}` means "Level 1 observer facet + Level 2"; `{3-cons
 | 20 | Reserved prototype-pollution names | `{3-consumer}` and `{3-producer}` (and `{3-both}`) | A declaration containing a `properties` / `inputs` / `commands` `name` exactly equal to `"__proto__"`, `"constructor"`, or `"prototype"` MUST cause the consumer-side proxy constructor and the producer-side shell constructor to throw synchronously with an `Error` whose `error.code === "WC_BINDABLE_RESERVED_NAME"`; no wire traffic MUST be sent for such a name. The same rule as the `@wc-bindable/` prefix vector (#15) — including the same pinned `code` — applied to the second normative reserved-name rule | [SPEC-extensions.md § Reserved names](SPEC-extensions.md#reserved-names) (rule 2) + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_RESERVED_NAME` row) |
 | 21 | Duplicate pending `id` rejection | `{3-producer}` and `{3-both}` | If the producer receives a `cmd` or id-bearing `set` whose `id` matches a pending entry (return/throw not yet emitted), the producer MUST NOT execute the later message and **MUST NOT emit a `return` / `throw` envelope carrying the duplicate `id` as the response to the later message** (the wire `id` would be ambiguous and a conformant consumer would settle the original call against it). Two conformant producer responses, with different effects on the original pending entry: (a) **log + drop path** — keep the first pending entry untouched (MUST NOT cancel, reject, or otherwise settle it; the original call continues to its natural settlement); silently drop the later duplicate-`id` message. (b) **TerminalFailure path** — transition the channel to TerminalFailure with a synthetic `WC_BINDABLE_DUPLICATE_ID` reason; as part of standard channel teardown the producer MAY reject every outstanding pending entry (including the original whose `id` was duplicated). Neither path emits a wire `return` / `throw` carrying the duplicate `id` as the later message's reply | [SPEC-extensions.md § Message types — client → server](SPEC-extensions.md#message-types--client--server) (id-constraints bullet) |
 | 22 | Empty-string `id` rejection | `{3-producer}` and `{3-both}` | An inbound `cmd` or id-bearing `set` whose `id` is `""` (or any non-string) MUST be treated as malformed. The producer MUST log + drop (no `throw` reply is reachable, since no conformant consumer allocates `""` to await on) and MUST NOT touch the Core | [SPEC-extensions.md § Message types — client → server](SPEC-extensions.md#message-types--client--server) (id-constraints bullet, first sub-bullet) |
-| 23 | Malformed `sync` ⇒ terminal | `{3-consumer}` and `{3-both}` | A malformed `sync` response (missing `values`, type-mismatched fields) MUST cause the consumer-side proxy to settle every queued pending entry as Rejected in caller order with a `WC_BINDABLE_PROTOCOL_ERROR`-coded error, transition to TerminalFailure, and signal the transport to dispose. This is the one consumer-side path where a single malformed envelope escalates to teardown | [SPEC-extensions.md § Consumer-side malformed message handling](SPEC-extensions.md#consumer-side-malformed-message-handling) |
+| 23 | Malformed `sync` ⇒ terminal | `{3-consumer}` and `{3-both}` | A malformed `sync` response (missing `values`, type-mismatched fields, or the wire baseline missing — vectors 10 and 36) MUST cause the consumer-side proxy to settle every queued pending entry as Rejected in caller order with a `WC_BINDABLE_PROTOCOL_ERROR`-coded error, transition to TerminalFailure, and signal the transport to dispose. This is the one consumer-side path where a single malformed envelope escalates to teardown | [SPEC-extensions.md § Consumer-side malformed message handling](SPEC-extensions.md#consumer-side-malformed-message-handling) |
 | 24 | Malformed `return`/`throw` ⇒ drop or per-entry reject | `{3-consumer}` and `{3-both}` | A malformed `return` or `throw` envelope MUST NOT close the transport. If the `id` field is well-formed AND matches a pending entry, the proxy MUST reject that entry with a `WC_BINDABLE_PROTOCOL_ERROR`-coded synthetic error built locally (NOT pass-through the malformed `error` object). Otherwise drop + warn-log | [SPEC-extensions.md § Consumer-side malformed message handling](SPEC-extensions.md#consumer-side-malformed-message-handling) |
 | 25 | `update.value` absence via key-presence | `{3-consumer}` and `{3-both}` | The consumer-side proxy MUST distinguish "the `value` key is absent" from "the `value` key is present and holds `undefined`" via key-presence check (`Object.hasOwn(msg, "value")`), not via `msg.value === undefined`. The two are equivalent post-`JSON.parse` but the spec contract is key-presence, not value comparison — implementations that use `=== undefined` are non-conformant against non-`JSON.parse` boundaries (in-process test harnesses, hand-rolled envelopes) | [SPEC-extensions.md § Update envelope value field](SPEC-extensions.md#update-envelope-value-field) (hasOwn rule) |
 | 26 | Transport at-most-once delivery | Any transport adapter packaged with `{3-consumer}` / `{3-producer}` / `{3-both}` | A conformant transport adapter MUST deliver each accepted `send(message)` to the peer's `onMessage` at most once. Adapters built on a medium that may duplicate frames MUST either de-duplicate at the adapter boundary (e.g. via a per-frame sequence number the adapter strips before invoking `onMessage`) or treat any observed duplication as a terminal transport failure (`onClose` fires; subsequent traffic dropped). Test by injecting a duplicate frame at the adapter's underlying medium and asserting one of the two behaviors; silent double-delivery to `onMessage` is non-conformant. **For transports whose underlying medium cannot duplicate frames under test** (a strict in-process mock, WebSocket-over-TCP with no proxy in front of it, single-`MessagePort` peer-to-peer), the duplicate-injection setup is not reachable and the vector MAY be satisfied by inspecting the adapter's `send` / `onMessage` paths and asserting it contains no retry / replay code path that can call `onMessage` twice for one accepted `send()` — i.e. the at-most-once property holds by construction rather than by runtime defense. Implementations SHOULD document which of the two satisfaction modes their adapter uses | [SPEC-extensions.md § Transport adapter contract](SPEC-extensions.md#transport-adapter-contract) (invariant 7) |
@@ -62,17 +64,17 @@ Compound shorthand: `{1O, 2}` means "Level 1 observer facet + Level 2"; `{3-cons
 | 28 | `reconnect()` after TerminalFailure: fresh `sync`; old pending NOT replayed | `{3-consumer}` and `{3-both}` that ship `reconnect()` (OPTIONAL per [§ Lifecycle methods](SPEC-extensions.md#lifecycle-methods); implementations that omit `reconnect` are conformant and this vector is N/A) | After the channel enters TerminalFailure, every pending entry MUST have been rejected (per vector 27's drain rule applied to TerminalFailure). On `reconnect(transport)` with a fresh transport, the proxy MUST send a new `{ "type": "sync" }` envelope and MUST NOT replay any of the previously-rejected pending messages on the new transport. `reconnect()` MUST throw synchronously when the proxy is already disposed OR when the existing transport is still active (re-attaching to a healthy connection is a programmer error) | [SPEC-extensions.md § Lifecycle methods](SPEC-extensions.md#lifecycle-methods) (reconnect row) + [§ Remote proxy lifecycle](SPEC-extensions.md#remote-proxy-lifecycle) (TerminalFailure → Reconnecting → PreSync) |
 | 29 | Cache validity across TerminalFailure / Reconnecting | `{3-consumer}` and `{3-both}` | During TransientFailure, TerminalFailure, and Reconnecting (before the next `sync` response arrives), the per-property cache MUST be preserved as last-known-value: `proxy.<N>` reads the same value it returned before the lifecycle transition, and `N in proxy` stays `true` for `N` that was cached before the transition. The proxy MUST NOT zero / clear / mark-stale the cache merely because the transport state changed. The new `sync` response (after reconnect) re-applies the [§ Consumer-side sync-response handling](SPEC-extensions.md#consumer-side-sync-response-handling--reference-pseudocode) rules diff-style: `N` now present in `values` / `undefinedProperties` updates the cache and re-fires `onUpdate`; `N` now omitted from both (and not in `getterFailures`) removes the cache entry and flips `has` back to `false` without dispatching a synthetic removal event | [SPEC-extensions.md § Cache validity across transport lifecycle](SPEC-extensions.md#cache-validity-across-transport-lifecycle) |
 | 30 | Locally-synthesized errors MUST carry `code` | `{3-consumer}` and `{3-both}` (consumer-side synthetic errors); `{3-producer}` and `{3-both}` (producer-side `throw` envelope emission for locally-synthesized failures); sub-case (h) end-to-end on `{3-both}` (consumer pass-through on `{3-consumer}`, producer code handling on `{3-producer}`) | Every locally-synthesized protocol error reaching the consumer's `catch` MUST carry `error.code` drawn from the registry in [SPEC-extensions.md § Error envelope → Machine-readable code field](SPEC-extensions.md#error-envelope). Concretely test: (a) `setWithAckOptions(name, value, { timeoutMs: 1 })` against an unresponsive producer rejects with `error.code === "WC_BINDABLE_TIMEOUT"`; (b) `invokeWithOptions(name, args, { signal })` aborted after send rejects with `error.code === "WC_BINDABLE_ABORTED"`; (c) `setWithAck(name, new Date())` (or any non-`JsonValue`) rejects with `error.code === "WC_BINDABLE_INVALID_JSON_VALUE"`; (d) malformed inbound `sync` (per vector 23) drains pending with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`; (e) `proxy.dispose()` with one or more pending calls drains them with `error.code === "WC_BINDABLE_DISPOSED"` (per vector 27); (f) transport-induced TerminalFailure drains pending with `error.code === "WC_BINDABLE_TERMINAL_FAILURE"` (per vector 28); (g) `setWithAckOptions(name, value, { timeoutMs: -1 })` (or any negative / non-finite / non-numeric `timeoutMs`) rejects with `error.code === "WC_BINDABLE_INVALID_ACK_OPTIONS"` AND `error.name === "RangeError"` (the RangeError-shaped minimum requirement per [SPEC-extensions.md § AckOptions](SPEC-extensions.md#ackoptions)). The spec additionally requires the returned Promise to be **synchronously** already-rejected (not microtask-deferred), but this vector's `try / await / catch` shape verifies the observable error shape only — synchrony timing is tracked as future-work, see "[Synchrony of `setWithAckOptions` / `invokeWithOptions` invalid-`timeoutMs` rejection](#what-this-list-does-not-cover)". Application throws from the producer's command / setter (canonical example: `target.fetch()` throws a `RangeError`) MAY omit `code` or carry `WC_BINDABLE_REMOTE_THROW` — application throws MUST NOT repurpose any other registered `WC_BINDABLE_*` code. (h) Application-error codes end to end: a `code` on an inbound `throw` reaches `err.code` unchanged; an application-supplied `WC_BINDABLE_*` code — on an `Error` or on a thrown plain object — never reaches the consumer as the protocol code it names (it arrives as `WC_BINDABLE_REMOTE_THROW`, or absent); a consumer-only code (`WC_BINDABLE_DISPOSED`, `WC_BINDABLE_TIMEOUT`, …) arriving in a `throw` envelope is surfaced as `WC_BINDABLE_REMOTE_THROW`; a non-`Error` throw rejects with an `Error` named `"NonErrorThrow"` | [SPEC-extensions.md § Error envelope → Code-emission rule for locally-synthesized errors](SPEC-extensions.md#error-envelope) (origin-conditional MUST / MAY, both emission sites) |
-| 31 | `getterFailures` does NOT touch cache; subsequent `update` recovers | `{3-consumer}` and `{3-both}` | Setup: producer's first `sync` response includes `values: { v: 42 }` and `capabilities: { setAck: true, getterFailures: true }`. After consumer caches `v === 42`, force a re-sync (via reconnect or a producer-issued fresh `sync`) whose response carries `values: {}` and `getterFailures: ["v"]`. Expected: (a) `proxy.v === 42` is preserved (cache NOT reverted to `undefined`); (b) no `onUpdate` event is dispatched for `v` as part of the failed-getter sync; (c) the consumer logger receives a warn-level message naming `v`; (d) a subsequent `{ type: "update", name: "v", value: 99 }` from the producer normally updates the cache to `99` and dispatches `onUpdate("v", 99)` — the getter failure does NOT permanently taint the property | [SPEC-extensions.md § `getterFailures` semantics](SPEC-extensions.md#getterfailures-semantics) + [§ Consumer-side sync-response handling](SPEC-extensions.md#consumer-side-sync-response-handling--reference-pseudocode) |
+| 31 | `getterFailures` does NOT touch cache; subsequent `update` recovers | `{3-consumer}` and `{3-both}` | Setup: producer's first `sync` response includes `values: { v: 42 }`. After consumer caches `v === 42`, force a re-sync (via reconnect or a producer-issued fresh `sync`) whose response carries `values: {}` and `getterFailures: ["v"]`. Expected: (a) `proxy.v === 42` is preserved (cache NOT reverted to `undefined`); (b) no `onUpdate` event is dispatched for `v` as part of the failed-getter sync; (c) the consumer logger receives a warn-level message naming `v`; (d) a subsequent `{ type: "update", name: "v", value: 99 }` from the producer normally updates the cache to `99` and dispatches `onUpdate("v", 99)` — the getter failure does NOT permanently taint the property | [SPEC-extensions.md § `getterFailures` semantics](SPEC-extensions.md#getterfailures-semantics) + [§ Consumer-side sync-response handling](SPEC-extensions.md#consumer-side-sync-response-handling--reference-pseudocode) |
 | 32 | Malformed `update` drops + warns; transport stays open; next valid `update` processed | `{3-consumer}` and `{3-both}` | Inject a malformed `update` envelope (missing `name`, non-string `name`, or present `value` that fails `JsonValue` deep validation). Expected: (a) the proxy does NOT throw, does NOT close the transport, and does NOT write the cache for the property whose `name` was malformed (if any); (b) the consumer's `bind()` callback receives NO event for the malformed envelope; (c) the proxy logger receives a warn-level entry naming the field that failed; (d) a subsequent well-formed `{ type: "update", name: "value", value: "ok" }` envelope is processed normally — the cache updates, `onUpdate("value", "ok")` fires. This is the asymmetry from vector 23: malformed `sync` escalates to TerminalFailure, malformed `update` degrades gracefully | [SPEC-extensions.md § Consumer-side malformed message handling](SPEC-extensions.md#consumer-side-malformed-message-handling) (malformed `update` row) |
 | 33 | Deferred initial-sync throw — `unbind()` is a literal no-op afterward | `{1O}` for general-purpose browser JS implementations that support `syncOn: "connect"` (skip applies under the same conditions as vector 13) | A `syncOn: "connect"` bind where the deferred initial-sync throws (e.g. a property getter throws on read inside the `MutationObserver` microtask). Expected: (a) the adapter's installed cleanups (listeners + the `MutationObserver`) MUST be torn down before the throw escapes the microtask; (b) the throw surfaces as an uncaught error on the dispatching microtask (`window.onerror` / `reportError` / `process.on('uncaughtException')`), NOT as a synchronous throw from the original `bind()` call frame; (c) the `unbind` function the caller received at `bind()` time MUST still be safe to invoke after the throw — calling `unbind()` MUST be a literal no-op (the closure-level `disposed` re-entry guard was set by the cleanup-on-throw path); (d) the `unbind()` call MUST NOT re-walk the cleanup list, MUST NOT throw, MUST NOT trigger any further uncaught error | [SPEC.md § Teardown Contract](SPEC.md#teardown-contract) (the "If a deferred initial-sync (`syncOn: \"connect\"`) throws" paragraph) + [§ bind() state machine summary](SPEC.md#bind-state-machine-summary) (InitialSyncing → Disposed via deferred throw) |
 | 34 | `set()` — sync throw on terminal (with `WC_BINDABLE_TERMINAL_FAILURE` code), no throw on transient outage | `{3-consumer}` and `{3-both}` — the line between terminal and transient is transport-implementation-defined per [SPEC-extensions.md § Transport lifecycle vocabulary](SPEC-extensions.md#transport-lifecycle-vocabulary-shared-by-extensions-1-and-2); the canonical vector uses a controllable mock transport that lets the test force each state explicitly | Setup: a mock transport with explicit `setTerminal()` / `setTransient()` hooks. Bring the proxy to Active. Expected — terminal path: after `mockTransport.setTerminal()` (e.g. emit `onClose` and refuse to accept further `send()`), `proxy.set("x", 1)` MUST throw synchronously at the call site, and the thrown Error MUST carry `error.code === "WC_BINDABLE_TERMINAL_FAILURE"` per the locally-synthesized-error MUST in [§ Error envelope](SPEC-extensions.md#error-envelope) (NOT `WC_BINDABLE_PROTOCOL_ERROR`, which is reserved for wire-protocol bugs; NOT `WC_BINDABLE_DISPOSED`, which is reserved for consumer-initiated teardown — keeping the three transport-side codes distinct is what lets the consumer pick the right recovery branch). Expected — transient path: after `mockTransport.setTransient()` (the transport's own reconnect/backoff layer is masking an outage; the proxy has NOT been notified of terminal failure), `proxy.set("x", 1)` MUST NOT throw — the message is either eventually delivered or silently lost (at-most-once contract). Verifying the silent-drop case: the test asserts only the absence of a synchronous throw and the absence of a wire frame on the underlying socket; whether the message lands on a later recovery is implementation-defined. The bifurcation is the canonical safety mechanism `setWithAck` is designed around | [SPEC-extensions.md § Methods](SPEC-extensions.md#methods) (the `set` row) + [§ Transport lifecycle vocabulary](SPEC-extensions.md#transport-lifecycle-vocabulary-shared-by-extensions-1-and-2) + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_TERMINAL_FAILURE` registry entry + locally-synthesized-error MUST) + [SPEC-extensions.md § Failure & recovery quick reference](SPEC-extensions.md#failure--recovery-quick-reference) (the `set` rows in both tables) |
 | 35 | Fingerprint `protocol` mismatch ⇒ TerminalFailure (always, regardless of strict mode) | `{3-consumer}` and `{3-both}` | Setup: proxy constructed against a local declaration with `protocol: "wc-bindable"`; producer emits a `sync` whose `declarationFingerprint.protocol` is a different string (e.g. `"wc-bindable-2"`) and whose other fingerprint fields match. Expected: (a) every queued pending entry rejects in caller order with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"` (this is the code for the *trigger* — the wire-protocol disagreement that drove the transition); (b) the proxy transitions to TerminalFailure; (c) **after** the transition, subsequent `set` throws synchronously with `error.code === "WC_BINDABLE_TERMINAL_FAILURE"`, and subsequent `setWithAck` / `invoke` return already-rejected promises with the same `WC_BINDABLE_TERMINAL_FAILURE` code (this is the code for *new calls against an already-terminal proxy*, per vector 34's terminal-path rule — distinct from the drain code so the consumer's recovery branch can tell "wire-protocol disagreement caused teardown" apart from "I called set on an already-dead proxy"); (d) **no wire reply is emitted** for the offending `sync` (the new `protocol` identifier means the consumer can no longer prove its envelope shapes would be understood); (e) the transport is signaled to dispose. **Strict mode setting is irrelevant** — the `protocol`-mismatch terminal posture is a MUST regardless of `strictFingerprint` opt-in. This is the breaking-compatibility boundary defined in [SPEC.md § Versioning](SPEC.md#versioning); continuing past a `protocol` mismatch would let a v1 consumer silently process v2-shaped envelopes, the exact silent-corruption scenario [§ Wire format versioning](SPEC-extensions.md#wire-format-versioning) item 4 exists to prevent | [SPEC-extensions.md § Declaration fingerprint](SPEC-extensions.md#declaration-fingerprint) (`protocol differs` bullet) + [§ Wire format versioning](SPEC-extensions.md#wire-format-versioning) item 4 + [§ Error envelope](SPEC-extensions.md#error-envelope) (the three-way code split: `WC_BINDABLE_PROTOCOL_ERROR` for the trigger, `WC_BINDABLE_TERMINAL_FAILURE` for subsequent calls, `WC_BINDABLE_DISPOSED` for consumer-initiated teardown) |
-| 36 | Legacy fingerprint without `protocol` is NOT malformed — falls through to non-`protocol` comparison | `{3-consumer}` and `{3-both}` | Setup: producer emits a `sync` whose `declarationFingerprint` object contains exactly `{ version, properties, inputs, commands }` — the `protocol` field is **omitted entirely** (the legacy-fingerprint shape from before the field was added). Expected: (a) the proxy does NOT transition to TerminalFailure; (b) the proxy does NOT reject any pending entry on the basis of the missing field; (c) the consumer does NOT log a fingerprint-shape / malformed-envelope error (the missing-`protocol`-field case is the legacy-fingerprint bridge, NOT a malformed envelope, and is explicitly carved out from the malformed-`sync` ⇒ terminal rule of vector 23); (d) the proxy proceeds to Active and per-message rules apply normally. The missing-`protocol` axis is treated as **comparison-unavailable** — equivalent to the no-fingerprint legacy fallback applied to that field only. If the remaining fields also match the consumer's local fingerprint, no warning fires; if they differ, the standard non-`protocol` mismatch rule (vector 37) applies | [SPEC-extensions.md § Declaration fingerprint](SPEC-extensions.md#declaration-fingerprint) (`Legacy fingerprint shape (no protocol)` paragraph) |
+| 36 | Wire baseline: fingerprint | `{3-consumer}` and `{3-both}` | A `sync` response without a `declarationFingerprint`, or with one whose `protocol` is missing or not a string, MUST be handled as a malformed `sync` (the Expected of vector 23). The fingerprint is how the consumer learns the producer's protocol identifier; without it the consumer cannot tell a producer of another protocol from one of its own. A fingerprint that carries `protocol` and matches is accepted with no log entry | [SPEC-extensions.md § Wire baseline](SPEC-extensions.md#wire-baseline) + [§ Declaration fingerprint](SPEC-extensions.md#declaration-fingerprint) |
 | 37 | Non-`protocol` fingerprint mismatch — warn+continue (default mode), TerminalFailure (strict mode) | `{3-consumer}` and `{3-both}`. The strict-mode branch is conditional on implementations that ship a `strictFingerprint` (or equivalent) option; implementations that do not ship strict mode satisfy only the default-mode sub-case | Setup: proxy constructed with a local declaration that agrees with the producer on `protocol` but differs on at least one of `version` / `properties` / `inputs` / `commands` (e.g. local declares `commands: ["fetch"]`, producer's fingerprint carries `commands: ["fetch", "abort"]`). Two sub-cases: **Default mode** — (a) the proxy does NOT transition to TerminalFailure; (b) the consumer logger receives a warn-level entry identifying which field(s) differ; (c) pending queue entries are NOT rejected on the basis of the mismatch (subsequent per-message rejections — e.g. an `invoke("abort")` against a consumer that doesn't know `"abort"` — still fire per their own rules); (d) the proxy proceeds to Active. **Strict mode** (`strictFingerprint: true` or implementation-equivalent) — (a) every queued pending entry rejects in caller order with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"` (the trigger code); (b) the proxy transitions to TerminalFailure; (c) **after** the transition, subsequent `set` throws synchronously with `error.code === "WC_BINDABLE_TERMINAL_FAILURE"`, and subsequent `setWithAck` / `invoke` return already-rejected promises with the same `WC_BINDABLE_TERMINAL_FAILURE` code (per vector 34's terminal-path rule — distinct from the drain code, same separation as vector 35); (d) **no wire reply is emitted**; (e) the transport is signaled to dispose. The split — `protocol` always terminal (vector 35), non-`protocol` opt-in terminal — is the canonical asymmetry between the two compatibility tiers | [SPEC-extensions.md § Declaration fingerprint](SPEC-extensions.md#declaration-fingerprint) (`Non-protocol mismatch` bullet + `Strict-mode opt-in` paragraph) |
 | 38 | Deferred discovery — a late `customElements.define()` completes the bind | `{1O}` for general-purpose browser JS implementations. MAY be skipped **only** under the spec-defined fallback conditions: a runtime without `customElements`, or an explicitly scoped profile documenting non-support of deferred discovery. Ignoring `syncOn: "define"` while claiming general-purpose `{1O}` is a documentation gap, not a skip reason — see body | Binding an un-upgraded custom element with `syncOn: "define"` installs nothing up front; once the tag is defined, the implementation upgrades the target, re-runs discovery, and registers on `syncOn: "call"` terms — delivering both the initial property read and every subsequent event. A cleanup invoked while the wait is pending registers nothing even after a later `define()` and MUST release the target rather than merely flagging the work dead; concurrent waits on the same element are independent and one waiter's throw does not stop its siblings; an `onUpdate` that calls its own `unbind()` during the deferred initial sync leaves no listener attached | [SPEC.md § Deferring Discovery Until Definition](SPEC.md#deferring-discovery-until-definition) |
 | 39 | Deferred discovery — the non-deferral matrix | `{1O}`, same scope and skip conditions as vector 38 (the headless row is REQUIRED even for implementations that skip the rest) | Under `syncOn: "define"`: an already-readable declaration is indistinguishable from `syncOn: "call"` (same synchronous frame, `whenDefined()` never consulted); a dashless element, a non-element target, and a runtime without `customElements` do not wait at all; a tag that is defined but not wc-bindable registers nothing after the single re-run; a reserved hyphenated name (`font-face`, …) produces no unhandled rejection; and `"call"` / `"connect"` / unrecognized values keep the historical silent no-op for an un-upgraded element. Also covers the array form: `["define", "connect"]` gates discovery *and* the initial read independently, order is insignificant, `"call"` entries are inert, duplicates are idempotent, and every malformed shape falls back to `"call"` without throwing | [SPEC.md § Deferring Discovery Until Definition](SPEC.md#deferring-discovery-until-definition) + [§ Composing `syncOn` modes](SPEC.md#composing-syncon-modes) + [§ Teardown Contract](SPEC.md#teardown-contract) |
 | 40 | `undefined` input | `{3-consumer}` and `{3-both}` | `set(name, undefined)` throws, and `setWithAck` / `setWithAckOptions(name, undefined)` return an already-rejected `Promise`, each with `error.code === "WC_BINDABLE_INVALID_JSON_VALUE"`, before and after the `sync` response, and no frame is sent — not even when the pre-sync queue drains. An `undefined` `invoke` argument rejects the same way. Where the implementation exposes an assignable input facade, `proxy.x = undefined` throws the same error. Precedence among simultaneous failures is recorded informationally (reference order: name → disposed → terminal → value) | [SPEC-extensions.md § Methods](SPEC-extensions.md#methods) (call-site `JsonValue` validation) + [§ Design invariants](SPEC-extensions.md#design-invariants) invariant 3 |
-| 41 | Producer inbound validation | `{3-producer}` and `{3-both}` | Inbound `set.value` / `cmd.args[i]` that fail `JsonValue` are rejected before the Core is touched — for `cmd`, before the method is even looked up (an instrumented accessor for the command is never read): a `throw` coded `WC_BINDABLE_INVALID_JSON_VALUE` against a well-formed `id`, log + drop otherwise. A message whose `id` is `""` or not a string is dropped at entry. A value-less `set` is applied as `undefined` by a producer that accepts the legacy form, and treated as malformed (`WC_BINDABLE_PROTOCOL_ERROR`) by one that does not | [SPEC-extensions.md § Design invariants](SPEC-extensions.md#design-invariants) invariant 3 (producer-side client → server traffic, legacy acceptance) + [§ Message types — client → server](SPEC-extensions.md#message-types--client--server) |
+| 41 | Producer inbound validation | `{3-producer}` and `{3-both}` | Inbound `set.value` / `cmd.args[i]` that fail `JsonValue` are rejected before the Core is touched — for `cmd`, before the method is even looked up (an instrumented accessor for the command is never read): a `throw` coded `WC_BINDABLE_INVALID_JSON_VALUE` against a well-formed `id`, log + drop otherwise. A message whose `id` is `""` or not a string is dropped at entry. A `set` without `value` is malformed: a `throw` coded `WC_BINDABLE_PROTOCOL_ERROR` against a well-formed `id`, log + drop otherwise, and the setter does not run | [SPEC-extensions.md § Design invariants](SPEC-extensions.md#design-invariants) invariant 3 (producer-side client → server traffic) + [§ Message types — client → server](SPEC-extensions.md#message-types--client--server) |
 | 42 | Producer-side applier: commands | `{3-producer}` and `{3-both}` (the `cmd.args` wire check is `{3-consumer}`) | The producer-side shell calls `core[name](...args)` with `this === core` and exactly the arguments carried in `cmd.args` — count and order kept, no wrapping, padding or truncation — whatever the method's declared parameter count. A thenable return value is adopted and any other value resolves; `undefined` and `null` returns stay distinct; the `async` hint changes nothing. A `Date` / `1n` / cyclic return value (directly, or as a thenable's resolution) produces a `throw` coded `WC_BINDABLE_INVALID_RETURN_VALUE`, never a timeout. A declared command the Core does not implement produces a `throw` coded `WC_BINDABLE_REMOTE_THROW` | [SPEC-extensions.md § Applier profile](SPEC-extensions.md#applier-profile) A3 + [§ `invoke` end-to-end](SPEC-extensions.md#invoke-end-to-end) + [§ Return envelope value field](SPEC-extensions.md#return-envelope-value-field) |
 | 43 | Non-`JsonValue` property values | `{3-producer}` and `{3-both}` | A property value that fails `JsonValue` validation is dropped, never converted: on a change event no `update` is sent and a warn-log names the property; in a `sync` response the name is absent from `values` and `undefinedProperties` and listed in `getterFailures`. End to end, the consumer keeps its cached value, `name in proxy` does not change, and no `onUpdate` fires | [SPEC-extensions.md § Design invariants](SPEC-extensions.md#design-invariants) invariant 3 (producer-side server → client traffic) + [§ `getterFailures` semantics](SPEC-extensions.md#getterfailures-semantics) |
 | 44 | Consumer-side `sync` response timeout | `{3-consumer}` and `{3-both}` | A proxy whose producer never answers the `sync` request MUST, once `syncTimeoutMs` (default 30 000 ms) elapses, reject every call made since the transport was attached — in caller order, and including calls issued with `timeoutMs: 0` — with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`, transition to TerminalFailure (subsequent `set` throws and `setWithAck` / `invoke` reject with `WC_BINDABLE_TERMINAL_FAILURE`), and signal the transport to dispose. A `sync` response that arrives in time cancels the deadline, and attaching a new transport starts a new one | [SPEC-extensions.md § Message types — client → server](SPEC-extensions.md#message-types--client--server) (Consumer-side `sync` response timeout) + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_PROTOCOL_ERROR` row) |
@@ -402,30 +404,44 @@ const tAssign = core._lastAssignment;
 
 ---
 
-### 10. setWithAck legacy — `setAck` absent rejects locally without sending wire traffic
+### 10. Wire baseline — a `sync` response without the baseline capabilities is refused
 
-**Setup.** A producer that does NOT advertise `capabilities.setAck` in its `sync` response (or advertises `setAck: false`). Most easily simulated by a producer that simply omits the `capabilities` object entirely:
+**Setup.** A consumer-side proxy with three calls made before the `sync` response, so that all three are queued, and a producer stub whose `sync` response is well-formed except for its capabilities:
 
 ```javascript
-// Producer side: emits this sync response.
-const sync = {
+const transport = new RecordingTransport();
+const proxy = createRemoteCoreProxy(declaration, transport);
+
+const p1 = proxy.setWithAck("url", "/api/a");   // queued
+const p2 = proxy.invoke("fetch");                // queued
+proxy.set("flag", true);                         // queued (fire-and-forget)
+
+transport.emitInbound({
   type: "sync",
-  values: { url: "/api/default" },
-  // capabilities omitted entirely — legacy peer
-};
+  values: { v: 1 },
+  declarationFingerprint: fingerprintOf(declaration),
+  capabilities: { setAck: true, getterFailures: true },   // `undefinedProperties` is missing
+});
 ```
 
-**Action.** After the consumer-side proxy has processed the sync response above, call `proxy.setWithAck("url", "/api/users")`. Observe both the returned `Promise` and the wire traffic going out from the consumer to the producer.
+Run it once for each of these `capabilities`: omitted entirely; `{}`; each of the three baseline capabilities absent; each of them `false`; one of them truthy but not `true` (`1`).
 
-**Expected.**
-- `proxy.setWithAck("url", "/api/users")` returns an **already-rejected** `Promise` (synchronously). The rejection `Error` MUST carry `error.code === "WC_BINDABLE_SET_ACK_UNSUPPORTED"` per the locally-synthesized-error MUST in [SPEC-extensions.md § Error envelope → Code-emission rule for locally-synthesized errors](SPEC-extensions.md#error-envelope). Pattern-matching on `error.message` substrings is non-conformant — the `code` is the testable signal because it survives `message` localization, runtime variation, and implementation-specific phrasing
-- No id-bearing `set` (no `{ type: "set", name: "url", value: "/api/users", id: "..." }`) message is sent on the wire — the proxy MUST NOT send a message it knows the producer will not handle
-- Fire-and-forget `proxy.set("url", "/api/users")` (no id) MUST still work normally — it is unaffected by `setAck` (baseline wire contract, see [SPEC-extensions.md § Message types — server → client](SPEC-extensions.md#message-types--server--client))
-- `proxy.invoke("fetch")` MUST still work normally — `setAck` gates `setWithAck` only
+**Action.** Observe the settlement of `p1` and `p2`, the messages the proxy sent, and what later calls do.
 
-**Pre-sync companion.** If `setWithAck` is called *before* the `sync` response arrives, the call MUST queue (not optimistically send) and MUST resolve / reject only after the `sync` response is processed — see [SPEC-extensions.md § Pre-sync call state machine](SPEC-extensions.md#pre-sync-call-state-machine).
+**Expected.** The Expected of vector 23, for every one of those responses:
+- `p1` and `p2` reject, in caller order, each with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`. The code is not `WC_BINDABLE_SET_ACK_UNSUPPORTED`, which is retired.
+- The proxy never sent anything but its `sync` request: none of the three queued calls reached the wire.
+- The proxy is in TerminalFailure: a later `set` throws, and a later `setWithAck` / `invoke` rejects, with `WC_BINDABLE_TERMINAL_FAILURE`.
+- The transport was disposed.
+- The snapshot of the refused response was not applied: no `onUpdate` fired, and `"v" in proxy` is `false`.
 
-> **Scope of this vector — consumer interoperability with legacy producers, NOT current producer conformance.** This vector tests that a consumer-side proxy gracefully handles a producer that omits or sets `false` on `capabilities.setAck` (i.e. the consumer interoperates with a legacy / non-current producer per the "Consumers MUST still cope with legacy producers ... for backward compatibility" rule in [SPEC-extensions.md § Message types — server → client](SPEC-extensions.md#message-types--server--client)). It does **NOT** make such a producer current-conformant: per the same spec section, "for an Extension 2 producer to claim current conformance, `setAck` MUST be advertised as `true`" and `setWithAck` MUST be implemented end-to-end. A producer-side conformance test for `setAck` is the converse of this vector — see vector 9 ("setWithAck end-to-end") for the producer-side rule that current producers MUST satisfy. Passing this vector says nothing about producer conformance; it is a consumer-side robustness check against the legacy peer shape.
+**Companion — the baseline is a floor, not a closed list.**
+- With `capabilities: { setAck: true, undefinedProperties: true, getterFailures: true }`, the response is accepted: the three queued calls go out in caller order and settle on their own replies.
+- With an additional capability the consumer does not know (`somethingNewer: true`), the response is accepted the same way. Capabilities added after this baseline are additive.
+
+> **Why refuse instead of degrade.** A producer without one of these capabilities predates the supported wire format, or does not implement it. The consumer used to keep working against such a producer with reduced semantics: `setWithAck` rejected locally, and a property omitted from `values` was guessed to be `undefined`. The guess was lossy, and the degradation was silent. Refusing at the handshake fails once, at a known point, with one code.
+
+**Spec reference.** [SPEC-extensions.md § Wire baseline](SPEC-extensions.md#wire-baseline) + [§ Consumer-side malformed message handling](SPEC-extensions.md#consumer-side-malformed-message-handling) (the malformed-`sync` row).
 
 ---
 
@@ -707,7 +723,7 @@ The cross-implementation normative minimum has **two** rules: the `@wc-bindable/
 
 ### 16. Pre-sync queue is FIFO but not transactional
 
-**Setup.** A remote proxy in PreSync (before its initial `sync` response arrives) with a recording client transport and a producer-stub that will respond to `sync` with `capabilities.setAck: false` — the legacy-producer path is the most reliable way to force a queued `setWithAck` to reject without needing a co-operating producer that throws on a specific setter:
+**Setup.** A remote proxy in PreSync (before its initial `sync` response arrives) with a recording client transport, and a producer stub that answers the queued `setWithAck` with a `throw` (its setter failed) and the queued `invoke` with a `return`:
 
 ```javascript
 const transport = new RecordingTransport();
@@ -715,39 +731,34 @@ const proxy = createRemoteCoreProxy(declaration, transport);
 // proxy is now in PreSync; no setWithAck / invoke wire traffic has been
 // sent yet (only the initial { type: "sync" } request).
 
+// One reaction per promise, so that the order of the entries is the order
+// in which the promises settled.
 const settleOrder = [];
-const setPromise = proxy.setWithAck("url", "/api/users")
-  .then(() => settleOrder.push("setWithAck:resolved"))
-  .catch(() => settleOrder.push("setWithAck:rejected"));
-const invokePromise = proxy.invoke("fetch")
-  .then(() => settleOrder.push("invoke:resolved"))
-  .catch(() => settleOrder.push("invoke:rejected"));
+const setPromise = proxy.setWithAck("url", "/api/users").then(
+  () => settleOrder.push("setWithAck:resolved"),
+  () => settleOrder.push("setWithAck:rejected"),
+);
+const invokePromise = proxy.invoke("fetch").then(
+  () => settleOrder.push("invoke:resolved"),
+  () => settleOrder.push("invoke:rejected"),
+);
 
-// Producer responds with legacy semantics (no setAck capability).
-transport.emitInbound({
-  type: "sync",
-  values: {},
-  capabilities: { setAck: false },
-});
+// The sync response arrives; the proxy replays the queue in caller order.
+transport.emitInbound({ type: "sync", values: {}, ...baseline });
 
 // Flush queued microtasks AND one macrotask turn so the proxy's
-// sync-response handler completes, drains the queue (emitting the `cmd`
-// envelope for invoke("fetch")), and settles the queued setWithAck's
-// already-rejected Promise — in that order — before we inspect outbound
-// state and inject the return below. A single `await Promise.resolve()`
-// is enough for the common "one microtask hop" implementation, but a
-// proxy that uses two microtask hops internally (e.g. queue drain
-// scheduled as a microtask that itself schedules per-call microtasks)
-// could observe the outbound list before the cmd has been pushed AND
-// settle setWithAck after the return injection — both flip the
-// settleOrder expectation. The setTimeout(0) form below pins both
-// orderings to the post-handler frame across any reasonable scheduler
-// (matches the same defensive pattern used in vector 13).
+// sync-response handler has completed and drained the queue before the
+// outbound list is inspected, whatever number of microtask hops the
+// implementation uses internally (the same defensive pattern as vector 13).
 await new Promise((resolve) => setTimeout(resolve, 0));
 
-// After the sync response is processed, the proxy must respond to the
-// pending `cmd` envelope it sent for `invoke("fetch")`.
-const outboundCmd = transport.outboundMessages().find((m) => m.type === "cmd");
+// Producer stub: the setter throws on receipt; the command completes.
+const [outboundSet, outboundCmd] = transport.outboundMessages().slice(1);
+transport.emitInbound({
+  type: "throw",
+  id: outboundSet.id,
+  error: { name: "RangeError", message: "url rejected by the setter", code: "WC_BINDABLE_REMOTE_THROW" },
+});
 transport.emitInbound({ type: "return", id: outboundCmd.id, value: null });
 
 await Promise.allSettled([setPromise, invokePromise]);
@@ -756,11 +767,12 @@ await Promise.allSettled([setPromise, invokePromise]);
 **Action.** Inspect `settleOrder` and the recorded outbound message list.
 
 **Expected.**
-- `settleOrder[0] === "setWithAck:rejected"` — the queued `setWithAck` rejects on sync arrival because the producer did not advertise `setAck` (per the legacy-rejection rule in § Pre-sync call state machine)
+- The two queued calls went onto the wire in caller order: an id-bearing `set` for `"url"`, then a `cmd` for `"fetch"`
+- `settleOrder[0] === "setWithAck:rejected"` — the `setWithAck` rejects with the producer's `throw`
 - `settleOrder[1] === "invoke:resolved"` — the queued `invoke` is **NOT** auto-cancelled by the preceding rejection; it is sent on the wire after sync-response processing and resolves on the matching `return` envelope
-- The recorded outbound list contains exactly ONE `cmd` envelope for `"fetch"` and ZERO id-bearing `set` envelopes (the proxy MUST NOT send a `setWithAck` it knows the producer will not handle)
+- The recorded outbound list contains exactly ONE `cmd` envelope for `"fetch"`: the rejected entry before it neither stopped it nor made the proxy send it twice
 
-**Variant — post-sync, producer-side assignment throws.** With a producer that advertises `setAck: true`, issue both calls without awaiting between them so they go onto the wire in caller order:
+**Variant — post-sync.** After the `sync` response has been processed, issue both calls without awaiting between them so they go onto the wire in caller order:
 
 ```javascript
 const p1 = proxy.setWithAck("badInput", v); // producer setter throws on receipt
@@ -795,7 +807,7 @@ const preSyncOutbound = transport.outboundMessages()
 transport.emitInbound({
   type: "sync",
   values: {},
-  capabilities: { setAck: true },
+  ...baseline,
 });
 await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -835,7 +847,7 @@ const proxy = createRemoteCoreProxy(declaration, transport);
 transport.emitInbound({
   type: "sync",
   values: {},
-  capabilities: { setAck: true },
+  ...baseline,
 });
 await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -1203,7 +1215,7 @@ const proxy = createRemoteCoreProxy(declaration, transport);
 transport.emitInbound({
   type: "sync",
   values: {},
-  capabilities: { setAck: true },
+  ...baseline,
 });
 await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -1265,7 +1277,7 @@ const proxy = createRemoteCoreProxy(declaration, transport1);
 transport1.emitInbound({
   type: "sync",
   values: { url: "/api/old" },
-  capabilities: { setAck: true },
+  ...baseline,
 });
 await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -1310,7 +1322,7 @@ const proxy = createRemoteCoreProxy(declaration, transport1);
 transport1.emitInbound({
   type: "sync",
   values: { value: 42, label: "hello" },
-  capabilities: { setAck: true },
+  ...baseline,
 });
 await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -1341,7 +1353,7 @@ const labelAfterReconnect = proxy.label;
 transport2.emitInbound({
   type: "sync",
   values: { value: 99 },
-  capabilities: { setAck: true, undefinedProperties: true },
+  ...baseline,
 });
 await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -1359,7 +1371,7 @@ const labelInAfterResync = "label" in proxy;
 
 **Variant — TransientFailure.** Same posture: simulate a transient outage (transport's own backoff layer is masking a network blip, the proxy has NOT been told the transport is terminal). The cache MUST behave identically to the TerminalFailure case above — preserved as-is, no entries cleared, no events re-fired on entering TransientFailure.
 
-**Variant — a new sync that changes nothing.** Bring the proxy to Active with `values: { value: 42 }`, `undefinedProperties: ["label"]` and `capabilities: { setAck: true, undefinedProperties: true }`, call `bind()`, then drive it through TerminalFailure and `reconnect()` as above and deliver the *same* `sync` response on the new transport. `onUpdate` MUST fire once for `"value"` (with `42`) and once for `"label"` (with `undefined`, per vector 6), although neither differs from the cache: a sync delivers the current state, not a delta, and the proxy MUST NOT suppress the unchanged values on the consumer's behalf.
+**Variant — a new sync that changes nothing.** Bring the proxy to Active with `values: { value: 42 }` and `undefinedProperties: ["label"]`, call `bind()`, then drive it through TerminalFailure and `reconnect()` as above and deliver the *same* `sync` response on the new transport. `onUpdate` MUST fire once for `"value"` (with `42`) and once for `"label"` (with `undefined`, per vector 6), although neither differs from the cache: a sync delivers the current state, not a delta, and the proxy MUST NOT suppress the unchanged values on the consumer's behalf.
 
 **Spec reference.** [SPEC-extensions.md § Cache validity across transport lifecycle](SPEC-extensions.md#cache-validity-across-transport-lifecycle) (the per-state behavior table and the diff rule on new `sync` arrival).
 
@@ -1415,7 +1427,7 @@ async function testMalformedSync() {
 async function testDisposed() {
   const t = new RecordingTransport();
   const p = createRemoteCoreProxy(declaration, t);
-  t.emitInbound({ type: "sync", values: {}, capabilities: { setAck: true } });
+  t.emitInbound({ type: "sync", values: {}, ...baseline });
   await new Promise((resolve) => setTimeout(resolve, 0));
   const pending = p.setWithAck("x", 1).catch((e) => e);
   p.dispose();
@@ -1427,7 +1439,7 @@ async function testDisposed() {
 async function testTerminalFailure() {
   const t = new RecordingTransport();
   const p = createRemoteCoreProxy(declaration, t);
-  t.emitInbound({ type: "sync", values: {}, capabilities: { setAck: true } });
+  t.emitInbound({ type: "sync", values: {}, ...baseline });
   await new Promise((resolve) => setTimeout(resolve, 0));
   const pending = p.setWithAck("x", 1).catch((e) => e);
   t.simulateTerminalFailure();
@@ -1439,7 +1451,7 @@ async function testTerminalFailure() {
 async function testInvalidAckOptions() {
   const t = new RecordingTransport();
   const p = createRemoteCoreProxy(declaration, t);
-  t.emitInbound({ type: "sync", values: {}, capabilities: { setAck: true } });
+  t.emitInbound({ type: "sync", values: {}, ...baseline });
   await new Promise((resolve) => setTimeout(resolve, 0));
   let err;
   try {
@@ -1454,7 +1466,7 @@ async function testInvalidAckOptions() {
 async function testCodePassThrough() {
   const t = new RecordingTransport();
   const p = createRemoteCoreProxy(declaration, t);
-  t.emitInbound({ type: "sync", values: {}, capabilities: { setAck: true } });
+  t.emitInbound({ type: "sync", values: {}, ...baseline });
   await new Promise((resolve) => setTimeout(resolve, 0));
   const pending = p.invoke("fetch").catch((e) => e);
   const { id } = t.sentMessages.at(-1);
@@ -1526,7 +1538,7 @@ const proxy = createRemoteCoreProxy(declaration, transport1);
 transport1.emitInbound({
   type: "sync",
   values: { v: 42 },
-  capabilities: { setAck: true, getterFailures: true, undefinedProperties: true },
+  ...baseline,
 });
 await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -1547,14 +1559,14 @@ transport2.emitInbound({
   type: "sync",
   values: {},                             // v intentionally omitted
   getterFailures: ["v"],                  // ... because the read threw on the producer
-  capabilities: { setAck: true, getterFailures: true, undefinedProperties: true },
+  ...baseline,
 });
 await new Promise((resolve) => setTimeout(resolve, 0));
 ```
 
 **Expected (re-sync arrival).**
 - `proxy.v === 42` — the cache is **preserved**, NOT reverted to `undefined`. A getter failure is a *property-level* failure assertion, not a state assertion (see [SPEC-extensions.md § `getterFailures` semantics](SPEC-extensions.md#getterfailures-semantics)).
-- `calls.length === 0` — no `onUpdate` is dispatched for `v` as part of the failed-getter sync. The legacy revert-to-`undefined` heuristic is NOT applied here because `capabilities.undefinedProperties: true` opts the consumer out (see [§ Consumer-side sync-response handling](SPEC-extensions.md#consumer-side-sync-response-handling--reference-pseudocode) step 2 vs step 3).
+- `calls.length === 0` — no `onUpdate` is dispatched for `v` as part of the failed-getter sync. A name in `getterFailures` is not a state assertion: the consumer neither reverts it to `undefined` nor removes it (see [§ Consumer-side sync-response handling](SPEC-extensions.md#consumer-side-sync-response-handling--reference-pseudocode)).
 - `warns.length >= 1` and at least one entry mentions `v` — the consumer logs the producer-side getter failure for diagnostics.
 
 **Action 2.** The producer recovers and emits a normal `update` for `v`:
@@ -1583,7 +1595,7 @@ const proxy = createRemoteCoreProxy(declaration, transport);
 transport.emitInbound({
   type: "sync",
   values: { value: "initial" },
-  capabilities: { setAck: true },
+  ...baseline,
 });
 await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -1732,7 +1744,7 @@ const proxy = createRemoteCoreProxy(declaration, transport);
 transport.emitInbound({
   type: "sync",
   values: {},
-  capabilities: { setAck: true },
+  ...baseline,
 });
 await new Promise((resolve) => setTimeout(resolve, 0));
 ```
@@ -1802,7 +1814,7 @@ const p2 = proxy.invoke("fetch");
 transport.emitInbound({
   type:   "sync",
   values: {},
-  capabilities: { setAck: true },
+  capabilities: { setAck: true, undefinedProperties: true, getterFailures: true },
   declarationFingerprint: {
     protocol:   "wc-bindable-2",      // <— the only disagreement
     version:    1,
@@ -1833,56 +1845,38 @@ transport.emitInbound({
 
 ---
 
-### 36. Legacy fingerprint without `protocol` is NOT malformed
+### 36. Wire baseline — a `sync` response without a fingerprint that carries `protocol` is refused
 
-> **Why this vector exists.** The fix that added `protocol` to `declarationFingerprint` (a clarification, not a breaking change) leaves a transition window where producers emit the four-field legacy shape. A naive strict-validator implementation would reject the legacy shape as malformed and escalate to TerminalFailure via vector 23's malformed-`sync` rule, refusing to interoperate with every producer that predates the clarification. The legacy bridge exists precisely to prevent that regression; this vector checks the bridge.
+> **Why this vector exists.** The fingerprint's `protocol` field is how a breaking change of the protocol identifier reaches a consumer (vector 35). A consumer that accepts a response without it has no way to notice that the producer speaks another protocol. No release of the reference implementation ever sent a fingerprint without `protocol`, and every release since 0.7.1 sends the fingerprint, so nothing inside the supported range relies on its absence.
 
-**Setup.** A consumer-side proxy with a local declaration whose `protocol` is `"wc-bindable"`, plus a sync response whose `declarationFingerprint` contains exactly the four legacy fields and **omits** `protocol`:
+**Setup.** The Setup of vector 10: three calls queued before the `sync` response. The response is well-formed, baseline capabilities included, except for its fingerprint:
 
 ```javascript
-const localDeclaration = {
-  protocol: "wc-bindable",
-  version:  1,
-  properties: [{ name: "v", event: "x:v-changed" }],
-  inputs:     [{ name: "url" }],
-  commands:   [{ name: "fetch", async: true }],
-};
-
-const transport = new RecordingTransport();
-const proxy = createRemoteCoreProxy(localDeclaration, transport);
-const logEntries = [];                              // intercept warn / error
-proxy.setLogger?.({ warn: (...a) => logEntries.push(["warn", ...a]),
-                    error:(...a) => logEntries.push(["error", ...a]) });
-
 transport.emitInbound({
-  type:   "sync",
+  type: "sync",
   values: {},
-  capabilities: { setAck: true },
+  capabilities: { setAck: true, undefinedProperties: true, getterFailures: true },
   declarationFingerprint: {
-    // protocol intentionally omitted — legacy fingerprint shape
+    // `protocol` is missing; the four other fields match the local declaration
     version:    1,
     properties: ["v"],
-    inputs:     ["url"],
+    inputs:     ["flag", "url"],
     commands:   ["fetch"],
   },
 });
-
-await new Promise((resolve) => setTimeout(resolve, 0));
 ```
 
-**Action.** Inspect the proxy's lifecycle state, the log entries, and whether any rejections fired.
+Run it for: no `declarationFingerprint` at all; a fingerprint without `protocol` (above); `protocol: 1`; `protocol: null`.
 
-**Expected.**
-- The proxy is in **Active** (NOT TerminalFailure). `proxy.setWithAck("url", "/api")` returns a pending promise that the recording transport observes as an outbound `setWithAck` envelope — i.e. the channel is alive and processing wire traffic.
-- `logEntries` contains **NO** error-level entry naming a malformed `declarationFingerprint` or missing required field. The legacy shape is explicitly NOT treated as malformed.
-- `logEntries` contains **NO** warn-level fingerprint mismatch entry either (the remaining four fields match in this setup, so no warning fires — equivalent to the all-equal case for the four non-`protocol` axes plus comparison-unavailable for the protocol axis).
-- No pending entry is rejected on the basis of the legacy shape; no `WC_BINDABLE_PROTOCOL_ERROR` is synthesized.
+**Action.** As in vector 10.
 
-**Variant — legacy shape with non-`protocol` mismatch.** Re-run with the producer's fingerprint differing on one of the non-`protocol` fields (e.g. `commands: ["fetch", "abort"]` while the local declares only `["fetch"]`), still omitting `protocol`. Expected: the proxy remains in Active, a warn-level entry fires identifying the differing field (per the non-`protocol` mismatch rule, vector 37), and no terminal transition occurs. The missing-`protocol` field does NOT block the non-`protocol` comparison from running.
+**Expected.** The Expected of vector 23, for every one of those responses: the queued calls reject in caller order with `WC_BINDABLE_PROTOCOL_ERROR`, nothing but the `sync` request was sent, the proxy is in TerminalFailure, and the transport was disposed.
 
-**Conformance interpretation.** The combination "fingerprint object present + `protocol` field absent" is the **legacy fingerprint shape**, not a malformed envelope. Implementations that close the transport here are conflating vector 23's malformed-`sync` rule with the legacy-bridge carve-out. The carve-out is one-directional: producers writing to the current spec MUST include `protocol`; consumers MUST accept the legacy shape from older producers without escalation.
+**Companion.** With `protocol: "wc-bindable"` added to the fingerprint above, the response is accepted, and nothing is logged: no error, and no mismatch warning, since every field matches.
 
-**Spec reference.** [SPEC-extensions.md § Declaration fingerprint](SPEC-extensions.md#declaration-fingerprint) (`Legacy fingerprint shape (no protocol)` paragraph) + [§ Consumer-side malformed message handling](SPEC-extensions.md#consumer-side-malformed-message-handling) (the malformed-`sync` row, whose scope explicitly excludes this case).
+**Conformance interpretation.** A missing `protocol` is not "comparison unavailable"; it is a response the consumer cannot check. The two cases the consumer distinguishes are vector 35 (the identifiers differ: terminal, with a message that names both) and this one (there is no identifier to compare: terminal, as a malformed `sync`).
+
+**Spec reference.** [SPEC-extensions.md § Wire baseline](SPEC-extensions.md#wire-baseline) + [§ Declaration fingerprint](SPEC-extensions.md#declaration-fingerprint) + [§ Consumer-side malformed message handling](SPEC-extensions.md#consumer-side-malformed-message-handling) (the malformed-`sync` row).
 
 ---
 
@@ -1905,7 +1899,7 @@ function emitMismatchingSync(transport) {
   transport.emitInbound({
     type:   "sync",
     values: {},
-    capabilities: { setAck: true },
+    capabilities: { setAck: true, undefinedProperties: true, getterFailures: true },
     declarationFingerprint: {
       protocol:   "wc-bindable",                    // matches
       version:    1,
@@ -2163,7 +2157,7 @@ const pending = [
 await new Promise((resolve) => setTimeout(resolve, 0));   // still no sync response
 
 const settledBeforeSync = settled.filter(Boolean).length;
-t.emitInbound({ type: "sync", values: {}, capabilities: { setAck: true } });
+t.emitInbound({ type: "sync", values: {}, ...baseline });
 await Promise.all(pending);
 ```
 
@@ -2186,7 +2180,7 @@ await Promise.all(pending);
 
 ---
 
-### 41. Producer-side inbound validation runs before the Core is touched; the legacy value-less `set`
+### 41. Producer-side inbound validation runs before the Core is touched; a `set` without `value`
 
 **Setup.** A producer-side shell over a recording transport that hands envelope objects to the shell **by reference** (no serialization), so the harness can inject values JSON could never carry. The Core records every setter call and every lookup of its command:
 
@@ -2243,13 +2237,14 @@ t.emitInbound({ type: "set", name: "x" });                             // fire-a
 t.emitInbound({ type: "set", name: "x", value: undefined, id: "s3" }); // by reference: present and undefined
 ```
 
-**Expected — value-less `set`.** Branch on whether the producer accepts the legacy form:
-- **Accepts (the reference implementation does).** `log.setter` receives `undefined` three times, and `t.sentMessages` gains a `return` for `s2` and for `s3`, each without a `value` key. The value is applied as `undefined` — never as `null`, `""` or a default.
-- **Does not accept.** `t.sentMessages` gains a `throw` for `s2` and for `s3`, each with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`; the fire-and-forget message is logged and dropped; `log.setter` stays empty.
+**Expected — value-less `set`.** The envelope is malformed: `value` is required.
+- `t.sentMessages` gains a `throw` for `s2` and for `s3`, each with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`.
+- The fire-and-forget message produces no envelope; the producer logs a warning and drops it.
+- `log.setter` stays empty. The message is not applied as `undefined`, nor as `null`, `""` or a default.
 
-On a serializing transport the `s3` shape cannot occur: JSON drops a key whose value is `undefined`, so it arrives as the `s2` shape. A conformant consumer-side proxy never sends either shape (vector 40); legacy acceptance exists only for consumers that predate that rule.
+On a serializing transport the `s3` shape cannot occur: JSON drops a key whose value is `undefined`, so it arrives as the `s2` shape. A conformant consumer-side proxy never sends either shape (vector 40). Consumers of the reference implementation older than 0.10 sent the `s2` shape for `set(name, undefined)`; they are outside the supported range.
 
-**Spec reference.** [SPEC-extensions.md § Design invariants](SPEC-extensions.md#design-invariants) invariant 3 (producer-side client → server traffic, including legacy acceptance; producer-side handling of malformed inbound messages) + [§ Message types — client → server](SPEC-extensions.md#message-types--client--server) (id constraints) + [§ Error envelope](SPEC-extensions.md#error-envelope) (emission site A).
+**Spec reference.** [SPEC-extensions.md § Design invariants](SPEC-extensions.md#design-invariants) invariant 3 (producer-side client → server traffic; producer-side handling of malformed inbound messages) + [§ Message types — client → server](SPEC-extensions.md#message-types--client--server) (id constraints) + [§ Error envelope](SPEC-extensions.md#error-envelope) (emission site A).
 
 ---
 
@@ -2527,6 +2522,8 @@ class Rec extends HTMLElement {          // or EventTarget, for appliers without
 ```
 
 A relaying applier is handed `undefined` once. A binding applier binds input `v` to a source expression whose successive evaluations are given per row.
+
+The relay row needs a relaying applier that can be handed `undefined`: a composed shell (assign `undefined` to its input member) or an Extension-1-capable surface applying calls without a wire. A producer-side shell cannot: a `set` without `value` is malformed (vector 41), so that applier is never handed `undefined` for an input.
 
 **Procedure and Expected.** Assert only on setter calls that receive `undefined`, and on the absence of substitutes. A binding applier MAY skip assigning a non-`undefined` value the target already holds, so do not assert on those calls.
 

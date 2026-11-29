@@ -5,7 +5,10 @@
  * applier.
  *
  * Each `describe` implements one vector of CONFORMANCE.md — its Setup, Action
- * and Expected, in that order. Vectors: 9, 21, 22, 26, AP1, AP2, AP3.
+ * and Expected, in that order. Vectors: 9, 21, 22, 26, AP1, AP3. (AP2's
+ * relay row needs an applier that can be handed `undefined`; the shell
+ * cannot, so the row is tested on a composed shell in
+ * packages/composite/tests/conformance.t2.test.ts.)
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRemoteCoreProxy } from "../src/RemoteCoreProxy.js";
@@ -859,18 +862,15 @@ describe("AP1: inputs are applied through the property, never the hinted attribu
 
 // ---------------------------------------------------------------------------
 
-describe("AP2: undefined — a relaying applier passes it through", () => {
+describe("the shell is never handed undefined for an input", () => {
   /*
-   * Only the relay row of AP2 applies. `RemoteShellProxy` is a relaying
-   * applier: it keeps no bindings and evaluates no source expression, so it
-   * has no "previous evaluation" to decide from. The binding-applier rows
-   * (first evaluation, a missing source key, hydration, a value the target
-   * already held, a removed binding) are not tested here.
-   *
-   * The shell is handed `undefined` by an inbound `set` whose `value` is
-   * `undefined` (a transport that does not serialize) or absent (the same
-   * message after JSON). A conformant consumer-side proxy sends neither
-   * (vector 40); older consumers did.
+   * `RemoteShellProxy` is a relaying applier (SPEC-extensions.md § Applier
+   * profile): it applies the value an inbound `set` carries, unchanged. The
+   * one value it cannot be handed is `undefined`. A `set` whose `value` is
+   * absent (what JSON makes of it) or `undefined` (a transport that does not
+   * serialize) is malformed, and the setter does not run. Consumers older
+   * than 0.10 sent that for `set(name, undefined)`; a current consumer-side
+   * proxy rejects the call at the call site (vector 40).
    */
   const declaration = {
     protocol: "wc-bindable" as const,
@@ -888,7 +888,8 @@ describe("AP2: undefined — a relaying applier passes it through", () => {
     calls: unknown[] = [];
     set v(x: unknown) { this.calls.push(x); }
   }
-  customElements.define("ap2-rec", RecElement);
+  customElements.define("shell-rec", RecElement);
+  const protocolError = { type: "throw", id: "a", error: expect.objectContaining({ code: "WC_BINDABLE_PROTOCOL_ERROR" }) };
 
   describe.each([
     ["an EventTarget", () => new Rec()],
@@ -897,33 +898,35 @@ describe("AP2: undefined — a relaying applier passes it through", () => {
     it.each([
       ["value: undefined", { type: "set", name: "v", value: undefined }, []],
       ["no value key", { type: "set", name: "v" }, []],
-      ["value: undefined, with an id", { type: "set", name: "v", value: undefined, id: "a" }, [{ type: "return", id: "a" }]],
-      ["no value key, with an id", { type: "set", name: "v", id: "a" }, [{ type: "return", id: "a" }]],
-    ])("handed undefined once (%s), the setter receives undefined exactly once", (_form, message, replies) => {
+      ["value: undefined, with an id", { type: "set", name: "v", value: undefined, id: "a" }, [protocolError]],
+      ["no value key, with an id", { type: "set", name: "v", id: "a" }, [protocolError]],
+    ])("a set without a value (%s) does not reach the setter", (_form, message, replies) => {
       const target = create();
-      const { transport } = recordingShell(target);
+      const { transport, logger } = recordingShell(target);
 
       transport.emitInbound(message);
 
-      expect(target.calls).toHaveLength(1);
-      expect(target.calls[0]).toBeUndefined();
+      expect(target.calls).toEqual([]);
       expect(transport.sentMessages).toEqual(replies);
+      // An id-bearing one is answered; any other is logged, since nothing else reports it.
+      expect(logger.warn).toHaveBeenCalledTimes(replies.length === 0 ? 1 : 0);
     });
 
-    it("handed undefined once in a text frame, the setter receives undefined exactly once", () => {
+    it("a set without a value in a text frame does not reach the setter either", () => {
       const target = create();
-      const { frame } = wireShell(target);
+      const { frame, wire } = wireShell(target);
 
       frame({ type: "set", name: "v" });
+      frame({ type: "set", name: "v", id: "a" });
 
-      expect(target.calls).toHaveLength(1);
-      expect(target.calls[0]).toBeUndefined();
+      expect(target.calls).toEqual([]);
+      expect(wire()).toEqual([protocolError]);
     });
 
-    it("applies every value it is handed, unchanged and in order: no substitute for undefined, and none skipped", () => {
+    it("applies every value it is handed, unchanged and in order: no substitute, and none skipped", () => {
       const target = create();
       const { transport } = recordingShell(target);
-      const handed = ["a", undefined, undefined, null, "", false, 0, "undefined"];
+      const handed = ["a", null, "", false, 0, "undefined", "a", "a"];
 
       for (const value of handed) transport.emitInbound({ type: "set", name: "v", value });
 

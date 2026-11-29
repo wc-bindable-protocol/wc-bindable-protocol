@@ -16,8 +16,6 @@ const decl = {
   commands: [{ name: "f" }],
 };
 
-type Caps = { setAck?: boolean };
-
 function recordingClient(options: Record<string, unknown> = {}) {
   let handler: ((msg: ServerMessage) => void) | null = null;
   const sent: ClientMessage[] = [];
@@ -29,7 +27,7 @@ function recordingClient(options: Record<string, unknown> = {}) {
   return {
     proxy,
     sent,
-    sync: (capabilities: Caps = { setAck: true }) => deliverSync(handler, { capabilities }),
+    sync: () => deliverSync(handler, { declaration: decl }),
     handler: () => handler!,
   };
 }
@@ -143,7 +141,7 @@ describe("vector 40 — an undefined input value is rejected and never sent", ()
     let handler: ((msg: ServerMessage) => void) | null = null;
     const client: ClientTransport = { send: () => {}, onMessage: (h) => { handler = h; }, onClose: (h) => { close = h; } };
     const proxy = createRemoteCoreProxy(decl, client, { logger: silent() });
-    deliverSync(handler, { capabilities: { setAck: false } });
+    deliverSync(handler, { declaration: decl });
     close!();
     expect(() => proxy.set("x", new Date(0))).toThrow(expect.objectContaining({ code: "WC_BINDABLE_TERMINAL_FAILURE" }));
     expect(() => proxy.set("x", undefined)).toThrow(expect.objectContaining({ code: "WC_BINDABLE_TERMINAL_FAILURE" }));
@@ -160,7 +158,7 @@ describe("vector 40 — an undefined input value is rejected and never sent", ()
     expect(sent.length).toBe(before);
   });
 
-  it("the producer still applies the legacy encoding an older consumer sends (real wire)", async () => {
+  it("the producer refuses the value-less set a consumer older than 0.10 sent for it (real wire)", async () => {
     class Core extends EventTarget {
       static wcBindable = decl;
       log: unknown[] = ["start"];
@@ -174,12 +172,13 @@ describe("vector 40 — an undefined input value is rejected and never sent", ()
     new RemoteShellProxy(core, serverTransport, { logger: silent() });
     createRemoteCoreProxy(decl, clientTransport, { logger: silent() });
     await flush();
-    // What a pre-0.10 consumer put on the wire for set(name, undefined).
+    // What a pre-0.10 consumer put on the wire for set(name, undefined). It
+    // is a malformed `set` now: dropped, and the setter does not run.
     rawUpstream(JSON.stringify({ type: "set", name: "x" }));
     rawUpstream(JSON.stringify({ type: "set", name: "x", value: "a" }));
     rawUpstream(JSON.stringify({ type: "set", name: "x" }));
     await flush();
-    expect(core.log).toEqual(["start", undefined, "a", undefined]);
+    expect(core.log).toEqual(["start", "a"]);
   });
 });
 
@@ -249,7 +248,7 @@ describe("resource limits — maxDepth and the send-time serialization guard", (
       dispose,
     };
     const proxy = createRemoteCoreProxy(decl, client, { logger: silent() });
-    deliverSync(handler, { capabilities: { setAck: true } });
+    deliverSync(handler, { declaration: decl });
     const stackError = new RangeError("Maximum call stack size exceeded");
     const spy = vi.spyOn(JSON, "stringify").mockImplementation(() => { throw stackError; });
     let setError: unknown;
@@ -284,7 +283,7 @@ describe("resource limits — maxDepth and the send-time serialization guard", (
     failNext = true;
     const spy = vi.spyOn(JSON, "stringify").mockImplementationOnce(() => { throw new RangeError("Maximum call stack size exceeded"); });
     try {
-      deliverSync(handler, { capabilities: { setAck: true } });
+      deliverSync(handler, { declaration: decl });
     } finally {
       spy.mockRestore();
     }
@@ -412,7 +411,7 @@ describe("throw envelope hardening", () => {
     let handler: ((msg: ServerMessage) => void) | null = null;
     const client: ClientTransport = { send: (msg) => { if (msg.type === "set") throw "not an Error"; }, onMessage: (h) => { handler = h; } };
     const proxy = createRemoteCoreProxy(decl, client, { logger: silent() });
-    deliverSync(handler, { capabilities: { setAck: true } });
+    deliverSync(handler, { declaration: decl });
     const spy = vi.spyOn(JSON, "stringify").mockImplementationOnce(() => { throw new RangeError("Maximum call stack size exceeded"); });
     try {
       expect(() => proxy.set("x", 1)).toThrow(/not an Error/);
@@ -432,18 +431,32 @@ describe("vector 41 — producer-side malformed / invalid inbound", () => {
     get f() { this.accessorReads++; return () => 1; }
   }
 
-  it("applies the legacy encodings of set(name, undefined) without advertising any capability for them", () => {
+  it("a set without a value is malformed: an id-bearing one gets a PROTOCOL_ERROR throw, any other is logged and dropped, and the Core is not touched", () => {
     const core = new Core();
-    const { send, deliver } = recordingServer(core);
+    const { send, logger, deliver } = recordingServer(core);
     deliver({ type: "sync" });
     const sync = send.mock.calls[0][0] as { capabilities: Record<string, unknown> };
-    expect(Object.keys(sync.capabilities).sort()).toEqual(["getterFailures", "setAck", "undefinedProperties"]);
+    expect(sync.capabilities).toEqual({ setAck: true, undefinedProperties: true, getterFailures: true });
+    send.mockClear();
+
     deliver({ type: "set", name: "x" }); // JSON transport: key absent
+    deliver({ type: "set", name: "x", value: undefined }); // by-reference transport: key present
+    expect(send).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenLastCalledWith(expect.stringContaining("carries no `value`"));
+
     deliver({ type: "set", name: "x", id: "a" });
-    deliver({ type: "set", name: "x", value: undefined, id: "b" }); // by-reference transport: key present
-    expect(core.applied).toEqual([undefined, undefined, undefined]);
-    expect(send).toHaveBeenCalledWith({ type: "return", id: "a", value: undefined });
-    expect(send).toHaveBeenLastCalledWith({ type: "return", id: "b", value: undefined });
+    deliver({ type: "set", name: "x", value: undefined, id: "b" });
+    expect(send).toHaveBeenCalledTimes(2);
+    for (const [index, id] of ["a", "b"].entries()) {
+      expect(send.mock.calls[index][0]).toEqual({
+        type: "throw",
+        id,
+        error: expect.objectContaining({ code: "WC_BINDABLE_PROTOCOL_ERROR" }),
+      });
+    }
+
+    expect(core.applied).toEqual([]);
   });
 
   it.each([

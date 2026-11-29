@@ -11,13 +11,10 @@ import { type Logger, resolveLogger } from "./logger.js";
 import { buildDeclarationFingerprint } from "./declarationFingerprint.js";
 import { describeNonJsonArguments, describeNonJsonValue, normalizeMaxDepth, toJsonValue } from "./jsonValue.js";
 
+// The wire baseline (SPEC-extensions.md § Wire baseline): a consumer refuses
+// a `sync` response that does not advertise all three.
 const REMOTE_CAPABILITIES: RemoteCapabilities = {
   setAck: true,
-  // Advertised so consumers can distinguish a modern producer that has
-  // no undefined / failed-getter properties at the moment ("field
-  // present, list empty") from a legacy producer that does not know
-  // about these fields at all ("field absent"). See SPEC-extensions.md
-  // § sync response capabilities.
   undefinedProperties: true,
   getterFailures: true,
 };
@@ -619,24 +616,31 @@ export class RemoteShellProxy {
       );
       return;
     }
-    // Legacy acceptance (SPEC-extensions.md § Design invariants, invariant 3):
-    // consumers that predate the JsonValue gate encode `set(name, undefined)`
-    // as a `set` without `value` (JSON transports) or with `value: undefined`
-    // (by-reference transports). Both are applied as an assignment of
-    // `undefined`; a current consumer-side proxy never sends either. Any other
-    // value is validated before the Core is touched.
+    // `value` is required (SPEC-extensions.md § Design invariants,
+    // invariant 3). A `set` without it — or, on a transport that hands over
+    // objects, with `value: undefined` — is malformed: `undefined` is not a
+    // JsonValue, and a conforming consumer-side proxy rejects it at the call
+    // site. Consumers older than 0.10 sent this for `set(name, undefined)`.
     const value = msg.value;
-    if (value !== undefined) {
-      const invalidValue = describeNonJsonValue(value, "value");
-      if (invalidValue !== null) {
-        this._rejectInbound(
-          msg,
-          createRemoteShellProxyError(`Input "${msg.name}" value is not a JsonValue: ${invalidValue}`, "WC_BINDABLE_INVALID_JSON_VALUE"),
-          context,
-          `ignored set for input "${msg.name}": ${invalidValue}`,
-        );
-        return;
-      }
+    if (value === undefined) {
+      this._rejectInbound(
+        msg,
+        createRemoteShellProxyError(`Input "${msg.name}" was set without a value`, "WC_BINDABLE_PROTOCOL_ERROR"),
+        context,
+        `ignored set for input "${msg.name}": the message carries no \`value\``,
+      );
+      return;
+    }
+    // Any other value is validated before the Core is touched.
+    const invalidValue = describeNonJsonValue(value, "value");
+    if (invalidValue !== null) {
+      this._rejectInbound(
+        msg,
+        createRemoteShellProxyError(`Input "${msg.name}" value is not a JsonValue: ${invalidValue}`, "WC_BINDABLE_INVALID_JSON_VALUE"),
+        context,
+        `ignored set for input "${msg.name}": ${invalidValue}`,
+      );
+      return;
     }
     const id = wellFormedId(msg);
     try {

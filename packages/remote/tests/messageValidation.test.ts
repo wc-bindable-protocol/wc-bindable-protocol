@@ -7,6 +7,19 @@ import {
   RESERVED_REMOTE_NAMES,
 } from "../src/transport/messageValidation.js";
 
+/** The wire baseline of a `sync` response (SPEC-extensions.md § Wire baseline). */
+const capabilities = { setAck: true, undefinedProperties: true, getterFailures: true };
+const declarationFingerprint = { protocol: "wc-bindable", version: 1, properties: ["value"], inputs: [], commands: [] };
+/** A well-formed `sync` response with `overrides` applied; a key set to `undefined` is removed. */
+function sync(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const message: Record<string, unknown> = { type: "sync", values: {}, capabilities, declarationFingerprint };
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) delete message[key];
+    else message[key] = value;
+  }
+  return message;
+}
+
 describe("messageValidation", () => {
   it("recognizes reserved remote names", () => {
     for (const name of RESERVED_REMOTE_NAMES) {
@@ -29,7 +42,7 @@ describe("messageValidation", () => {
     expect(isClientMessage({ type: "set", name: "@wc-bindable/x", value: 1 })).toBe(false);
     expect(isClientMessage({ type: "cmd", name: "@WC-Bindable/x", id: "1", args: [] })).toBe(false);
     expect(isServerMessage({ type: "update", name: "@wc-bindable/x", value: 1 })).toBe(false);
-    expect(isServerMessage({ type: "sync", values: { "@wc-bindable/x": 1 } })).toBe(false);
+    expect(isServerMessage(sync({ values: { "@wc-bindable/x": 1 } }))).toBe(false);
   });
 
   it("rejects non-record client messages and unknown client message types", () => {
@@ -62,43 +75,19 @@ describe("messageValidation", () => {
   it("validates sync/update/return/throw server messages", () => {
     const reservedSyncValues = JSON.parse('{"__proto__":{"polluted":true}}') as Record<string, unknown>;
 
-    expect(isServerMessage({ type: "sync", values: null })).toBe(false);
-    expect(isServerMessage({
-      type: "sync",
-      values: { value: 1 },
-      capabilities: { setAck: true },
-      getterFailures: ["value"],
-    })).toBe(true);
-    expect(isServerMessage({
-      type: "sync",
-      values: reservedSyncValues,
-    })).toBe(false);
-    expect(isServerMessage({
-      type: "sync",
-      values: {},
-      capabilities: { setAck: "yes" },
-    })).toBe(false);
-    expect(isServerMessage({
-      type: "sync",
-      values: {},
-      getterFailures: [1],
-    })).toBe(false);
-
-    expect(isServerMessage({
-      type: "sync",
-      values: {},
-      undefinedProperties: ["loading", "value"],
-    })).toBe(true);
-    expect(isServerMessage({
-      type: "sync",
-      values: {},
-      undefinedProperties: "loading",
-    })).toBe(false);
-    expect(isServerMessage({
-      type: "sync",
-      values: {},
-      undefinedProperties: [1, 2],
-    })).toBe(false);
+    expect(isServerMessage(sync())).toBe(true);
+    expect(isServerMessage(sync({ values: { value: 1 }, getterFailures: ["value"] }))).toBe(true);
+    expect(isServerMessage(sync({ undefinedProperties: ["loading", "value"] }))).toBe(true);
+    expect(isServerMessage(sync({ values: null }))).toBe(false);
+    expect(isServerMessage(sync({ values: reservedSyncValues }))).toBe(false);
+    expect(isServerMessage(sync({ capabilities: { ...capabilities, setAck: "yes" } }))).toBe(false);
+    expect(isServerMessage(sync({ getterFailures: [1] }))).toBe(false);
+    expect(isServerMessage(sync({ undefinedProperties: "loading" }))).toBe(false);
+    expect(isServerMessage(sync({ undefinedProperties: [1, 2] }))).toBe(false);
+    // A response without the wire baseline is not a well-formed sync.
+    expect(isServerMessage({ type: "sync", values: {} })).toBe(false);
+    expect(isServerMessage(sync({ capabilities: undefined }))).toBe(false);
+    expect(isServerMessage(sync({ declarationFingerprint: undefined }))).toBe(false);
 
     expect(isServerMessage({ type: "update", name: "value" })).toBe(true);
     expect(isServerMessage({ type: "update", name: "prototype" })).toBe(false);
@@ -109,50 +98,52 @@ describe("messageValidation", () => {
   });
 
   describe("describeMalformedSync", () => {
-    const fingerprint = { protocol: "wc-bindable", version: 1, properties: ["value"], inputs: [], commands: [] };
-
-    it("returns null for a well-formed sync, with or without the optional fields", () => {
-      expect(describeMalformedSync({ type: "sync", values: {} })).toBeNull();
-      expect(describeMalformedSync({
-        type: "sync",
-        values: { value: 1 },
-        capabilities: { setAck: true },
-        getterFailures: [],
-        undefinedProperties: ["loading"],
-        declarationFingerprint: fingerprint,
-      })).toBeNull();
-    });
-
-    it("accepts a fingerprint without `protocol`: a legacy emitter, not a malformed one", () => {
-      const { protocol: _protocol, ...legacy } = fingerprint;
-      expect(describeMalformedSync({ type: "sync", values: {}, declarationFingerprint: legacy })).toBeNull();
+    it("returns null for a well-formed sync, with or without the optional lists", () => {
+      expect(describeMalformedSync(sync())).toBeNull();
+      expect(describeMalformedSync(sync({ values: { value: 1 }, getterFailures: [], undefinedProperties: ["loading"] }))).toBeNull();
     });
 
     it("ignores unknown sibling fields on the envelope and on the nested metadata objects", () => {
-      expect(describeMalformedSync({
-        type: "sync",
-        values: {},
+      expect(describeMalformedSync(sync({
         future: 1,
-        capabilities: { setAck: true, future: "x" },
-        declarationFingerprint: { ...fingerprint, future: [] },
-      })).toBeNull();
+        capabilities: { ...capabilities, future: "x" },
+        declarationFingerprint: { ...declarationFingerprint, future: [] },
+      }))).toBeNull();
     });
 
     it("names the field that is wrong", () => {
       const cases: Array<[unknown, string]> = [
         [null, "the envelope is not an object"],
-        [{ type: "sync" }, "`values` is missing"],
-        [{ type: "sync", values: [] }, "`values` is missing or is not an object"],
-        [{ type: "sync", values: JSON.parse('{"__proto__":1}') }, '`values` holds the reserved name "__proto__"'],
-        [{ type: "sync", values: {}, capabilities: [] }, "`capabilities`"],
-        [{ type: "sync", values: {}, getterFailures: "value" }, "`getterFailures`"],
-        [{ type: "sync", values: {}, undefinedProperties: [1] }, "`undefinedProperties`"],
-        [{ type: "sync", values: {}, declarationFingerprint: "x" }, "`declarationFingerprint` is not an object"],
-        [{ type: "sync", values: {}, declarationFingerprint: { ...fingerprint, protocol: 1 } }, "`declarationFingerprint.protocol`"],
-        [{ type: "sync", values: {}, declarationFingerprint: { ...fingerprint, version: "1" } }, "`declarationFingerprint.version`"],
-        [{ type: "sync", values: {}, declarationFingerprint: { ...fingerprint, properties: undefined } }, "`declarationFingerprint.properties`"],
-        [{ type: "sync", values: {}, declarationFingerprint: { ...fingerprint, inputs: [1] } }, "`declarationFingerprint.inputs`"],
-        [{ type: "sync", values: {}, declarationFingerprint: { ...fingerprint, commands: "run" } }, "`declarationFingerprint.commands`"],
+        [sync({ values: undefined }), "`values` is missing"],
+        [sync({ values: [] }), "`values` is missing or is not an object"],
+        [sync({ values: JSON.parse('{"__proto__":1}') }), '`values` holds the reserved name "__proto__"'],
+        [sync({ getterFailures: "value" }), "`getterFailures`"],
+        [sync({ undefinedProperties: [1] }), "`undefinedProperties`"],
+        [sync({ declarationFingerprint: "x" }), "`declarationFingerprint` is not an object"],
+        [sync({ declarationFingerprint: { ...declarationFingerprint, version: "1" } }), "`declarationFingerprint.version`"],
+        [sync({ declarationFingerprint: { ...declarationFingerprint, properties: undefined } }), "`declarationFingerprint.properties`"],
+        [sync({ declarationFingerprint: { ...declarationFingerprint, inputs: [1] } }), "`declarationFingerprint.inputs`"],
+        [sync({ declarationFingerprint: { ...declarationFingerprint, commands: "run" } }), "`declarationFingerprint.commands`"],
+      ];
+      for (const [envelope, expected] of cases) {
+        expect(describeMalformedSync(envelope)).toContain(expected);
+      }
+    });
+
+    // The wire baseline: what a producer older than the supported format,
+    // or one that does not implement it, leaves out.
+    it("names the part of the wire baseline that is missing", () => {
+      const cases: Array<[unknown, string]> = [
+        [sync({ capabilities: undefined }), "`capabilities` is missing"],
+        [sync({ capabilities: [] }), "`capabilities` is not an object"],
+        [sync({ capabilities: {} }), "`capabilities.setAck` is not `true`"],
+        [sync({ capabilities: { ...capabilities, setAck: false } }), "`capabilities.setAck` is not `true`"],
+        [sync({ capabilities: { setAck: true, getterFailures: true } }), "`capabilities.undefinedProperties` is not `true`"],
+        [sync({ capabilities: { setAck: true, undefinedProperties: true } }), "`capabilities.getterFailures` is not `true`"],
+        [sync({ capabilities: { ...capabilities, getterFailures: 1 } }), "`capabilities.getterFailures` is not `true`"],
+        [sync({ declarationFingerprint: undefined }), "`declarationFingerprint` is missing"],
+        [sync({ declarationFingerprint: { version: 1, properties: ["value"], inputs: [], commands: [] } }), "`declarationFingerprint.protocol` is not a string"],
+        [sync({ declarationFingerprint: { ...declarationFingerprint, protocol: 1 } }), "`declarationFingerprint.protocol` is not a string"],
       ];
       for (const [envelope, expected] of cases) {
         expect(describeMalformedSync(envelope)).toContain(expected);
