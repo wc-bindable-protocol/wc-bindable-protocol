@@ -109,6 +109,23 @@ the first row is reached only when the producer's declaration lacks a property
 the consumer declares — in practice, after reconnecting to a different version
 of the producer.
 
+### Lifecycle rules that were undefined, or not followed
+
+[#74](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/74)
+defined the parts of the lifecycle the spec left open. Four of them change
+what `@wc-bindable/remote` does.
+
+| Change | Before |
+|---|---|
+| An `update` that arrives before the `sync` response is dropped. | The proxy applied it. A server forwards a change that happens before it has read the `sync` request, so on an ordered channel that `update` can land first: the property became present before the handshake, and `bind()` received the same initial value twice. **This was reachable with the bundled shell.** |
+| A second `sync` response on the same transport is dropped with a warning. | The proxy processed it: every property was re-notified and the cache replaced. The spec has said to drop it; no test covered the rule. |
+| When a call fails more than one check, the error reported follows one order for every method: name → disposed → terminal → value → `AckOptions` → aborted signal → capacity. | `invoke` checked its arguments before the proxy's state, while `set` and `setWithAck` checked the state first. An aborted signal was reported before invalid options after the `sync` response and after them before it. A full pre-sync queue was reported before invalid options or an aborted signal. |
+| A `sync` request that reaches the shell while it is building a response is answered by that response. | The shell started a second snapshot inside the first, sent two responses, and stopped buffering the outer one early. Only reachable when a Core getter causes the request, on a transport that delivers synchronously. |
+
+Code that hands a proxy two `sync` responses on one transport to simulate a
+re-sync has to use `reconnect()` with a second transport instead. The first
+row needs no change in application code.
+
 ## Behavior changes in `@wc-bindable/composite`
 
 | Change | Before |
@@ -137,6 +154,19 @@ with class accessors or fields: its members are present from the start.
   to make a queued call reject. The sample `sync` responses carry the
   baseline, written `...baseline`. AP2 says which relaying appliers can be
   handed `undefined`; its relay row is now tested on a composed shell.
+- SPEC-extensions.md defines the rest of the lifecycle
+  ([#74](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/74)):
+  § Order of call-site checks makes the order normative; § Producer-side shell
+  lifecycle gives the shell its three states (Active, BuildingSyncSnapshot,
+  Disposed); § Remote proxy lifecycle says what a consumer does with a `sync`
+  response that answers no request and with an `update` that precedes the
+  response, and which of `dispose()` and a transport close decides. The
+  lifecycle tables no longer mention the `setAck` capability, which the wire
+  baseline replaced.
+- CONFORMANCE.md gets vectors 46 (order of call-site checks), 47 (messages
+  outside their window), 48 (`dispose()` and a transport close) and 49 (the
+  producer-side shell's lifecycle). Vector 34's invariant and vector 40's note
+  on precedence now state the normative order.
 - CONFORMANCE.md § Known divergences in the reference implementation is empty.
   The eleven vectors the conformance suite found to diverge are all satisfied:
   6, 21, 23, 24, 25, 29, 32 and C11, C29, C35, C43. No test is declared as an

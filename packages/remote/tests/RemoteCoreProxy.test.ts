@@ -16,7 +16,7 @@ import type {
   ClientMessage,
   RemoteSerializedError,
 } from "../src/types.js";
-import { BASELINE_CAPABILITIES, baselineSync, createSyncTransportPair, deliverSync, TestCore } from "./_helpers.js";
+import { BASELINE_CAPABILITIES, baselineSync, createSyncTransportPair, deliverSync, manualClientTransport, TestCore } from "./_helpers.js";
 
 describe("RemoteCoreProxy", () => {
   it("exports the public API from the package barrels", () => {
@@ -82,6 +82,8 @@ describe("RemoteCoreProxy", () => {
 
     const proxyA = createRemoteCoreProxy(declA, clientA);
     const proxyB = createRemoteCoreProxy(declB, clientB);
+    handlerA!(baselineSync(declA));
+    handlerB!(baselineSync(declB));
 
     const declOfA = (proxyA.constructor as { wcBindable: WcBindableDeclaration }).wcBindable;
     const declOfB = (proxyB.constructor as { wcBindable: WcBindableDeclaration }).wcBindable;
@@ -628,6 +630,7 @@ describe("RemoteCoreProxy", () => {
     };
 
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
+    deliverSync(handler);
     const onUpdate = vi.fn();
     bind(proxy, onUpdate);
 
@@ -655,6 +658,7 @@ describe("RemoteCoreProxy", () => {
     };
 
     const proxy = createRemoteCoreProxy(sharedDecl, client);
+    deliverSync(handler, { declaration: sharedDecl });
     const onUpdate = vi.fn();
     bind(proxy, onUpdate);
 
@@ -698,6 +702,7 @@ describe("RemoteCoreProxy", () => {
     };
 
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
+    deliverSync(handler);
     const onUpdate = vi.fn();
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     bind(proxy, onUpdate);
@@ -721,6 +726,7 @@ describe("RemoteCoreProxy", () => {
     };
 
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
+    deliverSync(handler);
     handler!({ type: "update", name: "value", value: "cached" });
 
     // Property access via Proxy should return cached value.
@@ -741,6 +747,7 @@ describe("RemoteCoreProxy", () => {
     };
 
     const proxy = createRemoteCoreProxy(declWithCollision, client) as RemoteCoreProxy & { toString: unknown };
+    deliverSync(handler, { declaration: declWithCollision });
     handler!({ type: "update", name: "toString", value: "remote-value" });
 
     expect(proxy.toString).toBe("remote-value");
@@ -1439,53 +1446,50 @@ describe("RemoteCoreProxy", () => {
     await expect(pending).resolves.toBeUndefined();
   });
 
-  it("clears a cached property that a later sync lists as undefined", () => {
-    let handler: ((msg: ServerMessage) => void) | null = null;
-    const client: ClientTransport = {
-      send: () => {},
-      onMessage: (h) => { handler = h; },
-    };
-
-    const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
+  it("clears a cached property that the sync after a reconnect lists as undefined", () => {
+    const first = manualClientTransport();
+    const proxy = createRemoteCoreProxy(TestCore.wcBindable, first.client);
     const onUpdate = vi.fn();
     bind(proxy, onUpdate);
 
     // Server initially has a value cached on the client.
-    handler!(baselineSync(TestCore.wcBindable, { value: "hello", loading: true }));
+    first.deliver(baselineSync(TestCore.wcBindable, { value: "hello", loading: true }));
     expect((proxy as unknown as Record<string, unknown>).value).toBe("hello");
     expect((proxy as unknown as Record<string, unknown>).loading).toBe(true);
 
     onUpdate.mockClear();
 
-    // Server reverts `value` to undefined: the next sync omits it from
-    // `values` and lists it in `undefinedProperties`. The cached value is
-    // cleared and subscribers are notified with `undefined`, the value the
-    // cache reads back.
-    handler!(baselineSync(TestCore.wcBindable, { loading: false }, { undefinedProperties: ["value"] }));
+    // The connection is lost and re-established. Meanwhile the server's
+    // `value` became undefined: the new sync omits it from `values` and lists
+    // it in `undefinedProperties`. The cached value is cleared and
+    // subscribers are notified with `undefined`, the value the cache reads
+    // back.
+    first.close();
+    const second = manualClientTransport();
+    proxy.reconnect(second.client);
+    second.deliver(baselineSync(TestCore.wcBindable, { loading: false }, { undefinedProperties: ["value"] }));
     expect((proxy as unknown as Record<string, unknown>).value).toBeUndefined();
     expect((proxy as unknown as Record<string, unknown>).loading).toBe(false);
     expect(onUpdate).toHaveBeenCalledWith("value", undefined);
     expect(onUpdate).toHaveBeenCalledWith("loading", false);
   });
 
-  it("preserves cached properties omitted from sync because the server getter failed", () => {
-    let handler: ((msg: ServerMessage) => void) | null = null;
-    const client: ClientTransport = {
-      send: () => {},
-      onMessage: (h) => { handler = h; },
-    };
-
-    const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
+  it("preserves cached properties omitted from the sync after a reconnect because the server getter failed", () => {
+    const first = manualClientTransport();
+    const proxy = createRemoteCoreProxy(TestCore.wcBindable, first.client);
     const onUpdate = vi.fn();
     bind(proxy, onUpdate);
 
-    handler!(baselineSync(TestCore.wcBindable, { value: "hello", loading: true }));
+    first.deliver(baselineSync(TestCore.wcBindable, { value: "hello", loading: true }));
     expect((proxy as unknown as Record<string, unknown>).value).toBe("hello");
     expect((proxy as unknown as Record<string, unknown>).loading).toBe(true);
 
     onUpdate.mockClear();
 
-    handler!(baselineSync(TestCore.wcBindable, { loading: false }, { getterFailures: ["value"] }));
+    first.close();
+    const second = manualClientTransport();
+    proxy.reconnect(second.client);
+    second.deliver(baselineSync(TestCore.wcBindable, { loading: false }, { getterFailures: ["value"] }));
 
     expect((proxy as unknown as Record<string, unknown>).value).toBe("hello");
     expect((proxy as unknown as Record<string, unknown>).loading).toBe(false);
@@ -1811,26 +1815,53 @@ describe("RemoteCoreProxy", () => {
     // "Re-sync re-notification": a sync delivers the current state, not a
     // delta, so every reported name is notified again. The proxy does not
     // suppress an unchanged value on the consumer's behalf.
-    it("re-notifies a property that is still undefined when another sync lists it again", () => {
-      let handler: ((msg: ServerMessage) => void) | null = null;
-      const client: ClientTransport = {
-        send: () => {},
-        onMessage: (h) => { handler = h; },
-      };
-      const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
+    it("re-notifies a property that is still undefined when the sync after a reconnect lists it again", () => {
+      const first = manualClientTransport();
+      const proxy = createRemoteCoreProxy(TestCore.wcBindable, first.client);
 
       // First sync populates the cache with loading=undefined explicitly
-      handler!(baselineSync(TestCore.wcBindable, {}, { undefinedProperties: ["value", "loading"] }));
+      first.deliver(baselineSync(TestCore.wcBindable, {}, { undefinedProperties: ["value", "loading"] }));
 
       // Start observing only after initial sync
       const events: Array<{ name: string; value: unknown }> = [];
       bind(proxy, (name, value) => events.push({ name, value }));
       const initialEventCount = events.length;
 
-      // Re-sync with the same undefined state: one notification per name.
-      handler!(baselineSync(TestCore.wcBindable, {}, { undefinedProperties: ["value", "loading"] }));
+      // Re-sync on a new transport with the same undefined state: one
+      // notification per name.
+      first.close();
+      const second = manualClientTransport();
+      proxy.reconnect(second.client);
+      second.deliver(baselineSync(TestCore.wcBindable, {}, { undefinedProperties: ["value", "loading"] }));
 
-      expect(events.slice(initialEventCount).map((event) => event.name)).toEqual(["value", "loading"]);
+      expect(events.slice(initialEventCount)).toStrictEqual([
+        { name: "value", value: undefined },
+        { name: "loading", value: undefined },
+      ]);
+    });
+
+    // A second response on the same transport answers no request: the proxy
+    // sent one `sync` request when the transport was attached. It is dropped
+    // whole (SPEC-extensions.md § Consumer-side malformed message handling).
+    it("drops a second sync response on the same transport: no event, no cache write, one warning", () => {
+      const transport = manualClientTransport();
+      const warn = vi.fn();
+      const proxy = createRemoteCoreProxy(TestCore.wcBindable, transport.client, { logger: { warn, error: vi.fn() } });
+      transport.deliver(baselineSync(TestCore.wcBindable, { value: "first", loading: false }));
+      const events: Array<{ name: string; value: unknown }> = [];
+      bind(proxy, (name, value) => events.push({ name, value }));
+      events.length = 0;
+
+      transport.deliver(baselineSync(TestCore.wcBindable, { value: "second" }, { undefinedProperties: ["loading"] }));
+
+      expect(events).toEqual([]);
+      expect((proxy as unknown as Record<string, unknown>).value).toBe("first");
+      expect((proxy as unknown as Record<string, unknown>).loading).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("dropped a sync response"));
+      // The channel is untouched: updates still arrive.
+      transport.deliver({ type: "update", name: "value", value: "updated" });
+      expect(events).toEqual([{ name: "value", value: "updated" }]);
     });
 
     it("ignores undefinedProperties entries for undeclared names with a warning", () => {

@@ -5,7 +5,7 @@
  * applier.
  *
  * Each `describe` implements one vector of CONFORMANCE.md — its Setup, Action
- * and Expected, in that order. Vectors: 9, 21, 22, 26, AP1, AP3. (AP2's
+ * and Expected, in that order. Vectors: 9, 21, 22, 26, 49, AP1, AP3. (AP2's
  * relay row needs an applier that can be handed `undefined`; the shell
  * cannot, so the row is tested on a composed shell in
  * packages/composite/tests/conformance.t2.test.ts.)
@@ -1040,6 +1040,272 @@ describe("AP3: commands — arguments pass through unchanged; completion is prop
       await expect(proxy.invoke("g")).resolves.toBe("plain");
       expect(logger.warn).not.toHaveBeenCalled();
       expect(logger.error).not.toHaveBeenCalled();
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 49: the producer-side shell's lifecycle — Active, BuildingSyncSnapshot, Disposed", () => {
+  /*
+   * SPEC-extensions.md § Producer-side shell lifecycle. The Core below has a
+   * getter with a side effect, which is how an `update` comes to be produced
+   * while a snapshot is being built: reading `total` recomputes `count` and
+   * announces it.
+   */
+  class Ledger extends EventTarget {
+    static wcBindable = {
+      protocol: "wc-bindable" as const,
+      version: 1 as const,
+      properties: [
+        { name: "total", event: "ledger:total" },
+        { name: "count", event: "ledger:count" },
+      ],
+      inputs: [{ name: "rate" }],
+      commands: [{ name: "bump" }, { name: "slow", async: true }],
+    };
+    count = 0;
+    reads = 0;
+    /** Every value the `rate` setter received. */
+    applied: unknown[] = [];
+    get rate(): unknown { return this.applied.at(-1) ?? 1; }
+    set rate(value: unknown) { this.applied.push(value); }
+    /** Runs during every read of `total`. */
+    onRead: (() => void) | null = null;
+    get total(): number {
+      this.reads++;
+      this.count++;
+      this.dispatchEvent(new CustomEvent("ledger:count", { detail: this.count }));
+      this.onRead?.();
+      return 100;
+    }
+    bump(): number {
+      this.count += 10;
+      this.dispatchEvent(new CustomEvent("ledger:count", { detail: this.count }));
+      return this.count;
+    }
+    release: ((value: unknown) => void) | null = null;
+    slow(): Promise<unknown> {
+      return new Promise((resolve) => { this.release = resolve; });
+    }
+  }
+  const types = (transport: RecordingTransport) => transport.sentMessages.map((m) => m.type);
+
+  describe("Active", () => {
+    it("vector 49: handles `set` and `cmd`, and forwards changes, before any `sync` request — there is no PreSync on this side", () => {
+      const core = new Ledger();
+      const { transport } = recordingShell(core);
+
+      transport.emitInbound({ type: "set", name: "rate", value: 2 });
+      transport.emitInbound({ type: "cmd", name: "bump", id: "c1", args: [] });
+
+      expect(core.applied).toEqual([2]);
+      expect(transport.sentMessages).toEqual([
+        { type: "update", name: "count", value: 10 },
+        { type: "return", id: "c1", value: 10 },
+      ]);
+    });
+
+    it("vector 49: answers every `sync` request with one `sync` response, each a fresh snapshot", () => {
+      const core = new Ledger();
+      const { transport } = recordingShell(core);
+
+      transport.emitInbound({ type: "sync" });
+      transport.emitInbound({ type: "sync" });
+
+      const responses = transport.sentMessages.filter((m) => m.type === "sync") as Array<Extract<ServerMessage, { type: "sync" }>>;
+      expect(responses).toHaveLength(2);
+      expect(responses[0].values).toEqual({ total: 100, count: 1 });
+      expect(responses[1].values).toEqual({ total: 100, count: 2 });
+    });
+  });
+
+  describe("BuildingSyncSnapshot", () => {
+    it("vector 49: an `update` produced while the snapshot is built is sent after the `sync` response, not before it and not lost", () => {
+      const core = new Ledger();
+      const { transport } = recordingShell(core);
+
+      transport.emitInbound({ type: "sync" });
+
+      // Reading `total` announced `count`. The response comes first; the
+      // snapshot already holds the value the buffered update repeats.
+      expect(types(transport)).toEqual(["sync", "update"]);
+      expect((transport.sentMessages[0] as Extract<ServerMessage, { type: "sync" }>).values).toEqual({ total: 100, count: 1 });
+      expect(transport.sentMessages[1]).toEqual({ type: "update", name: "count", value: 1 });
+    });
+
+    it("vector 49: updates buffered during the build keep their order", () => {
+      const core = new Ledger();
+      core.onRead = () => {
+        core.count = 7;
+        core.dispatchEvent(new CustomEvent("ledger:count", { detail: 7 }));
+        core.count = 8;
+        core.dispatchEvent(new CustomEvent("ledger:count", { detail: 8 }));
+      };
+      const { transport } = recordingShell(core);
+
+      transport.emitInbound({ type: "sync" });
+
+      expect(transport.sentMessages.slice(1)).toEqual([
+        { type: "update", name: "count", value: 1 },
+        { type: "update", name: "count", value: 7 },
+        { type: "update", name: "count", value: 8 },
+      ]);
+    });
+
+    it("vector 49: a `sync` request that arrives during the build is answered by the response being built", () => {
+      const core = new Ledger();
+      const { transport } = recordingShell(core);
+      let nested = 0;
+      core.onRead = () => {
+        if (nested++ === 0) transport.emitInbound({ type: "sync" });
+      };
+
+      transport.emitInbound({ type: "sync" });
+
+      expect(types(transport).filter((type) => type === "sync")).toHaveLength(1);
+      expect(core.reads).toBe(1);
+      // The build was not cut short: the buffered update still follows the response.
+      expect(types(transport)).toEqual(["sync", "update"]);
+    });
+
+    it("vector 49: a `set` or `cmd` that arrives during the build is handled; what it changes is in the buffer or in the snapshot", () => {
+      const core = new Ledger();
+      const { transport } = recordingShell(core);
+      let nested = 0;
+      core.onRead = () => {
+        if (nested++ > 0) return;
+        transport.emitInbound({ type: "set", name: "rate", value: 5 });
+        transport.emitInbound({ type: "cmd", name: "bump", id: "c1", args: [] });
+      };
+
+      transport.emitInbound({ type: "sync" });
+
+      expect(core.applied).toEqual([5]);
+      // The reply to the command is not an `update`: it is not held back.
+      expect(types(transport)).toEqual(["return", "sync", "update", "update"]);
+      expect(transport.sentMessages[0]).toEqual({ type: "return", id: "c1", value: 11 });
+      expect((transport.sentMessages[1] as Extract<ServerMessage, { type: "sync" }>).values).toEqual({ total: 100, count: 11 });
+      expect(transport.sentMessages.slice(2)).toEqual([
+        { type: "update", name: "count", value: 1 },
+        { type: "update", name: "count", value: 11 },
+      ]);
+    });
+
+    it("vector 49: when the response cannot be sent, the buffered updates are not sent either", () => {
+      const core = new Ledger();
+      const logger = silentLogger();
+      const sent: ServerMessage[] = [];
+      let failSync = true;
+      const transport: ServerTransport & { emit(message: unknown): void } = {
+        send(message) {
+          if (message.type === "sync" && failSync) throw new Error("socket is closing");
+          sent.push(onWire(message));
+        },
+        onMessage(handler) { this.emit = handler as (message: unknown) => void; },
+        emit() {},
+      };
+      new RemoteShellProxy(core, transport, { logger });
+
+      transport.emit({ type: "sync" });
+
+      // An update without the snapshot it follows would reach a consumer that
+      // has no baseline for it.
+      expect(sent).toEqual([]);
+      expect(logger.error).toHaveBeenCalledTimes(1);
+
+      // The shell is still Active: the next request is answered in full.
+      failSync = false;
+      transport.emit({ type: "sync" });
+      expect(sent.map((m) => m.type)).toEqual(["sync", "update"]);
+    });
+  });
+
+  describe("Disposed", () => {
+    it("vector 49: after dispose() an inbound message does nothing, a change is not forwarded, and nothing is sent", () => {
+      const core = new Ledger();
+      const { transport, shell, logger } = recordingShell(core);
+      transport.emitInbound({ type: "sync" });
+      const sentBefore = transport.sentMessages.length;
+      const readsBefore = core.reads;
+
+      shell.dispose();
+      transport.emitInbound({ type: "sync" });
+      transport.emitInbound({ type: "set", name: "rate", value: 9 });
+      transport.emitInbound({ type: "set", name: "rate", value: 9, id: "s1" });
+      transport.emitInbound({ type: "cmd", name: "bump", id: "c1", args: [] });
+      core.dispatchEvent(new CustomEvent("ledger:count", { detail: 99 }));
+
+      expect(transport.sentMessages).toHaveLength(sentBefore);
+      expect(core.applied).toEqual([]);
+      expect(core.count).toBe(1); // `bump` did not run
+      expect(core.reads).toBe(readsBefore);
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it("vector 49: a command still running when the shell is disposed sends no reply when it settles", async () => {
+      const core = new Ledger();
+      const { transport, shell } = recordingShell(core);
+      transport.emitInbound({ type: "cmd", name: "slow", id: "c1", args: [] });
+      expect(transport.repliesTo("c1")).toEqual([]);
+
+      shell.dispose();
+      core.release!("late result");
+      await flush();
+
+      expect(transport.repliesTo("c1")).toEqual([]);
+    });
+
+    it("vector 49: dispose() is idempotent and releases the transport once", () => {
+      const { transport, shell } = recordingShell(new Ledger());
+
+      shell.dispose();
+      shell.dispose();
+
+      expect(transport.disposeCalls).toBe(1);
+    });
+
+    it("vector 49: a transport that closes puts the shell in Disposed, also when the close is reported from inside the transport's dispose()", () => {
+      const core = new Ledger();
+      const sent: ServerMessage[] = [];
+      let handler: ((message: ClientMessage) => void) | null = null;
+      let closeHandler: (() => void) | null = null;
+      let disposeCalls = 0;
+      const transport: ServerTransport = {
+        send(message) { sent.push(onWire(message)); },
+        onMessage(h) { handler = h; },
+        onClose(h) { closeHandler = h; },
+        dispose() {
+          disposeCalls++;
+          closeHandler?.(); // a socket wrapper may report its own close here
+        },
+      };
+      new RemoteShellProxy(core, transport, { logger: silentLogger() });
+
+      closeHandler!();
+      handler!({ type: "cmd", name: "bump", id: "c1", args: [] });
+      core.dispatchEvent(new CustomEvent("ledger:count", { detail: 5 }));
+
+      expect(sent).toEqual([]);
+      expect(core.count).toBe(0);
+      expect(disposeCalls).toBe(1);
+    });
+
+    it("vector 49: the table of unanswered ids does not outlive the shell — nothing of it is observable afterwards", async () => {
+      const core = new Ledger();
+      const { transport, shell, logger } = recordingShell(core);
+      transport.emitInbound({ type: "cmd", name: "slow", id: "dup", args: [] });
+
+      shell.dispose();
+      // A reuse of the unanswered id would be logged and dropped by an Active
+      // shell (vector 21). A Disposed one does not look at the message at all.
+      transport.emitInbound({ type: "cmd", name: "bump", id: "dup", args: [] });
+      core.release!("late");
+      await flush();
+
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(transport.repliesTo("dup")).toEqual([]);
     });
   });
 });

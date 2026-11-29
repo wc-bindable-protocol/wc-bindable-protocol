@@ -539,6 +539,13 @@ export class RemoteShellProxy {
     if (this._disposed) return;
     switch (msg.type) {
       case "sync": {
+        // A request that arrives while a response is being built — a getter
+        // with a side effect can cause one on a transport that delivers
+        // synchronously — is answered by that response (SPEC-extensions.md
+        // § Producer-side shell lifecycle, BuildingSyncSnapshot). Building a
+        // second one inside the first would send two responses and end the
+        // buffering of the outer one early.
+        if (this._isBuildingSyncSnapshot) break;
         this._sendSyncResponse();
         break;
       }
