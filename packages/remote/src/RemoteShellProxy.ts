@@ -390,6 +390,14 @@ export class RemoteShellProxy {
     const coreRecord = this._core as unknown as Record<string, unknown>;
     for (const prop of this._declaration.properties) {
       try {
+        // § Undefined enumeration: a property the Core does not have is in
+        // none of the lists. Reading it would yield `undefined`, and listing
+        // it in `undefinedProperties` would tell the consumer that the
+        // property exists and currently holds `undefined` — an initial-sync
+        // event a local `bind()` on the same Core would not deliver. The
+        // check is inside the `try`: a `has` trap that throws is a read
+        // failure like any other.
+        if (!(prop.name in coreRecord)) continue;
         const v = coreRecord[prop.name];
         if (v !== undefined) {
           const checked = toJsonValue(v, prop.name, this._maxDepth);
@@ -537,6 +545,12 @@ export class RemoteShellProxy {
     // inbound message. This prevents late-arriving or reused-transport
     // messages from mutating the Core or invoking commands after teardown.
     if (this._disposed) return;
+    // A transport is trusted to hand over objects; one that does not is not
+    // allowed to throw out of this handler.
+    if (typeof msg !== "object" || msg === null) {
+      this._logger.warn("RemoteShellProxy: ignored an inbound message that is not an object");
+      return;
+    }
     switch (msg.type) {
       case "sync": {
         // A request that arrives while a response is being built — a getter
@@ -599,6 +613,18 @@ export class RemoteShellProxy {
       return;
     }
     if (this._dropIfIdUnanswered(msg, `set for input "${msg.name}"`)) return;
+    // A `set` without a string `name` is malformed, not undeclared: the
+    // envelope is at fault, and the caller is told so (§ Design invariants,
+    // invariant 3 → "Producer-side handling of malformed inbound messages").
+    if (typeof msg.name !== "string") {
+      this._rejectInbound(
+        msg,
+        createRemoteShellProxyError("A `set` message needs a string `name`", "WC_BINDABLE_PROTOCOL_ERROR"),
+        "a set without a name",
+        "ignored a set whose `name` is not a string",
+      );
+      return;
+    }
     const context = `input "${msg.name}"`;
     if (!this._allowedInputs.has(msg.name)) {
       this._rejectInbound(
@@ -680,6 +706,15 @@ export class RemoteShellProxy {
     }
     if (this._dropIfIdUnanswered(msg, `cmd "${msg.name}"`)) return;
     const id = msg.id;
+    // Malformed, not undeclared: see `_handleSet`.
+    if (typeof msg.name !== "string") {
+      this._safeSend({
+        type: "throw",
+        id,
+        error: createRemoteShellProxyError("A `cmd` message needs a string `name`", "WC_BINDABLE_PROTOCOL_ERROR"),
+      }, "throw response for a cmd without a name");
+      return;
+    }
     const context = `command "${msg.name}"`;
     if (!this._allowedCommands.has(msg.name)) {
       this._safeSend({

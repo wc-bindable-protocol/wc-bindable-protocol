@@ -126,6 +126,28 @@ Code that hands a proxy two `sync` responses on one transport to simulate a
 re-sync has to use `reconnect()` with a second transport instead. The first
 row needs no change in application code.
 
+### Found by testing against a model
+
+[#75](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/75)
+added tests that apply generated sequences of operations to the proxy, to the
+shell and to a reference model written from the spec (see Tests below). They
+found the following, and each is fixed. The third row was found by reading
+the code while the first two were being fixed.
+
+| Change | Before |
+|---|---|
+| A call made before the `sync` response keeps the deadline it got at the call (vector 50). | The deadline started again when the call left the queue. A call with `timeoutMs: 100` that waited 90 ms for the `sync` response could stay open for 190 ms. |
+| When the pending calls are rejected together (the transport closes, or `dispose()`), a call that waited in the pre-sync queue rejects in caller order with the calls sent directly (vector 51). | A call that had been queued rejected one microtask later than a call sent directly, so the caller saw the later call fail first. A `send` that threw while the queue was replayed had the same effect. |
+| A call made while the queue is being replayed goes out after the entries still waiting. | It went out at once, ahead of them. Only code that runs inside `transport.send()` can do this. |
+| The shell leaves a declared property the Core does not have (`name in core` is `false`) out of `undefinedProperties` (vector 52). | It listed the property, so a remote `bind()` received an initial `undefined`, and `name in proxy` was `true`, for a member that does not exist. A local `bind()` on the same Core delivers nothing for it. |
+| The shell answers a `set` / `cmd` whose `name` is not a string with `WC_BINDABLE_PROTOCOL_ERROR`. | It answered `WC_BINDABLE_UNDECLARED_INPUT` / `WC_BINDABLE_UNDECLARED_COMMAND`. The bundled WebSocket transport drops such a message before the shell sees it, so this concerns custom transports. |
+| The shell ignores an inbound message that is not an object, with a warning. The argument-list validator rejects a revoked `Proxy`. | Both threw. |
+
+| What to check | Why |
+|---|---|
+| A call made right after `createRemoteCoreProxy()` or `reconnect()` with a `timeoutMs` shorter than the handshake can take. | The wait for the `sync` response now counts against it. Raise `timeoutMs`, or make the call after the handshake. |
+| Code that expects an initial `undefined`, or `name in proxy === true`, for a property the server-side Core declares but does not define. | The property is absent until the Core dispatches its change event. Give the Core a field or an accessor for it if it should read as `undefined`. |
+
 ## Behavior changes in `@wc-bindable/composite`
 
 | Change | Before |
@@ -140,6 +162,19 @@ with class accessors or fields: its members are present from the start.
 
 ## Spec & conformance
 
+- SPEC-extensions.md says in so many words what the generated tests had to
+  decide
+  ([#75](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/75)):
+  `timeoutMs` counts from the call (§ AckOptions); an entry keeps its place in
+  caller order after it has left the pre-sync queue, also when the transport
+  fails during the replay (§ Pre-sync call state machine); an own `value` key
+  that holds `undefined` carries that value and is not a malformed envelope
+  (§ Update envelope value field); a producer drops something that is not an
+  envelope without throwing (§ Design invariants).
+- CONFORMANCE.md gets vector 50 (`timeoutMs` counts from the call), vector 51
+  (caller order across queued and directly sent calls) and vector 52 (a
+  declared property the Core does not have is in none of the snapshot's
+  lists).
 - SPEC-extensions.md gets a compatibility statement, § Wire baseline: what a
   `sync` response and a `set` must carry, that a consumer refuses a response
   without it, and which releases of the reference implementation that covers.
@@ -187,6 +222,30 @@ with class accessors or fields: its members are present from the start.
   already read it that way.
 - CONFORMANCE.md vector 24: the payload in the example was `{ NaN: true }`,
   which is a `JsonValue`. It is now `{ n: NaN }`.
+
+## Tests
+
+- **Generated sequences against a reference model**
+  ([#75](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/75)).
+  Two reference models, written from the state tables of SPEC-extensions.md
+  and not from the implementation, stand next to `RemoteCoreProxy` and
+  `RemoteShellProxy`. [fast-check](https://fast-check.dev/) generates
+  sequences of operations — calls, aborts, time passing, well-formed and
+  malformed inbound messages, a transport that closes or whose `send`
+  throws, `reconnect()`, `dispose()`; on the producer side also a Core whose
+  getters dispatch events, deliver messages or dispose the shell while a
+  snapshot is built — and after every operation the implementation and the
+  model must agree on everything observable. A failure prints its seed and
+  shrinks to a minimal sequence.
+- Property-based tests for `JsonValue` validation, against a serialize-parse-
+  compare oracle, and for `getWcBindableDeclaration()`, against the list of
+  conditions in SPEC.md § Discovery API: sparse arrays, cycles, symbol keys,
+  accessors, and Proxies whose traps throw.
+- `node scripts/check-model-power.mjs` puts 26 defects back into the source
+  one at a time — the eight fixed since 0.11.0 among them — and expects those
+  tests to fail. Each is caught on every seed tried.
+- `fast-check` is a new development dependency of the repository. No published
+  package depends on it.
 
 # v0.11.0
 

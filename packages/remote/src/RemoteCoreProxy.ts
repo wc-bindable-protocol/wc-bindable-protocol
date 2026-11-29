@@ -226,6 +226,13 @@ function createTerminalFailureError(message: string, cause?: unknown): Error {
   return error;
 }
 
+function createPendingLimitError(maxPendingInvocations: number): Error {
+  return createCodedError(
+    PENDING_LIMIT_ERROR_CODE,
+    `RemoteCoreProxy: pending invocations exceeded maxPendingInvocations=${maxPendingInvocations}`,
+  );
+}
+
 function createPreSyncQueueFullError(maxPreSyncQueue: number): Error {
   return createCodedError(
     "WC_BINDABLE_PRE_SYNC_QUEUE_FULL",
@@ -375,30 +382,49 @@ function createMalformedThrowError(problem: string, value: unknown): Error {
 }
 
 /**
- * One queued pre-sync call. The proxy uses this between transport attach
- * and the first received `sync` response so that `setWithAck` / `invoke`
- * never reach the wire before the `sync` response has been checked against
- * the wire baseline and the fingerprint has been compared. Fire-and-forget `set` shares the queue so
+ * One acknowledged call (`setWithAck` / `invoke`), from the moment it passes
+ * the call-site checks until it settles. The same record is first an entry of
+ * the pre-sync queue and then an entry of the pending table, and the caller's
+ * promise is settled through it directly in both.
+ *
+ * Its deadline and its abort listener are installed once, at the call, and
+ * stay with it. So `timeoutMs` counts from the call whether the call is then
+ * queued or sent (SPEC-extensions.md § AckOptions), and a call that waited in
+ * the queue settles in the same turn as one that did not, which keeps a drain
+ * of the pending table in caller order.
+ */
+interface PendingCall {
+  kind: "set-ack" | "invoke";
+  /** The wire id, once the message has been handed to the transport; `null` while queued. */
+  id: string | null;
+  /** Names the call in error messages and logs. */
+  context: string;
+  /** Builds the wire message around the validated copy made at the call site. */
+  message: (id: string) => ClientMessage;
+  resolve: (v: unknown) => void;
+  reject: (e: unknown) => void;
+  /** Removes the abort listener and clears the deadline. Idempotent. */
+  cleanup: () => void;
+}
+
+/** A fire-and-forget `set` made before the `sync` response. */
+interface QueuedSet {
+  kind: "set";
+  name: string;
+  /** The validated copy made at the call site. */
+  value: unknown;
+  context: string;
+}
+
+/**
+ * An entry of the pre-sync queue. The proxy holds calls here between
+ * transport attach and the `sync` response, so that nothing reaches the wire
+ * before the response has been checked against the wire baseline and the
+ * fingerprint has been compared. Fire-and-forget `set` shares the queue so
  * the wire order equals the caller's order across all three. See
  * SPEC-extensions.md § Pre-sync call state machine.
  */
-type PreSyncQueueEntry = {
-  kind: "set-ack" | "invoke" | "set";
-  name: string;
-  /** Present for `set-ack` and `set` entries: the validated copy made at the call site. */
-  value?: unknown;
-  /** Present for `invoke` entries. */
-  args?: unknown[];
-  options: RemoteRequestOptions | undefined;
-  timeoutContext: string;
-  /** Forwards the post-drain dispatch (or pre-drain rejection) to the
-   *  caller's awaited Promise. */
-  resolve: (v: unknown) => void;
-  reject: (e: unknown) => void;
-  /** Tears down per-entry abort / timeout listeners and removes the entry
-   *  from `_preSyncQueue` if still present. Idempotent. */
-  cleanup: () => void;
-};
+type PreSyncQueueEntry = QueuedSet | PendingCall;
 
 /**
  * Codes the registry defines only for errors the consumer-side proxy builds
@@ -479,12 +505,7 @@ export class RemoteCoreProxy extends EventTarget {
   private _inputs: Set<string>;
   private _commands: Set<string>;
   private _values: Record<string, unknown> = {};
-  private _pending: Map<string, {
-    kind: "set-ack" | "invoke";
-    resolve: (v: unknown) => void;
-    reject: (e: unknown) => void;
-    cleanup: () => void;
-  }> = new Map();
+  private _pending: Map<string, PendingCall> = new Map();
   private _cmdId = 0;
   private _connectionError: Error | null = null;
   private _disposedError: Error | null = null;
@@ -581,17 +602,7 @@ export class RemoteCoreProxy extends EventTarget {
       if (this._preSyncQueue.length >= this._maxPreSyncQueue) {
         throw createPreSyncQueueFullError(this._maxPreSyncQueue);
       }
-      this._preSyncQueue.push({
-        kind: "set",
-        name,
-        value: checked.value,
-        options: undefined,
-        timeoutContext: `set("${name}")`,
-        // Nobody awaits a fire-and-forget set, and it holds no listeners.
-        resolve: () => {},
-        reject: () => {},
-        cleanup: () => {},
-      });
+      this._preSyncQueue.push({ kind: "set", name, value: checked.value, context: `set("${name}")` });
       return;
     }
     const message: ClientMessage = { type: "set", name, value: checked.value };
@@ -633,22 +644,11 @@ export class RemoteCoreProxy extends EventTarget {
       return Promise.reject(createInvalidJsonValueError(`${context} value`, value, checked));
     }
     const wireValue = checked.value;
-    // Per SPEC-extensions.md § Pre-sync call state machine MUST, a pre-sync
-    // `setWithAck` is queued: nothing is sent to a producer whose `sync`
-    // response has not been checked against the wire baseline yet.
-    // `preSyncBehavior: "eager"` opts out and sends at once.
-    if (this._isPreSync && this._preSyncBehavior === "queue") {
-      return this._enqueuePreSync<void>("set-ack", name, wireValue, undefined, options, context);
-    }
-
-    return this._createPendingRequest<void>(
-      "set-ack",
-      options,
-      context,
-      (id) => {
-        this._sendPending(transport, { type: "set", name, value: wireValue, id }, id, context);
-      },
-    );
+    // Before the `sync` response the call is queued (§ Pre-sync call state
+    // machine): nothing is sent to a producer whose response has not been
+    // checked against the wire baseline yet. `preSyncBehavior: "eager"` opts
+    // out and sends at once.
+    return this._startCall<void>("set-ack", options, context, (id) => ({ type: "set", name, value: wireValue, id }));
   }
 
   /**
@@ -729,33 +729,35 @@ export class RemoteCoreProxy extends EventTarget {
       return Promise.reject(createInvalidJsonValueError(`invoke("${name}") args`, args, checked));
     }
     const wireArgs = checked.value as unknown[];
-    // Per SPEC-extensions.md § Pre-sync call state machine MUST, pre-sync
-    // `invoke` MUST queue alongside `setWithAck` so caller-order FIFO is
-    // preserved across mixed traffic. `preSyncBehavior: "eager"` opts out.
-    if (this._isPreSync && this._preSyncBehavior === "queue") {
-      return this._enqueuePreSync<unknown>("invoke", name, undefined, wireArgs, options, `invoke("${name}")`);
-    }
-
-    return this._createPendingRequest<unknown>(
-      "invoke",
-      options,
-      `invoke(\"${name}\")`,
-      (id) => {
-        this._sendPending(transport, { type: "cmd", name, id, args: wireArgs }, id, `invoke("${name}")`);
-      },
-    );
+    // Queued alongside `setWithAck` before the `sync` response, so caller
+    // order is preserved across mixed traffic (§ Pre-sync call state machine).
+    return this._startCall<unknown>("invoke", options, `invoke("${name}")`, (id) => ({
+      type: "cmd",
+      name,
+      id,
+      args: wireArgs,
+    }));
   }
 
-  private _createPendingRequest<T>(
+  /**
+   * Admit one acknowledged call: the per-call checks, then its deadline and
+   * its abort listener, then the pre-sync queue or the wire.
+   *
+   * The deadline and the listener are installed here and nowhere else, so
+   * they cover the call from this point until it settles, whichever of the
+   * queue and the pending table holds it at the time.
+   */
+  private _startCall<T>(
     kind: "set-ack" | "invoke",
     options: RemoteRequestOptions | undefined,
-    timeoutContext: string,
-    dispatch: (id: string) => void,
+    context: string,
+    message: (id: string) => ClientMessage,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      // Normalize inside the executor so invalid timeoutMs surfaces as an
-      // async rejection, matching the rest of this promise-returning API
-      // (aborted/disposed/transport-closed all reject, never throw).
+      // § Order of call-site checks, steps 5 to 7: options → aborted signal →
+      // capacity. Normalizing inside the executor makes an invalid
+      // `timeoutMs` a rejection, like every other failure of this
+      // promise-returning API (aborted / disposed / transport closed).
       let timeoutMs: number | null;
       try {
         timeoutMs = normalizeTimeoutMs(options);
@@ -765,53 +767,52 @@ export class RemoteCoreProxy extends EventTarget {
       }
       const signal = options?.signal;
       if (signal?.aborted) {
-        reject(createAbortError(signal, timeoutContext));
+        reject(createAbortError(signal, context));
         return;
       }
-      if (this._pending.size >= this._maxPendingInvocations) {
-        reject(createCodedError(
-          PENDING_LIMIT_ERROR_CODE,
-          `RemoteCoreProxy: pending invocations exceeded maxPendingInvocations=${this._maxPendingInvocations}`,
-        ));
+      // Capacity comes last: a call that would fail for a reason of its own
+      // is not reported as a full queue. Queue entries are never evicted to
+      // make room (§ Pre-sync call state machine → "Pre-sync queue depth
+      // bound (MUST)").
+      const queued = this._isPreSync && this._preSyncBehavior === "queue";
+      if (queued) {
+        if (this._preSyncQueue.length >= this._maxPreSyncQueue) {
+          reject(createPreSyncQueueFullError(this._maxPreSyncQueue));
+          return;
+        }
+      } else if (this._pending.size >= this._maxPendingInvocations) {
+        reject(createPendingLimitError(this._maxPendingInvocations));
         return;
       }
-      const id = createCommandId(() => ++this._cmdId);
-      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-      const cleanup = () => {
-        if (signal) {
-          signal.removeEventListener("abort", onAbort);
-        }
-        if (timeoutHandle !== null) {
-          clearTimeout(timeoutHandle);
-        }
-      };
-      const onAbort = () => {
-        const pending = this._pending.get(id);
-        /* v8 ignore next -- cleanup removes the listener before pending can disappear */
-        if (!pending) return;
-        this._pending.delete(id);
-        pending.cleanup();
-        pending.reject(createAbortError(signal!, timeoutContext));
-      };
-      const onTimeout = () => {
-        const pending = this._pending.get(id);
-        /* v8 ignore next -- timeout is cleared when pending settles before it can fire */
-        if (!pending) return;
-        this._pending.delete(id);
-        pending.cleanup();
-        pending.reject(createTimeoutError(timeoutContext, timeoutMs!));
-      };
 
-      // The pending map is type-erased (resolve: (v: unknown) => void) so
-      // set-ack (T = void) and invoke (T = unknown) can share one table.
-      // Wrap to bridge the generic resolve back into the erased slot.
-      this._pending.set(id, {
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+      const call: PendingCall = {
         kind,
+        id: null,
+        context,
+        message,
+        // The table is type-erased (resolve: (v: unknown) => void) so set-ack
+        // (T = void) and invoke (T = unknown) can share it.
         resolve: (v) => resolve(v as T),
         reject,
-        cleanup,
-      });
-
+        cleanup: () => {
+          if (signal) signal.removeEventListener("abort", onAbort);
+          if (timeoutHandle !== null) {
+            clearTimeout(timeoutHandle);
+            timeoutHandle = null;
+          }
+        },
+      };
+      // Abort and timeout settle the call locally: it leaves the queue or the
+      // pending table, wherever it is, and no wire message follows.
+      const settleLocally = (error: Error) => {
+        /* v8 ignore next -- cleanup removes the listener and the timer when the call leaves its container */
+        if (!this._forgetCall(call)) return;
+        call.cleanup();
+        reject(error);
+      };
+      const onAbort = () => settleLocally(createAbortError(signal!, context));
+      const onTimeout = () => settleLocally(createTimeoutError(context, timeoutMs!));
       if (signal) {
         signal.addEventListener("abort", onAbort, { once: true });
       }
@@ -819,140 +820,100 @@ export class RemoteCoreProxy extends EventTarget {
         timeoutHandle = setTimeout(onTimeout, timeoutMs);
       }
 
-      dispatch(id);
+      if (queued) {
+        this._preSyncQueue.push(call);
+      } else {
+        this._sendCall(call);
+      }
     });
   }
 
+  /** Take a call out of the queue or the pending table. `false` when it is in neither. */
+  private _forgetCall(call: PendingCall): boolean {
+    if (call.id !== null) {
+      /* v8 ignore next -- a call with an id is in the pending table until it settles */
+      if (this._pending.get(call.id) !== call) return false;
+      this._pending.delete(call.id);
+      return true;
+    }
+    const index = this._preSyncQueue.indexOf(call);
+    /* v8 ignore next -- a call without an id is in the queue until it is sent or settles */
+    if (index < 0) return false;
+    this._preSyncQueue.splice(index, 1);
+    return true;
+  }
+
   /**
-   * Queue a pre-sync `setWithAck` / `invoke` call. The promise stays
-   * pending until the first `sync` response arrives and `_drainPreSyncQueue`
-   * dispatches the wire message. Per-entry abort / timeout listeners
-   * are installed while queued so the call settles even if `sync` never
-   * arrives.
-   *
-   * Bounded by `_maxPreSyncQueue`: when the queue is at capacity, the new
-   * call rejects with `WC_BINDABLE_PRE_SYNC_QUEUE_FULL` (the in-queue
-   * entries MUST NOT be evicted, per SPEC-extensions.md § Pre-sync call
-   * state machine → "Pre-sync queue depth bound (MUST)").
+   * Queued → Sent, or Created → Sent: allocate the wire id, enter the pending
+   * table and hand the message to the transport. The record keeps the
+   * deadline and the abort listener it was admitted with.
    */
-  private _enqueuePreSync<T>(
-    kind: "set-ack" | "invoke",
-    name: string,
-    value: unknown | undefined,
-    args: unknown[] | undefined,
-    options: RemoteRequestOptions | undefined,
-    timeoutContext: string,
-  ): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      // Validate timeoutMs at the call site so an invalid value surfaces as
-      // an async rejection rather than being silently held until drain.
-      let timeoutMs: number | null;
-      try {
-        timeoutMs = normalizeTimeoutMs(options);
-      } catch (err) {
-        reject(err);
-        return;
-      }
-      const signal = options?.signal;
-      if (signal?.aborted) {
-        reject(createAbortError(signal, timeoutContext));
-        return;
-      }
-      // Capacity comes last (§ Order of call-site checks): a call that would
-      // fail for a reason of its own is not reported as a full queue.
-      if (this._preSyncQueue.length >= this._maxPreSyncQueue) {
-        reject(createPreSyncQueueFullError(this._maxPreSyncQueue));
-        return;
-      }
-
-      let entry: PreSyncQueueEntry;
-      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-
-      const cleanup = () => {
-        if (signal) {
-          signal.removeEventListener("abort", onAbort);
-        }
-        if (timeoutHandle !== null) {
-          clearTimeout(timeoutHandle);
-          timeoutHandle = null;
-        }
-        const idx = this._preSyncQueue.indexOf(entry);
-        if (idx >= 0) this._preSyncQueue.splice(idx, 1);
-      };
-      const onAbort = () => {
-        cleanup();
-        /* v8 ignore next -- abort handler only fires while still queued; signal is non-null on this code path */
-        reject(createAbortError(signal!, timeoutContext));
-      };
-      const onTimeout = () => {
-        cleanup();
-        reject(createTimeoutError(timeoutContext, timeoutMs!));
-      };
-
-      entry = {
-        kind,
-        name,
-        value,
-        args,
-        options,
-        timeoutContext,
-        resolve: resolve as (v: unknown) => void,
-        reject,
-        cleanup,
-      };
-
-      if (signal) {
-        signal.addEventListener("abort", onAbort, { once: true });
-      }
-      if (timeoutMs !== null) {
-        timeoutHandle = setTimeout(onTimeout, timeoutMs);
-      }
-
-      this._preSyncQueue.push(entry);
-    });
+  private _sendCall(call: PendingCall): void {
+    const transport = this._transport;
+    /* v8 ignore start -- callers check the proxy's state first, and the replay stops when the transport goes */
+    if (!transport) {
+      call.cleanup();
+      call.reject(this._connectionError ?? this._disposedError ?? createTerminalFailureError("Transport closed"));
+      return;
+    }
+    /* v8 ignore stop */
+    const id = createCommandId(() => ++this._cmdId);
+    call.id = id;
+    this._pending.set(id, call);
+    this._sendPending(transport, call.message(id), id, call.context);
   }
 
   /**
-   * Replay the pre-sync queue in caller order once the first `sync`
-   * response has been received and processed. For each entry:
+   * Replay the pre-sync queue in caller order once the `sync` response has
+   * been received and processed. For each entry:
    *
-   * - `set-ack` is dispatched as an id-bearing `set` and the entry's promise
-   *   resolves on the matching `return` / rejects on `throw`, timeout,
-   *   abort, or transport terminal — same lifecycle as a post-sync
-   *   `setWithAck`.
-   * - `invoke` is dispatched as a `cmd`.
+   * - `set-ack` is sent as an id-bearing `set`, `invoke` as a `cmd`. The
+   *   call keeps settling the promise it returned when it was queued: on the
+   *   matching `return` / `throw`, on its deadline or abort, or with the
+   *   transport.
    * - a fire-and-forget `set` is sent as an id-less `set`.
    *
    * A `sync` response without the wire baseline never gets here: it ends
    * the channel, and the queue is rejected instead.
    *
-   * Per-caller FIFO is preserved across mixed `set` + `set-ack` + `invoke` traffic.
-   * After this method returns the proxy is in steady-state and new calls
-   * skip the queue path entirely.
+   * Entries leave the queue one at a time, and the proxy stays in PreSync
+   * until the last one has gone. A call made while an earlier entry is being
+   * handed to the transport therefore queues behind the entries still
+   * waiting, and an entry that is aborted or times out meanwhile is removed
+   * by its own handler and never sent.
    */
   private _drainPreSyncQueue(): void {
-    const queue = this._preSyncQueue;
-    this._preSyncQueue = [];
-    this._isPreSync = false;
-    for (const entry of queue) {
-      // Tear down the pre-sync abort / timeout listeners — `_createPendingRequest`
-      // will install its own for the post-drain pending entry.
-      entry.cleanup();
+    const generation = this._transportGeneration;
+    while (generation === this._transportGeneration) {
+      const entry = this._preSyncQueue.shift();
+      if (entry === undefined) break;
       if (entry.kind === "set") {
         this._sendDrainedSet(entry);
         continue;
       }
-      this._dispatchDrainedEntry(entry);
+      // The admission limit of the pending table applies where the call
+      // enters it.
+      if (this._pending.size >= this._maxPendingInvocations) {
+        entry.cleanup();
+        entry.reject(createPendingLimitError(this._maxPendingInvocations));
+        continue;
+      }
+      this._sendCall(entry);
     }
+    // A send that failed during the replay has already ended this
+    // transport's PreSync and rejected what was left of the queue, after the
+    // entries sent before it: caller order across both.
+    if (generation === this._transportGeneration) this._isPreSync = false;
   }
 
   /**
    * Send a queued fire-and-forget `set`. There is no caller to report to:
-   * if an earlier entry's send already took the transport down, the set is
-   * dropped — the at-most-once outcome `set()` always had.
+   * if the send takes the transport down, the set is lost — the at-most-once
+   * outcome `set()` always had.
    */
-  private _sendDrainedSet(entry: PreSyncQueueEntry): void {
+  private _sendDrainedSet(entry: QueuedSet): void {
     const transport = this._transport;
+    /* v8 ignore next -- the replay stops when the transport goes */
     if (!transport) return;
     const message: ClientMessage = { type: "set", name: entry.name, value: entry.value };
     try {
@@ -960,7 +921,7 @@ export class RemoteCoreProxy extends EventTarget {
     } catch (err) {
       if (!canSerializeClientMessage(message)) {
         this._logger.warn(
-          `RemoteCoreProxy: dropped queued ${entry.timeoutContext}: the value could not be serialized in this runtime (resource limit)`,
+          `RemoteCoreProxy: dropped queued ${entry.context}: the value could not be serialized in this runtime (resource limit)`,
         );
         return;
       }
@@ -969,51 +930,17 @@ export class RemoteCoreProxy extends EventTarget {
   }
 
   /**
-   * Allocate a pending-table id for a queue entry that has cleared the
-   * sync-time admission rules, send the wire message, and forward its
-   * settlement to the entry's original `resolve` / `reject`.
-   */
-  private _dispatchDrainedEntry(entry: PreSyncQueueEntry): void {
-    const transport = this._transport;
-    if (!transport) {
-      // Transport torn down between sync arrival and drain — defensive
-      // fallback. The standard terminal paths drain the queue with the
-      // terminal error before this branch can fire under normal flow.
-      /* v8 ignore next 2 */
-      entry.reject(this._connectionError ?? this._disposedError ?? createTerminalFailureError("Transport closed"));
-      return;
-    }
-    // Queue entries hold the validated copy made at the call site, so a
-    // caller mutating its own value while queued cannot reach the wire.
-    const dispatcher = (id: string) => {
-      const message: ClientMessage = entry.kind === "invoke"
-        ? { type: "cmd", name: entry.name, id, args: entry.args ?? [] }
-        : { type: "set", name: entry.name, value: entry.value, id };
-      this._sendPending(transport, message, id, entry.timeoutContext);
-    };
-    const pending = this._createPendingRequest<unknown>(
-      entry.kind === "invoke" ? "invoke" : "set-ack",
-      entry.options,
-      entry.timeoutContext,
-      dispatcher,
-    );
-    pending.then(entry.resolve, entry.reject);
-  }
-
-  /**
-   * Drain the pre-sync queue with a terminal error — called from every
-   * terminal / close path so a queued `setWithAck` / `invoke` whose drain
-   * will never run does not leak its caller's awaited Promise.
+   * Reject the pre-sync queue with a terminal error, in caller order —
+   * called from every terminal / close path so a queued `setWithAck` /
+   * `invoke` that will never be sent does not leave its caller waiting.
    */
   private _rejectPreSyncQueue(error: Error): void {
-    if (this._preSyncQueue.length === 0) {
-      this._isPreSync = false;
-      return;
-    }
     const queue = this._preSyncQueue;
     this._preSyncQueue = [];
     this._isPreSync = false;
     for (const entry of queue) {
+      // Nobody awaits a fire-and-forget set.
+      if (entry.kind === "set") continue;
       entry.cleanup();
       entry.reject(error);
     }

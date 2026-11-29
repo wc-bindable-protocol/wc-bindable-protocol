@@ -3,6 +3,7 @@ import type { WcBindableDeclaration } from "@wc-bindable/core";
 import { RemoteShellProxy } from "../src/RemoteShellProxy.js";
 import type {
   ServerTransport,
+  ServerMessage,
   ClientMessage,
 } from "../src/types.js";
 import { createSyncTransportPair, flush, TestCore } from "./_helpers.js";
@@ -1979,5 +1980,104 @@ describe("throw envelope disclosure (includeStack / includeCause)", () => {
     deliver({ type: "cmd", name: "boom", id: "sync", args: [] });
 
     expect(errorOf("sync")).toEqual({ name: "Error", message: "top" });
+  });
+});
+
+describe("RemoteShellProxy: a message without a string name, and something that is not a message", () => {
+  class NamedCore extends EventTarget {
+    static wcBindable: WcBindableDeclaration = {
+      protocol: "wc-bindable",
+      version: 1,
+      properties: [],
+      inputs: [{ name: "x" }],
+      commands: [{ name: "run" }],
+    };
+    assigned: unknown[] = [];
+    calls = 0;
+    set x(value: unknown) { this.assigned.push(value); }
+    get x(): unknown { return undefined; }
+    run(): void { this.calls++; }
+  }
+
+  function shellOver(core = new NamedCore()) {
+    const sent: ServerMessage[] = [];
+    let handler: ((message: ClientMessage) => void) | null = null;
+    const transport: ServerTransport = {
+      send: (message) => { sent.push(JSON.parse(JSON.stringify(message)) as ServerMessage); },
+      onMessage: (h) => { handler = h; },
+    };
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    new RemoteShellProxy(core, transport, { logger });
+    return { core, sent, logger, deliver: (message: unknown) => handler!(message as ClientMessage) };
+  }
+
+  it.each([
+    ["missing", {}],
+    ["a number", { name: 7 }],
+    ["null", { name: null }],
+  ])("answers an id-bearing set whose name is %s as malformed, not as undeclared", (_label, name) => {
+    const { core, sent, deliver } = shellOver();
+
+    deliver({ type: "set", ...name, value: 1, id: "s1" });
+
+    expect(sent).toEqual([
+      { type: "throw", id: "s1", error: expect.objectContaining({ code: "WC_BINDABLE_PROTOCOL_ERROR" }) },
+    ]);
+    expect(core.assigned).toEqual([]);
+  });
+
+  it("drops a fire-and-forget set without a string name, with a warning", () => {
+    const { core, sent, logger, deliver } = shellOver();
+
+    deliver({ type: "set", name: 7, value: 1 });
+
+    expect(sent).toEqual([]);
+    expect(core.assigned).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("`name` is not a string"));
+  });
+
+  it("answers a cmd without a string name as malformed and calls nothing", () => {
+    const { core, sent, deliver } = shellOver();
+
+    deliver({ type: "cmd", id: "c1", args: [] });
+    deliver({ type: "cmd", name: ["run"], id: "c2", args: [] });
+
+    expect(sent).toEqual([
+      { type: "throw", id: "c1", error: expect.objectContaining({ code: "WC_BINDABLE_PROTOCOL_ERROR" }) },
+      { type: "throw", id: "c2", error: expect.objectContaining({ code: "WC_BINDABLE_PROTOCOL_ERROR" }) },
+    ]);
+    expect(core.calls).toBe(0);
+  });
+
+  it("still answers an undeclared string name as undeclared", () => {
+    const { sent, deliver } = shellOver();
+
+    deliver({ type: "set", name: "nope", value: 1, id: "s1" });
+    deliver({ type: "cmd", name: "nope", id: "c1", args: [] });
+
+    expect(sent.map((message) => (message as { error: { code: string } }).error.code)).toEqual([
+      "WC_BINDABLE_UNDECLARED_INPUT",
+      "WC_BINDABLE_UNDECLARED_COMMAND",
+    ]);
+  });
+
+  it.each([[null], [undefined], ["sync"], [42]])("ignores an inbound %s without throwing", (message) => {
+    const { core, sent, logger, deliver } = shellOver();
+
+    expect(() => deliver(message)).not.toThrow();
+
+    expect(sent).toEqual([]);
+    expect(core.assigned).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("not an object"));
+  });
+
+  it("keeps serving after it", () => {
+    const { core, sent, deliver } = shellOver();
+
+    deliver(null);
+    deliver({ type: "set", name: "x", value: 2, id: "s1" });
+
+    expect(core.assigned).toEqual([2]);
+    expect(sent).toEqual([{ type: "return", id: "s1" }]);
   });
 });

@@ -2543,3 +2543,160 @@ describe("vector 48: `dispose()` and a transport close — whichever comes first
     expect(transport.sent).toEqual([{ type: "sync" }]);
   });
 });
+
+// ---------------------------------------------------------------------------
+
+describe("vector 50: `timeoutMs` counts from the call, whether the call is then queued or sent", () => {
+  const declaration = declare({ inputs: ["x"], commands: ["run"] });
+  const TIMEOUT = "WC_BINDABLE_TIMEOUT";
+
+  it("vector 50: a call that waited in the pre-sync queue times out at call + timeoutMs, not at send + timeoutMs", async () => {
+    const { proxy, transport } = open(declaration);
+    const call = watch(proxy.setWithAckOptions("x", 1, { timeoutMs: 100 }));
+
+    await vi.advanceTimersByTimeAsync(60);
+    transport.emitInbound(syncResponse(declaration));
+    await flush();
+    // Sent 60 ms after the call. The producer never answers.
+    expect(ackSets(transport)).toHaveLength(1);
+    expect(call.state).toBe("pending");
+
+    await vi.advanceTimersByTimeAsync(39);
+    expect(call.state).toBe("pending");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call.state).toBe("rejected");
+    expect(call.error).toMatchObject({ code: TIMEOUT });
+  });
+
+  it("vector 50: the same for `invoke` and the default timeout", async () => {
+    const { proxy, transport } = open(declaration);
+    const call = watch(proxy.invoke("run"));
+
+    await vi.advanceTimersByTimeAsync(29_000);
+    transport.emitInbound(syncResponse(declaration));
+    await flush();
+    expect(cmds(transport)).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(call.state).toBe("pending");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call.error).toMatchObject({ code: TIMEOUT });
+  });
+
+  it("vector 50: a reply that arrives after that deadline is a late envelope", async () => {
+    const { proxy, transport, log } = open(declaration);
+    const call = watch(proxy.setWithAckOptions("x", 1, { timeoutMs: 100 }));
+    await vi.advanceTimersByTimeAsync(60);
+    transport.emitInbound(syncResponse(declaration));
+    await flush();
+    const id = ackSets(transport)[0].id!;
+    await vi.advanceTimersByTimeAsync(40);
+    expect(call.error).toMatchObject({ code: TIMEOUT });
+    const warned = log.warns.length;
+
+    transport.emitInbound({ type: "return", id });
+    await flush();
+
+    expect(call.state).toBe("rejected");
+    expect(call.error).toMatchObject({ code: TIMEOUT });
+    expect(log.warns.length).toBe(warned + 1);
+  });
+
+  it("vector 50: a call that reaches its deadline while still queued is never sent", async () => {
+    const { proxy, transport } = open(declaration);
+    const call = watch(proxy.setWithAckOptions("x", 1, { timeoutMs: 100 }));
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(call.error).toMatchObject({ code: TIMEOUT });
+    transport.emitInbound(syncResponse(declaration));
+    await flush();
+
+    expect(transport.outboundMessages()).toEqual([{ type: "sync" }]);
+  });
+
+  it("vector 50: `timeoutMs: 0` means no deadline, before the queue is replayed and after", async () => {
+    const { proxy, transport } = open(declaration);
+    const call = watch(proxy.invokeWithOptions("run", [], { timeoutMs: 0 }));
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    transport.emitInbound(syncResponse(declaration));
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(call.state).toBe("pending");
+
+    transport.emitInbound({ type: "return", id: cmds(transport)[0].id, value: 7 });
+    await flush();
+    expect(call).toMatchObject({ state: "resolved", value: 7 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 51: a call that waited in the pre-sync queue keeps its place in caller order", () => {
+  const declaration = declare({ inputs: ["x"], commands: ["run"] });
+
+  /** One call made before the `sync` response and replayed, then one made after it and sent directly. */
+  async function queuedThenDirect() {
+    const { proxy, transport } = open(declaration);
+    const order: string[] = [];
+    const queued = watch(proxy.setWithAckOptions("x", 1, { timeoutMs: 0 }), order, "queued");
+    transport.emitInbound(syncResponse(declaration));
+    await flush();
+    const direct = watch(proxy.invokeWithOptions("run", [], { timeoutMs: 0 }), order, "direct");
+    expect(transport.outboundMessages().map((message) => message.type)).toEqual(["sync", "set", "cmd"]);
+    return { proxy, transport, order, queued, direct };
+  }
+
+  it("vector 51: a transport close rejects the replayed call before the call sent after it", async () => {
+    const { transport, order, queued, direct } = await queuedThenDirect();
+
+    transport.simulateTerminalFailure();
+    await flush();
+
+    expect(order).toEqual(["queued:rejected", "direct:rejected"]);
+    expect(queued.error).toMatchObject({ code: TERMINAL_FAILURE });
+    expect(direct.error).toMatchObject({ code: TERMINAL_FAILURE });
+  });
+
+  it("vector 51: dispose() rejects them in the same order", async () => {
+    const { proxy, order, queued, direct } = await queuedThenDirect();
+
+    proxy.dispose();
+    await flush();
+
+    expect(order).toEqual(["queued:rejected", "direct:rejected"]);
+    expect(queued.error).toMatchObject({ code: DISPOSED });
+    expect(direct.error).toMatchObject({ code: DISPOSED });
+  });
+
+  it("vector 51: a `send` that throws while the queue is replayed rejects every entry in caller order, sent or not", async () => {
+    const sent: ClientMessage[] = [];
+    let deliver: ((message: ServerMessage) => void) | null = null;
+    let disposeCalls = 0;
+    const client: ClientTransport = {
+      send(message) {
+        // The second call of the queue cannot be handed over.
+        if (message.type === "cmd") throw new Error("socket is closed");
+        sent.push(message);
+      },
+      onMessage(handler) { deliver = handler; },
+      dispose() { disposeCalls += 1; },
+    };
+    const proxy = createRemoteCoreProxy(declaration, client, { logger: recordingLogger().logger });
+    const order: string[] = [];
+    const p1 = watch(proxy.setWithAckOptions("x", 1, { timeoutMs: 0 }), order, "p1");
+    const p2 = watch(proxy.invokeWithOptions("run", [], { timeoutMs: 0 }), order, "p2");
+    const p3 = watch(proxy.setWithAckOptions("x", 3, { timeoutMs: 0 }), order, "p3");
+    proxy.set("x", 4);
+
+    deliver!(syncResponse(declaration) as ServerMessage);
+    await flush();
+
+    expect(order).toEqual(["p1:rejected", "p2:rejected", "p3:rejected"]);
+    for (const call of [p1, p2, p3]) expect(call.error).toMatchObject({ code: TERMINAL_FAILURE });
+    // What preceded the failure reached the wire. The rest of the queue did
+    // not, the fire-and-forget `set` included.
+    expect(sent.map((message) => message.type)).toEqual(["sync", "set"]);
+    expect(disposeCalls).toBe(1);
+    expect(thrownBy(() => proxy.set("x", 5))).toMatchObject({ code: TERMINAL_FAILURE });
+  });
+});

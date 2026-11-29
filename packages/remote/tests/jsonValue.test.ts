@@ -189,3 +189,13 @@ describe("argument lists (cmd.args)", () => {
     expect(result.ok && (result.value as unknown[])[0]).not.toBe(arg);
   });
 });
+
+describe("an argument list that cannot be inspected", () => {
+  it("is rejected instead of throwing: a revoked Proxy", () => {
+    const { proxy, revoke } = Proxy.revocable([1], {});
+    revoke();
+
+    expect(toJsonArguments(proxy)).toEqual({ ok: false, reason: "args is not an array", resourceLimit: false });
+    expect(describeNonJsonArguments(proxy)).toBe("args is not an array");
+  });
+});

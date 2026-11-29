@@ -83,6 +83,9 @@ Compound shorthand: `{1O, 2}` means "Level 1 observer facet + Level 2"; `{3-cons
 | 47 | Messages outside their window | `{3-consumer}` and `{3-both}` | A `sync` response that answers no outstanding request (a second one on the same transport) is dropped with a warn-log: no `onUpdate`, no cache write, the channel untouched, whatever it contains. An `update` that arrives before the `sync` response is dropped without a log entry: the property stays absent, and the initial state is delivered once, by the response. A `return` / `throw` is delivered whenever it arrives | [SPEC-extensions.md § Remote proxy lifecycle](SPEC-extensions.md#remote-proxy-lifecycle) ("What a consumer does with a message outside its window") + [§ Consumer-side malformed message handling](SPEC-extensions.md#consumer-side-malformed-message-handling) |
 | 48 | `dispose()` and a transport close | `{3-consumer}` and `{3-both}` | Whichever comes first decides. `dispose()` first: pending and queued entries reject in caller order with `WC_BINDABLE_DISPOSED`, and a close reported afterwards, including from inside the transport's own `dispose()`, is ignored. Close first: they reject with `WC_BINDABLE_TERMINAL_FAILURE`, and a later `dispose()` settles nothing further. Each entry settles exactly once, and the transport is released exactly once | [SPEC-extensions.md § Remote proxy lifecycle](SPEC-extensions.md#remote-proxy-lifecycle) ("`dispose()` and a transport close") |
 | 49 | Producer-side shell lifecycle | `{3-producer}` and `{3-both}` | Active: `set` / `cmd` are served and changes forwarded before any `sync` request. BuildingSyncSnapshot: an `update` produced while a snapshot is built is sent after the `sync` response, in order, and not at all if the response could not be sent; no second snapshot is started inside the first. Disposed: an inbound message does nothing, no change is forwarded, a command still running sends no reply, and the transport is released once | [SPEC-extensions.md § Producer-side shell lifecycle](SPEC-extensions.md#producer-side-shell-lifecycle) |
+| 50 | `timeoutMs` counts from the call | `{3-consumer}` and `{3-both}` | The deadline of `setWithAck` / `setWithAckOptions` / `invoke` / `invokeWithOptions` counts from the call, whether the call is then queued or sent. A call made with `timeoutMs: 100` before the `sync` response and sent 60 ms later rejects with `WC_BINDABLE_TIMEOUT` 100 ms after the call, not 160 ms after it, and a reply that arrives later is a late envelope. A call that reaches its deadline while queued is never sent. `timeoutMs: 0` means no deadline in both phases | [SPEC-extensions.md § AckOptions](SPEC-extensions.md#ackoptions) |
+| 51 | Caller order across queued and directly sent calls | `{3-consumer}` and `{3-both}` | An entry that waited in the pre-sync queue keeps its place in caller order after it has been sent: when the pending table is drained by a transport close or by `dispose()`, it rejects before a call made after it and sent directly. A `send` that throws while the queue is being replayed rejects the entries already sent and the entries still queued together, in caller order, and nothing further is sent | [SPEC-extensions.md § Pre-sync call state machine](SPEC-extensions.md#pre-sync-call-state-machine) + [§ Pending-call lifecycle](SPEC-extensions.md#pending-call-lifecycle-setwithack--setwithackoptions--invoke--invokewithoptions) |
+| 52 | A declared property the Core does not have | `{3-producer}` and `{3-both}` | A declared property for which `name in core` is `false` appears in none of `values`, `undefinedProperties` and `getterFailures` of a `sync` response, and is not logged as a failure. A later change event for it is forwarded as an `update`. A consumer therefore sees what a local `bind()` on the same Core sees. An `in` check that throws (a `has` trap) is a read failure: the name goes to `getterFailures` | [SPEC-extensions.md § Undefined enumeration](SPEC-extensions.md#undefined-enumeration) |
 
 ## Known divergences in the reference implementation
 
@@ -2623,6 +2626,102 @@ class Ledger extends EventTarget {
 - A transport that reports its close puts the shell in Disposed. When the transport reports the close from inside its own `dispose()`, the shell still releases it once.
 
 **Spec reference.** [SPEC-extensions.md § Producer-side shell lifecycle](SPEC-extensions.md#producer-side-shell-lifecycle) + [§ Message types — client → server](SPEC-extensions.md#message-types--client--server) (the duplicate-id rule; conflation of `sync` requests).
+
+---
+
+### 50. `timeoutMs` counts from the call, whether the call is then queued or sent
+
+**Setup.** A consumer-side proxy whose producer has not answered the `sync` request yet, under a clock the test controls:
+
+```javascript
+const p = proxy.setWithAckOptions("x", 1, { timeoutMs: 100 });   // t = 0: queued
+
+advance(60);
+transport.emitInbound({ type: "sync", values: {}, ...baseline });  // t = 60: the queue is replayed
+```
+
+**Action.** Let the clock run to `t = 99`, then to `t = 100`. The producer never answers the `set`.
+
+**Expected.**
+- At `t = 60` the id-bearing `set` is on the wire and `p` is pending.
+- At `t = 99` `p` is still pending. At `t = 100` it rejects with `error.code === "WC_BINDABLE_TIMEOUT"`: 100 ms after the call, **not** 100 ms after the message was sent (`t = 160`).
+- A `return` carrying the call's `id` that arrives afterwards is a late envelope: `p` keeps its rejection, and the drop is logged at warn level.
+
+**Variant — `invoke` and the default timeout.** `proxy.invoke("run")` at `t = 0`, the `sync` response at `t = 29 000`: the call rejects with `WC_BINDABLE_TIMEOUT` at `t = 30 000` (the reference default), not at `t = 59 000`.
+
+**Variant — the deadline falls while the call is queued.** With no `sync` response by `t = 100`, `p` rejects with `WC_BINDABLE_TIMEOUT` at `t = 100`. When the response arrives later, nothing is sent for the call: the transport has seen the `sync` request only.
+
+**Variant — `timeoutMs: 0`.** A call made with `timeoutMs: 0` before the `sync` response has no deadline while queued and none after it is sent: an hour after the replay it is still pending, and a `return` then resolves it.
+
+**Why this is a vector.** An implementation that arms one timer while the call is queued and a fresh one when it sends the call keeps the promise open for up to twice `timeoutMs`. Each timer looks correct on its own; only a call that crosses the `sync` response shows the difference.
+
+**Spec reference.** [SPEC-extensions.md § AckOptions](SPEC-extensions.md#ackoptions) ("The time counts from the call") + [§ Pending-call lifecycle](SPEC-extensions.md#pending-call-lifecycle-setwithack--setwithackoptions--invoke--invokewithoptions) (TimedOut).
+
+---
+
+### 51. A call that waited in the pre-sync queue keeps its place in caller order
+
+**Setup.** One call made before the `sync` response, one made after it:
+
+```javascript
+const order = [];
+const queued = proxy.setWithAckOptions("x", 1, { timeoutMs: 0 });     // queued
+queued.catch(() => order.push("queued"));
+
+transport.emitInbound({ type: "sync", values: {}, ...baseline });      // replayed: now Sent
+
+const direct = proxy.invokeWithOptions("run", [], { timeoutMs: 0 });  // sent directly
+direct.catch(() => order.push("direct"));
+```
+
+**Action and Expected — a transport close.** The transport reports its close. Both calls reject with `WC_BINDABLE_TERMINAL_FAILURE`, and `order` is `["queued", "direct"]`: the call that was made first is the first the caller sees fail.
+
+**Action and Expected — `dispose()`.** The same with `proxy.dispose()`: both reject with `WC_BINDABLE_DISPOSED`, in the same order.
+
+**Variant — the transport fails during the replay.** Three calls and a fire-and-forget `set` are queued, in this order: `p1 = setWithAck`, `p2 = invoke`, `p3 = setWithAck`, `set`. The transport's `send` throws when it is handed `p2`'s message.
+- `p1`, `p2` and `p3` reject with `WC_BINDABLE_TERMINAL_FAILURE`, in that order — `p1` although it had been sent, `p3` although it had not.
+- The transport received the `sync` request and `p1`'s message, and nothing else: neither `p3` nor the fire-and-forget `set` was sent.
+- The proxy is in TerminalFailure and released the transport once.
+
+**Why this is a vector.** "In caller order" is easy to satisfy for entries of one kind and easy to break across two: an implementation that settles a replayed call through a second promise delivers its rejection one turn later than the rejection of a call it sent directly.
+
+**Spec reference.** [SPEC-extensions.md § Pre-sync call state machine](SPEC-extensions.md#pre-sync-call-state-machine) ("An entry keeps its place in caller order after it has left the queue") + [§ Pending-call lifecycle](SPEC-extensions.md#pending-call-lifecycle-setwithack--setwithackoptions--invoke--invokewithoptions).
+
+---
+
+### 52. A declared property the Core does not have is in none of the snapshot's lists
+
+**Setup.** A Core that declares three properties and has two of them:
+
+```javascript
+class PartialCore extends EventTarget {
+  static wcBindable = {
+    protocol: "wc-bindable", version: 1,
+    properties: [
+      { name: "present", event: "present-changed" },
+      { name: "unset",   event: "unset-changed" },
+      { name: "absent",  event: "absent-changed" },
+    ],
+  };
+  present = 1;
+  unset = undefined;     // the member exists and holds undefined
+                         // no member named "absent": "absent" in core === false
+}
+```
+
+**Action.** Deliver `{ type: "sync" }` to the producer-side shell.
+
+**Expected.**
+- `values` is `{ present: 1 }`.
+- `undefinedProperties` is `["unset"]`. It does **not** list `"absent"`: the producer cannot say that a member it does not have holds `undefined`.
+- `getterFailures` is absent or empty, and nothing is logged for `"absent"`: a missing member is not a failed read.
+- A later `absent-changed` event is forwarded as `{ type: "update", name: "absent", value: … }`.
+
+**Variant — end to end.** A consumer-side proxy connected to that shell: after the handshake `"absent" in proxy` is `false`, and `bind(proxy, …)` delivers `["present", 1]` and `["unset", undefined]` and nothing for `"absent"` — exactly what `bind(core, …)` delivers locally. After the `absent-changed` event both receive `["absent", value]`.
+
+**Variant — an `in` check that throws.** With a Core whose `has` trap throws for `"absent"`, the shell does not throw; `"absent"` is listed in `getterFailures` and the failure is logged, as for a getter that throws.
+
+**Spec reference.** [SPEC-extensions.md § Undefined enumeration](SPEC-extensions.md#undefined-enumeration) + [§ `getterFailures` semantics](SPEC-extensions.md#getterfailures-semantics).
 
 ---
 
