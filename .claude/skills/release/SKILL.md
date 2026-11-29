@@ -60,13 +60,15 @@ Between releases the notes open with `# Unreleased`. The release commit turns th
 
 Read the section once against `git log v<PREV>..HEAD --oneline`: every change that a user can observe is there, and breaking changes come first. RELEASE_NOTES is a historical document — leave older sections untouched.
 
+[SPEC-CHANGELOG.md](../../../SPEC-CHANGELOG.md) works the same way: if it has a `## Unreleased` section, the release commit renames it to `## <NEW>`. Check it against the same log: every change to SPEC.md, SPEC-extensions.md or a vector of CONFORMANCE.md has an entry with its class.
+
 ## 4. Check
 
 ```
 node scripts/check-release.mjs <NEW>
 ```
 
-It fails unless every package is at `<NEW>`, every workspace names `^<NEW>` for its siblings, the lockfile agrees, and RELEASE_NOTES.md opens with `# v<NEW>` and a table that lists exactly the packages on disk.
+It fails unless every package is at `<NEW>`, every workspace names `^<NEW>` for its siblings, the lockfile agrees, RELEASE_NOTES.md opens with `# v<NEW>` and a table that lists exactly the packages on disk, and SPEC-CHANGELOG.md has no `## Unreleased` section left.
 
 Then what CI will run:
 
@@ -89,7 +91,7 @@ All must pass. The integration suites need the build first.
 One commit:
 
 ```
-git add packages/*/package.json examples/stencil/components/package.json package-lock.json RELEASE_NOTES.md
+git add packages/*/package.json examples/stencil/components/package.json package-lock.json RELEASE_NOTES.md SPEC-CHANGELOG.md
 git commit -m "chore: release v<NEW>"
 ```
 
@@ -159,6 +161,8 @@ git push origin v<NEW>
 
 ## Decisions recorded here
 
+- **Lockstep stays, at 1.0 and after it.** Every package goes to 1.0.0 in the same release. A part that is not ready for the promise is labelled instead of being held back on 0.x: the Stability column of the README's package table for a package or an entry point, and [SPEC-extensions.md § Stability at 1.0](../../../SPEC-extensions.md#stability-at-10) for a part of the specification. A release that changes what a label says changes the label in the same commit. (1.0 gate A5.)
+- **A change to SPEC.md, SPEC-extensions.md or a vector of CONFORMANCE.md has an entry in [SPEC-CHANGELOG.md](../../../SPEC-CHANGELOG.md).** The release commit turns its `## Unreleased` heading into `## <NEW>`, as step 3 does for the release notes. (1.0 gate C2.)
 - **No npm provenance for 1.0.** Provenance attestations are produced when a package is published from a supported CI system. Publishing here is manual, on the operator's machine, with two-factor authentication, and that stays for 1.0. Moving the publish into CI with trusted publishing is the way to get provenance later; it replaces step 8 and is a decision of its own. (1.0 gate D3.)
 - **No GitHub Release is created.** RELEASE_NOTES.md is the record.
 

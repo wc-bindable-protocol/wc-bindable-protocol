@@ -1,3 +1,40 @@
+# Unreleased
+
+Changes since v0.12.0. The release commit sets the version and the package
+table.
+
+## Spec & conformance
+
+- **What 1.0 promises, part by part**
+  ([#59](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/59)).
+  SPEC-extensions.md gets § Stability at 1.0. The core protocol, Extension 1,
+  Extension 2 and tiers T1 and T2 of Extension 4 are stable. Extension 3 is
+  informational. Tier T3 of Extension 4 is experimental: no implementation of
+  it exists, and its fifteen vectors have never been run. The section also
+  lists the open questions and says which of them can be answered additively
+  after 1.0. No requirement changes.
+- SPEC.md § Versioning says that version `1` is the specification as released
+  at 1.0. What was added before 1.0 is part of version `1`, and the rules for
+  bumping the integer apply to the revisions after it.
+- **SPEC-CHANGELOG.md** (new) records the changes to the normative documents,
+  release by release, each classified as a clarification, an addition, a
+  tightening or a break. It starts with a full entry for 0.12.0 and summaries
+  of the releases before it.
+- COMPOSITE.md no longer calls itself a draft or the package an experiment. It
+  is the companion to Extension 4, and its list of vectors is named as what it
+  is: the list that became C1 to C50 of CONFORMANCE.md.
+
+## Documentation
+
+- The README's package table has a **Stability** column
+  ([#50](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/50)).
+  Every package reaches 1.0 in the same release, and the column says what each
+  is released as: all are stable, except that the `/v2` entry point of
+  `@wc-bindable/qwik` is experimental, and `@wc-bindable/composite` implements
+  tiers T1 and T2 of the profile and not T3.
+
+---
+
 # v0.12.0
 
 Pre-1.0 minor release. It changes `@wc-bindable/remote` and

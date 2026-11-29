@@ -150,6 +150,14 @@ if (top === `v${expected}`) {
   }
 }
 
+// --- SPEC-CHANGELOG.md ----------------------------------------------------------------
+// Entries collect under "## Unreleased" between releases. A release names them.
+const changelog = read("SPEC-CHANGELOG.md").replace(/\r\n/g, "\n");
+const changelogHeadings = [...changelog.matchAll(/^## (.+)$/gm)].map((match) => match[1].trim());
+if (version !== null && changelogHeadings.includes("Unreleased")) {
+  problem(`SPEC-CHANGELOG.md still has an "## Unreleased" section: rename it to "## ${version}"`);
+}
+
 // --- The registry, after the operator has published -----------------------------------
 if (published && problems.length === 0) {
   for (const name of [...names].sort()) {

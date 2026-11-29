@@ -1153,6 +1153,8 @@ The normative rule above ("integer `>= 1`") is the version contract every implem
 |---------|---------|------------------|
 | `1`     | ✅ Current | Initial specification. Required: `protocol`, `version`, `properties`. Optional: `inputs`, `commands`. Initial sync uses `in` operator. `bind()` returns an unbind function. |
 
+**Stability, and the record of changes.** Everything in this document is stable at 1.0: from then on it changes only as § Change classification below allows. Version `1` is the specification as released at 1.0. Every field, hint and capability added before 1.0 is part of version `1`, which is why none of those additions changed the integer; the rules of § Version-bump operating rules apply to the revisions made after 1.0. Which parts of the extensions are stable, informational or experimental is stated in [SPEC-extensions.md § Stability at 1.0](SPEC-extensions.md#stability-at-10). The changes to the normative documents, release by release, are in [SPEC-CHANGELOG.md](SPEC-CHANGELOG.md).
+
 ### Change classification
 
 Within the `"wc-bindable"` protocol identifier, every spec revision falls into exactly one of three categories. The category determines whether the revision is allowed under the current `protocol` identifier and whether it bumps `version`:

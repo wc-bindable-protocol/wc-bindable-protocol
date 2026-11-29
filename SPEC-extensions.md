@@ -10,6 +10,40 @@ Implementations MAY adopt one extension without adopting the others. A consumer 
 
 ---
 
+## Stability at 1.0
+
+What the 1.0 revision of this specification promises, part by part. The promise itself is [SPEC.md § Versioning](SPEC.md#versioning): within the `"wc-bindable"` protocol identifier a change is additive, and a breaking one needs a new identifier.
+
+| Part | Status at 1.0 |
+|---|---|
+| [SPEC.md](SPEC.md) — the core protocol | **Stable** |
+| Extension 1 — Input/Command Invocation, the applier profile included | **Stable** |
+| Extension 2 — Wire Format (Remote Proxying) | **Stable** |
+| Extension 3 — Initial-Sync Timing for HTMLElements | **Informational** |
+| Extension 4 — Composition: tiers T1 and T2, the tier-claim surface, remote interop | **Stable** |
+| Extension 4 — Composition: tier T3 (Extension-1-capable) | **Experimental** |
+| The `attribute`, `async` and `requires` hints | **Stable** as declarations: discovery checks their type, and the core protocol attaches no behavior to them. What an extension does with a hint has the status of that extension |
+
+- **Stable.** Covered by the promise. A requirement of a stable part changes only as [SPEC.md § Change classification](SPEC.md#change-classification) allows.
+- **Informational.** Guidance. It states no requirement, so there is nothing to keep compatible, and it may be rewritten.
+- **Experimental.** The text is normative for an implementation that claims the part today — a shell that claims T3 MUST satisfy the T3 rules — but the part is not covered by the promise yet. A later revision may change it in a way such an implementation has to follow, without a new protocol identifier. Every change of that kind is recorded in [SPEC-CHANGELOG.md](SPEC-CHANGELOG.md).
+
+**Why T3 is experimental.** No implementation of T3 exists. The reference implementation `@wc-bindable/composite` claims T1 and T2, and the fifteen conformance vectors that apply to T3 alone have never been run. Rules that have been reviewed but not implemented have not earned a compatibility promise. T2 and T3 are siblings ([§ Profile tiers](#profile-tiers)), so nothing in the stable tiers depends on T3.
+
+### Open questions
+
+Questions this specification leaves unanswered, and whether answering them later fits under the promise.
+
+| Question | Where | Can it be answered additively after 1.0? |
+|---|---|---|
+| May a binding applier hold a call until the members a command's `requires` names are truthy? | [§ The `requires` hint](#the-requires-hint) | Yes. The hint defines no applier behavior today. An answer adds an optional behavior for binding appliers; relaying appliers stay bound by A3 |
+| Should the Extension-1 capability marker become part of Extension 1, so that a source advertises it without knowing about composition? | [§ Extension-1 capability marker](#extension-1-capability-marker-summary) | Yes. A source without the marker is treated as it is today |
+| The forward-looking composition questions: default exposure, first-class aliases, sources in the light DOM, sources added or removed at run time, fan-out commands, an explicit `dispose()` on T1 / T2 element shells, richer tier discovery | [COMPOSITE.md § Open questions](COMPOSITE.md#open-questions) | Yes. Each is outside the profile as defined: it fixes the set of sources at construction and maps a command to one source. Any of them adds a capability a shell does not claim today |
+| Everything in tier T3 | [Extension 4](#extension-4--composition) | Not a question of compatibility: T3 is experimental |
+| In a diamond — an outer shell that reaches one source through two intermediate shells — does one source event require one notification cycle at the outer shell, or one per path? | [Extension 4 § 6](#6-event-rewriting); CONFORMANCE.md C48 | **No.** T1 is stable, and the answer decides what a conforming shell does. It is answered before 1.0 |
+
+---
+
 ## Extension 1 — Input/Command Invocation
 
 This extension defines what it means for a consumer to **set an input** or **invoke a command** on a target that conforms to wc-bindable. It is implemented by `@wc-bindable/remote` (across a transport) and is expected to be implemented by future tooling such as devtools and automation runners.
@@ -1333,7 +1367,7 @@ These are recommendations; adapter authors who pick a different default for a go
 
 This extension defines the **Composition profile**: the interoperability invariants a target MUST preserve in order to expose **multiple wc-bindable source targets as one wc-bindable shell target**, so that existing consumers keep using the same `bind()` / framework-adapter / remote-proxy surfaces unchanged. Where Extension 1 adds invocation semantics on top of a single target and Extension 2 proxies a single target across a transport, Extension 4 exposes **many targets as one target**.
 
-> **Status — normative; authoritative home of the profile.** This section is the authoritative definition of the composition profile. The companion design document [COMPOSITE.md](COMPOSITE.md) retains the extended rationale, worked examples, candidate package APIs, and open questions; where COMPOSITE.md and this section disagree on a requirement, **this section is authoritative**. Conformance vectors live in [CONFORMANCE.md § Extension 4 — Composition vectors](CONFORMANCE.md). Section numbers in this extension (`§ 1`–`§ 12`) are local to Extension 4.
+> **Status — normative; authoritative home of the profile.** This section is the authoritative definition of the composition profile. Its tiers T1 and T2 are stable at 1.0; tier T3 is experimental ([§ Stability at 1.0](#stability-at-10)). The companion design document [COMPOSITE.md](COMPOSITE.md) retains the extended rationale, worked examples, candidate package APIs, and open questions; where COMPOSITE.md and this section disagree on a requirement, **this section is authoritative**. Conformance vectors live in [CONFORMANCE.md § Extension 4 — Composition vectors](CONFORMANCE.md). Section numbers in this extension (`§ 1`–`§ 12`) are local to Extension 4.
 
 > **Language / runtime scope.** Unlike SPEC.md's Level 1 protocol contract, this is a **JavaScript single-realm interoperability profile**. The discovery and execution surfaces it pins — `Symbol.for(...)`, `EventTarget`, own properties / getters, `Object.is`, `Object.freeze`, and same-turn / microtask ordering — are JavaScript runtime mechanisms. A non-JS implementation MAY mirror the model, but it cannot claim conformance to this profile unless it exposes an equivalent JS boundary for those pinned surfaces.
 

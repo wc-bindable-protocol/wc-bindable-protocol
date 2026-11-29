@@ -20,18 +20,18 @@
 > **non-authoritative restatement** kept in sync with that section; cite Extension
 > 4, not this document, in conformance discussions.
 
-**Reading rule for callout blocks.** This draft uses blockquotes for callouts of
+**Reading rule for callout blocks.** This document uses blockquotes for callouts of
 several kinds. A blockquote that contains RFC 2119 keywords is still normative
 unless it is explicitly introduced as non-normative guidance such as
 "Implementation guidance", "Reference-implementation choice", or "Security
 note". The `>` formatting is editorial emphasis, not a downgrade of the
 requirement level.
 
-This draft explores a small composition profile plus a possible reference
-implementation package, tentatively named `@wc-bindable/composite`.
+This document describes a small composition profile and its reference
+implementation, `@wc-bindable/composite`, which implements tiers T1 and T2 of it.
 
 **Language / runtime scope for v1.** Unlike core's Level 1 protocol contract,
-this draft profile is a **JavaScript single-realm interoperability profile**.
+this profile is a **JavaScript single-realm interoperability profile**.
 The standard discovery and execution surfaces pinned here — `Symbol.for(...)`,
 `EventTarget`, own properties/getters, `Object.is`, `Object.freeze`, and the
 same-turn / microtask ordering notes — are JavaScript runtime mechanisms. A
@@ -62,10 +62,16 @@ Instead:
 
 1. Define a small **Composed Shell Profile** that states what a composed target
    must preserve to remain a valid wc-bindable target.
-2. Build `@wc-bindable/composite` as an experimental implementation that proves
-   the profile with both JavaScript and declarative custom-element APIs.
+2. Build `@wc-bindable/composite` as the implementation that proves the
+   profile with both JavaScript and declarative custom-element APIs.
 3. Promote only the stable invariants back into `SPEC-extensions.md` once the
    implementation has enough usage pressure.
+
+**Where this stands.** All three steps have been taken. The profile is
+[Extension 4](SPEC-extensions.md#extension-4--composition), and
+`@wc-bindable/composite` implements its tiers T1 and T2, which are stable at
+1.0. Tier T3 has no implementation yet and is experimental
+([SPEC-extensions.md § Stability at 1.0](SPEC-extensions.md#stability-at-10)).
 
 In short:
 
@@ -124,8 +130,8 @@ This section is the candidate protocol-level profile. It deliberately avoids
 specifying any particular JavaScript factory, custom-element tag name, HTML
 attribute syntax, or TypeScript helper type.
 
-> **Candidate normative language.** The RFC 2119 keywords below are *candidate*
-> profile requirements — their exact scope is defined in the draft banner's
+> **Normative language.** The RFC 2119 keywords below restate the requirements
+> of Extension 4 — their exact scope is defined in the banner's
 > "Scope of MUST / SHOULD" note at the top of this document.
 
 ### Profile tiers
@@ -320,7 +326,7 @@ tool whether *this instance* claims it.
 
 An implementation MAY *additionally* publish a machine-readable conformance claim
 at the package / implementation level (the conformance document / API described
-in § Draft conformance vectors) — e.g. to declare which optional, conditional
+in § Original conformance vectors) — e.g. to declare which optional, conditional
 vectors it runs — but that is supplementary to, never a replacement for, the
 per-instance symbol above.
 
@@ -785,7 +791,7 @@ binding the shell — observably identical to what a local consumer binding the
 source directly would have seen. A plain `new CustomEvent(shellEvent, { detail:
 undefined })` does **not** satisfy this: the structured-clone / `detail` boundary
 surfaces top-level `undefined` as `null`, so two implementations would diverge
-(one delivering `undefined`, one `null`) — which draft conformance vector 12
+(one delivering `undefined`, one `null`) — which conformance vector C12
 forbids. The shell MUST therefore use a mechanism that round-trips the value
 faithfully. The mechanism is implementation-defined and MAY be any of:
 
@@ -1056,11 +1062,10 @@ kinds are classified independently.
 > written against an early draft.
 >
 > **Standardization status — auto is a convenience, override is the interop
-> guarantee.** This marker is introduced by *this* draft; the authoritative
-> `SPEC-extensions.md` does not define it today, so a third-party source that
-> implements only `SPEC-extensions.md` (including current / legacy
-> `@wc-bindable/remote` proxies) does **not** advertise it and is *intentionally
-> ambiguous under `auto`*. Two consequences the profile makes explicit:
+> guarantee.** This marker is defined by the composition profile (Extension 4
+> § 8), not by Extension 1, so a third-party source that implements only
+> Extensions 1 and 2 (including current `@wc-bindable/remote` proxies) does
+> **not** advertise it and is *intentionally ambiguous under `auto`*. Two consequences the profile makes explicit:
 >
 > - **`auto`-mode Extension-1 detection is an implementation convenience, not the
 >   interop contract.** The guaranteed-interoperable way to delegate to an
@@ -1974,7 +1979,7 @@ be inferred; runtime configuration cannot be fully statically known.
 
 These are **future-profile exploration items, not part of COMPOSITE v1
 conformance** — an implementation claiming v1 neither needs to resolve them nor is
-tested on them (the Draft conformance vectors below are the v1 surface). Several
+tested on them (the vectors of CONFORMANCE.md § Extension 4 are the v1 surface). Several
 (dynamic source add/remove, fan-out commands) are *explicitly out of scope for
 v1* in the body above and appear here only as forward-looking design questions.
 They should remain implementation experiments until experience narrows the space:
@@ -2001,12 +2006,12 @@ They should remain implementation experiments until experience narrows the space
   remote "observation-only" advertisement) — to be settled under real tooling
   pressure without disturbing the v1 minimum.
 
-## Draft conformance vectors
+## Original conformance vectors
 
-The first implementation should include tests for at least these cases. Each
-vector is tagged with the tier claim it applies to, mirroring the
-`Applies to:` convention in [CONFORMANCE.md](CONFORMANCE.md) so these can be
-lifted into a future conformance document. **[T1]** = applies to every composed
+The list the profile started from. It became vectors C1 to C50 of
+[CONFORMANCE.md § Extension 4 — Composition vectors](CONFORMANCE.md), under the
+same numbers; a vector is cited, and kept up to date, there. Each vector is tagged
+with the tier claim it applies to, as in CONFORMANCE.md's `Applies to:` column. **[T1]** = applies to every composed
 shell (base observation surface); **[T2]** = required only when the shell claims
 the local-facade tier; **[T3]** = required only when the shell claims the
 Extension-1-capable tier. A shell claiming "T1 + T3 only" runs the [T1] and [T3]

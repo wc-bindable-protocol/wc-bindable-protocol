@@ -2899,7 +2899,7 @@ Across Extension 2, object identity and `undefined` arguments do not apply: argu
 
 ## Extension 4 — Composition vectors
 
-These vectors test the **Composition profile** ([SPEC-extensions.md § Extension 4 — Composition](SPEC-extensions.md#extension-4--composition)). C1–C50 map 1:1 to the draft vectors in [COMPOSITE.md § Draft conformance vectors](COMPOSITE.md); C51–C53b were added with the Extension 1 applier profile, and C54 with the `requires` hint, and have no draft counterpart. All are normative against Extension 4 (which is authoritative; where a vector below disagrees with Extension 4, the spec section wins).
+These vectors test the **Composition profile** ([SPEC-extensions.md § Extension 4 — Composition](SPEC-extensions.md#extension-4--composition)). C1–C50 map 1:1 to the list in [COMPOSITE.md § Original conformance vectors](COMPOSITE.md); C51–C53b were added with the Extension 1 applier profile, and C54 with the `requires` hint, and have no counterpart there. All are normative against Extension 4 (which is authoritative; where a vector below disagrees with Extension 4, the spec section wins).
 
 **Composite-tier scoping.** The "Applies to" column uses the **composite profile tiers** (distinct from the SPEC.md `{1O/1P/2/3}` facets above), as read from the tier-claim object `Symbol.for("wc-bindable.composite.tiers")`:
 
