@@ -1,3 +1,8 @@
+// These tests construct the directive by hand and call its lifecycle methods.
+// They pin the directive's own logic. They do not go through Angular: not
+// its compiler, not dependency injection, not a template. Whether the
+// published package works inside an Angular application is checked by
+// tests/integration/application.spec.ts, which builds one.
 import { describe, it, expect, vi } from "vitest";
 import { WcBindableDirective } from "../src/index.js";
 import { ElementRef } from "@angular/core";

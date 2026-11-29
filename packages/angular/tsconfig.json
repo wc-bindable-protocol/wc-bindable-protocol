@@ -12,11 +12,14 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "experimentalDecorators": true,
-    "emitDecoratorMetadata": true,
     "lib": ["ES2020", "DOM"],
     "paths": {
       "@wc-bindable/core": ["../core/src/index.ts"]
     }
+  },
+  "angularCompilerOptions": {
+    "compilationMode": "partial",
+    "strictTemplates": true
   },
   "include": ["src"],
   "references": [{ "path": "../core" }]

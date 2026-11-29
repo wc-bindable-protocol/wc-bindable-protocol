@@ -3,6 +3,39 @@
 Changes since v0.12.0. The release commit sets the version and the package
 table.
 
+## Fixed: `@wc-bindable/angular` could not be used in an Angular application
+
+**Every earlier release of `@wc-bindable/angular` fails to compile in an
+application built with the Angular compiler**, which is every `ng build` and
+`ng serve`. The usage example of its README stops at
+`NG2012: Component imports must be standalone components, directives, pipes,
+or must be NgModules`, at `imports: [WcBindableDirective]`.
+
+The package was built with plain `tsc`. Angular reads a library's directives
+from metadata that only its own compiler writes into the `.d.ts`, so the class
+was not a directive to it. The unit tests construct the directive by hand and
+never went through Angular, and the Angular example in this repository calls
+`bind()` from core, so nothing noticed.
+
+The package is now built with the Angular compiler in partial compilation mode
+(the Angular Package Format). The directive, its selector, its input and its
+output are unchanged.
+
+- A new integration suite builds the README example as a real application with
+  the Angular CLI, from the packed package, and runs it in Chromium: at Angular
+  17.0.0, the lowest version the peer range admits, and at the version the
+  repository is installed with (21.2.1). It checks that the application
+  compiles with the package's `.d.ts` type-checked, that the directive binds
+  an element defined after the application has started, and that an update
+  reaches the template. One build serves both: the compiler of 21 writes a
+  declaration that the linker of 17 accepts.
+- With Angular 22.3.0 the example compiles; it was not run in a browser, since
+  the Angular CLI of 22 needs a newer Node.js than the machine this was
+  prepared on.
+
+Found while preparing the real-browser tests of the adapters
+([#55](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/55)).
+
 ## Breaking: the APIs announced for removal in 1.0 are removed
 
 Each of these was marked deprecated, or documented as going away in 1.0, in an
