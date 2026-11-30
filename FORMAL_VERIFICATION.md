@@ -41,7 +41,7 @@
   - **2 回目の `sync` 応答**: 仕様は「遅延・重複した `sync` 応答は破棄して警告し、再処理しない」と定めていたが、参照実装は再処理していた。ベクタが無く、複数の単体テストが再処理を前提にしていた。
   - **エラー優先順位**: vector 34 は「検証エラーは terminal 状態でも適用される」と書き、vector 40 は「優先順位は informational」と書き、既存テストは terminal を先に固定していた。実装も不揃いで、`set` / `setWithAck` は `name → disposed → terminal → value`、`invoke` だけは引数の検証が terminal より先だった。`name → disposed → terminal → value → AckOptions → aborted signal → capacity` の順で規範化した。
   - **`onClose` と `dispose()` の競合**: 実装は決定的に動いていたが、仕様に規定が無かった。「先に起きた方が決める」と規定した。
-- **未解消の曖昧さ**: 中間 Shell を挟むダイヤモンド合成において、1 回の source `dispatchEvent` が 1 サイクルか 2 サイクルか（[CONFORMANCE.md](CONFORMANCE.md) C48 / [TODO.md](TODO.md)）。これは検証というより判断の問題であり、[#58](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/58) で決める。
+- **曖昧さ（解消済み）**: 中間 Shell を挟むダイヤモンド合成において、1 回の source `dispatchEvent` が外側の Shell で 1 サイクルか 2 サイクルか。検証というより判断の問題で、[#58](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/58) で「経路ごとに 1 サイクル」と決めた（[SPEC-extensions.md § 6](SPEC-extensions.md#6-event-rewriting)、[CONFORMANCE.md](CONFORMANCE.md) C48 (b)）。参照実装はもともとそう動いていた。
 
 ### 1.2 多言語・サードパーティ実装を見据えた仕様の無矛盾性保証
 
@@ -106,7 +106,7 @@ Coq や Lean などの高コストな定理証明器をいきなり導入する�
   - **オラクル側の誤りも 2 件あった。** own な `value` キーが `undefined` を持つ `update` / `return` を、最初のモデルは「不正な封筒」と読んだが、CONFORMANCE.md の vector 25 は「キーがあれば `undefined` という値として扱う」と定めていた。仕様の 2 箇所が別の読みを許していたので、該当節に一文を足した。**モデルと実装が食い違ったとき、どちらが誤りかは仕様と適合ベクタを読み直すまで分からない。**
   - **生成器の調整が検出力を決めた。** `fast-check` の配列は既定で平均 5 要素ほどにしかならず、最初の 16 000 系列は、手で書けば 4 操作で再現する (1) の欠陥を一度も引き当てなかった。`size: "max"` で系列を伸ばし、時刻の刻みを粗くして期限と重なりやすくし、応答の宛先を「返信待ちの呼び出し」に寄せた後は、既定の 500 系列で安定して検出する。**「緑である」ことは、欠陥を戻して落ちることを確かめるまで何も保証しない。**
   - **検出力の確認**（`node scripts/check-model-power.mjs`）: 26 個の変異（上記の表の 8 件に対して 9 個、Step 1 で見つけた 3 件、今回の 6 件、その他の規則 8 件）を 1 つずつソースに戻すと、すべてのシードでスイートが落ちる。最初の実行では 2 個が弱かった（再同期の再通知漏れは 3 シード中 2、`dispose()` 後のタイマー残りは未検出）。全系列に購読者を 1 つ付け、タイマーと abort リスナの数を毎ステップ上限と照合するようにして解消した。生成器が到達できない欠陥は、表の 8 件の中にはなかった。
-  - **モデルが扱わないもの**: ログ出力（ほぼすべて SHOULD）、TransientFailure（proxy からは遅い transport と区別できない）、再入（`bind()` のコールバックや `send()` の中からの呼び出し）。再入は Step 3 のモデル検査でも扱いにくく、別途の課題として [TODO.md](TODO.md) に残した。
+  - **モデルが扱わないもの**: ログ出力（ほぼすべて SHOULD）、TransientFailure（proxy からは遅い transport と区別できない）、再入（`bind()` のコールバックや `send()` の中からの呼び出し）。再入は Step 3 のモデル検査でも扱いにくく、別途の課題として [#92](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/92) に残した。
 
 ### Step 3: Layer 3（Remote）双方向プロトコルのモデル検査（1.0 ゲート、スコープ固定、[#76](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/76)、実施済み）
 - **推奨ツール**: **[Quint](https://github.com/informalsystems/quint)**（TypeScript 風の構文で記述でき、内部で TLA+ のモデルチェッカを駆動可能）または **TLA+ (TLC)**。

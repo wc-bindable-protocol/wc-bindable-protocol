@@ -442,7 +442,7 @@ describe("RemoteCoreProxy: what a producer can write into the log", () => {
     expect(lines(logger.warn)).toHaveLength(PEER_WARNING_BUDGET + 2);
   });
 
-  it("cuts the remote fingerprint in the mismatch warning", () => {
+  it("bounds the mismatch warning, and it still names what differs", () => {
     const { deliver, logger } = consumer();
     const response = baselineSync(declaration, { value: "v" }) as { declarationFingerprint: { properties: string[] } };
     response.declarationFingerprint.properties = Array.from({ length: 50_000 }, (_, index) => `p${index}`);
@@ -451,6 +451,13 @@ describe("RemoteCoreProxy: what a producer can write into the log", () => {
 
     const line = lines(logger.warn).find((entry) => entry.includes("fingerprint mismatch"))!;
     expect(line.length).toBeLessThan(2000);
+    // The warning used to print both fingerprints, each cut at 512
+    // characters, and what differed could lie past the cut.
+    expect(line).toContain('properties: ["p0", "p1"');
+    expect(line).toContain("and 49990 more] only on the server");
+    expect(line).toContain('["other", "value"] only here');
+    expect(line).not.toContain("inputs");
+    expect(line).not.toContain("commands");
   });
 });
 

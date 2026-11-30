@@ -12,6 +12,7 @@ import { describePeerValue, type Logger, PeerWarnings, resolveLogger } from "./l
 import {
   buildDeclarationFingerprint,
   declarationFingerprintsEqual,
+  describeFingerprintDifference,
 } from "./declarationFingerprint.js";
 import { type JsonValueResult, describeNonJsonValue, normalizeMaxDepth, toJsonArguments, toJsonValue } from "./jsonValue.js";
 
@@ -1085,10 +1086,10 @@ export class RemoteCoreProxy extends EventTarget {
     if (this._fingerprintMismatchWarned) return false;
     this._fingerprintMismatchWarned = true;
     this._logger.warn(
-      "RemoteCoreProxy: declaration fingerprint mismatch between client and server. " +
+      "RemoteCoreProxy: declaration fingerprint mismatch between client and server: " +
+        `${describeFingerprintDifference(this._localFingerprint, remote)}. ` +
         "The local declaration passed to createRemoteCoreProxy() does not match the " +
-        "server-side wcBindable. Check that both sides are on the same package version. " +
-        `Local=${describeFingerprint(this._localFingerprint)} Remote=${describeFingerprint(remote)}`,
+        "server-side wcBindable. Check that both sides are on the same package version.",
     );
     return false;
   }
@@ -1593,17 +1594,6 @@ const handler: ProxyHandler<RemoteCoreProxy> = {
     throw new Error(`RemoteCoreProxy: cannot assign to undeclared property "${prop}"`);
   },
 };
-
-/** A fingerprint for a log line, cut to a fixed length: the remote one is peer data. */
-function describeFingerprint(fingerprint: DeclarationFingerprint): string {
-  let text: string;
-  try {
-    text = JSON.stringify(fingerprint) ?? "undefined";
-  } catch {
-    return "(not serializable)";
-  }
-  return text.length > 512 ? `${text.slice(0, 512)}… (${text.length} characters)` : text;
-}
 
 /** Synthetic event-name prefix used by proxy declarations. */
 const PROXY_EVENT_PREFIX = "@wc-bindable/remote:";

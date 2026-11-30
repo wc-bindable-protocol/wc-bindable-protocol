@@ -13,11 +13,11 @@
     "C31": "T3 only. @wc-bindable/composite does not claim the Extension-1-capable tier (extension1: false). The T2 contrast in the row (a raw re-raise through the facade) is asserted under C16.",
     "C36": "T3 only. @wc-bindable/composite does not claim the Extension-1-capable tier (extension1: false).",
     "C37": "Conditional on a shell that detaches and reinstalls listeners across a reconnect. No shell in @wc-bindable/composite does, so there is no reconnectResync policy to expose.",
-    "C38": "Constrains a consumer of the tier claim. The repository ships no code that reads the claim.",
+    "C38": "A [reader] vector: it constrains code that reads the tier claim. The repository ships no code that reads the claim; what a shell owes a reader (a claim that is own, stable and versioned) is asserted under C29 and C43.",
     "C41": "T3 only. @wc-bindable/composite does not claim the Extension-1-capable tier (extension1: false).",
     "C42": "T3 only. @wc-bindable/composite does not claim the Extension-1-capable tier (extension1: false).",
     "C44": "T3 only. @wc-bindable/composite does not claim the Extension-1-capable tier (extension1: false).",
-    "C47": "Constrains a tool that reads the remoteCompatible flag. The repository ships no such tool; what the flag promises about the object is asserted under C35 and C40.",
+    "C47": "A [reader] vector: it constrains a tool that reads the remoteCompatible flag. The repository ships no such tool; what the flag promises about the object is asserted under C35 and C40.",
     "C50": "T3 only. @wc-bindable/composite does not claim the Extension-1-capable tier (extension1: false). The half that holds without T3 (no Extension-1 marker when extension1 is false) is asserted under C29.",
     "C53b": "T3 only. @wc-bindable/composite does not claim the Extension-1-capable tier (extension1: false)."
   }

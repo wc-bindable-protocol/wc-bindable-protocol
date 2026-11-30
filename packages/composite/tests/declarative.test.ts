@@ -480,6 +480,29 @@ describe("defineComposite — concurrency, idempotency & validation", () => {
     expect(customElements.get("composite-self-decl")).toBeUndefined();
     container.remove();
   });
+
+  // The declarative path read a source's declaration with two checks of its
+  // own (`protocol`, an array of `properties`), and planned a shell from
+  // anything past them; the shell element then carried a declaration that
+  // core's discovery refuses. createCompositeTarget validates its sources
+  // with discovery, and the declarative path now does the same.
+  it.each([
+    ["a command whose `async` is not a boolean", { properties: [], commands: [{ name: "go", async: "yes" }] }],
+    ["version 0", { version: 0, properties: [] }],
+    ["a property without `event`", { properties: [{ name: "v" }] }],
+    ["a `requires` hint that is a string", { properties: [], commands: [{ name: "go", requires: "v" }] }],
+  ])("a source whose declaration core's discovery refuses is rejected: %s", async (_label, parts) => {
+    const sourceTag = `invalid-source-${Math.random().toString(36).slice(2)}`;
+    customElements.define(sourceTag, class extends HTMLElement {
+      static wcBindable = { protocol: "wc-bindable", version: 1, ...parts };
+    });
+    const tagName = `composite-over-${sourceTag}`;
+
+    await expect(defineComposite({ tagName, sources: [{ id: "s", tag: sourceTag }], logger: silentLogger })).rejects.toThrow(
+      `source tag <${sourceTag}> does not expose a valid static wcBindable declaration`,
+    );
+    expect(customElements.get(tagName)).toBeUndefined();
+  });
 });
 
 describe("inputs assigned before the element connects (#33)", () => {
