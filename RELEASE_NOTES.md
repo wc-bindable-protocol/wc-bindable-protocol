@@ -216,6 +216,42 @@ Found while closing the review notes of TODO.md
 - `WebSocketServerTransport.onMessage()` called after `dispose()` no longer
   adds a second listener to a socket that has no way to remove the first.
 
+## `@wc-bindable/composite`: nested shells are specified, and four defects are fixed
+
+From the same review
+([#58](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/58)).
+
+- **Nested shells.** The last open question of tier T1 is answered. An outer
+  shell runs one notification cycle per event of the shells it composes, so
+  one source reached through two intermediate shells gives the outer shell one
+  cycle per path, in the order the intermediate shells subscribed. The package
+  already did this; Extension 4 § 6 now says so, and C48 tests it.
+- **A source accessor that throws is no longer swallowed.** Reading the
+  composed property returned `undefined`, and `bind(shell)` delivered that
+  `undefined` as the property's value. The error now reaches the reader, and
+  `bind(shell)` throws as `bind(source)` does; the shell keeps observing its
+  sources. A `CompositeLitElement` whose own setup meets such a source removes
+  its source listeners and throws from `connectedCallback`. New vector C55.
+- **One source id given to two sources is rejected.** `defineComposite`,
+  `defineCompositeClass`, `CompositeLitElement`, `registerCompositeDefinitions`
+  and `CompositeController` accepted it, created both sources, and observed
+  only the second.
+- **A source's declaration is validated as `createCompositeTarget` validates
+  it**, with core's discovery. The declarative paths accepted declarations
+  that discovery refuses (a command whose `async` is not a boolean, version 0,
+  a property without `event`, a `requires` hint that is a string), and the
+  element they produced was then not wc-bindable itself.
+- **A command the source has no method for** throws a `TypeError` that names
+  the source and the method, instead of `Cannot read properties of undefined
+  (reading 'apply')`. A `RemoteCoreProxy` source is such a source: it takes
+  commands through `invoke()`. The README says so.
+
+| What to check | Why |
+|---|---|
+| Code that reads a composed property whose source accessor can throw. | It throws now, instead of reading `undefined`. |
+| A source list that repeats an id. | It is rejected. Give each source an id of its own. |
+| A source whose declaration core's discovery refuses. | The declarative paths reject it. Fix the declaration. |
+
 ## Spec & conformance
 
 - **The review notes of TODO.md are closed**
@@ -230,7 +266,10 @@ Found while closing the review notes of TODO.md
   one reply per `id`; a consumer checks a name before anything else; the
   bounds of 1 024 entries and 30 s apply wherever the deployment sets no
   other. The reference implementation met all of them, except the
-  fingerprint warning above. SPEC-CHANGELOG.md lists every change.
+  fingerprint warning above. In Extension 4, § 4, § 5, § 6 and § 9 are
+  tightened as the composite section above describes, C55 is added, and a
+  scope `[reader]` takes the two vectors that ask nothing of a shell.
+  SPEC-CHANGELOG.md lists every change.
 
 - **What 1.0 promises, part by part**
   ([#59](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/59)).
@@ -253,6 +292,13 @@ Found while closing the review notes of TODO.md
 
 ## Documentation
 
+- **TODO.md is gone.** Its items are closed, in this release or an earlier
+  one, and the three findings left for after 1.0 are issues, each with its
+  reason
+  ([#91](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/91),
+  [#92](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/92)).
+  The README's React quick start says where `<my-input>` comes from, and the
+  Examples table says where the other adapters' examples are.
 - The README's package table has a **Stability** column
   ([#50](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/50)).
   Every package reaches 1.0 in the same release, and the column says what each

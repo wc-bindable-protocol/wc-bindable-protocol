@@ -138,7 +138,7 @@ describe("CompositeEngine — getValue / has hostile-accessor handling", () => {
     expect(engine.has("h.p")).toBe(false);
   });
 
-  it("getValue() returns undefined when the source accessor throws (505)", () => {
+  it("getValue() lets the source accessor's error through, and makes up no value (§ 5)", () => {
     class HostileGet extends EventTarget {
       static wcBindable: WcBindableDeclaration = {
         protocol: "wc-bindable",
@@ -154,7 +154,10 @@ describe("CompositeEngine — getValue / has hostile-accessor handling", () => {
     const plan = planComposition(decls, "all-prefixed", { localFacade: false });
     const engine = new CompositeEngine(plan, new Map([["h", src]]), new EventTarget(), silentLogger);
     engine.install();
-    expect(engine.getValue("h.p")).toBeUndefined();
+    expect(() => engine.getValue("h.p")).toThrow("hostile getter");
+    // Once a source event has committed a value, the cache answers.
+    src.dispatchEvent(new CustomEvent("hg:p", { detail: "committed" }));
+    expect(engine.getValue("h.p")).toBe("committed");
   });
 
   it("getValue() returns the source's live value before any commit (source present)", () => {

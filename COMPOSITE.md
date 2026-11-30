@@ -394,7 +394,7 @@ underlying source-event occurrence, the shell's observable result MUST still be
 equivalent to one shared extract → commit → dispatch cycle across that whole
 set, even if the implementation internally reached them through multiple aliases
 or duplicate listener registrations. The profile therefore does not require
-listener deduplication across aliases or diamond-shaped composition graphs, but
+listener deduplication across aliases, but
 it does require alias-transparent fan-out semantics.
 
 Composition graphs MUST still be acyclic at construction time: a shell MUST NOT
@@ -637,12 +637,15 @@ to share one `event` name, discriminated by their `getter` (the `value` / `statu
 on one `my-fetch:response` event is the canonical case; see conformance vector 5
 and the rationale `@wc-bindable/remote` uses synthetic per-property events for).
 This fan-out set is defined by the **underlying source-event occurrence**, not
-by source-id boundaries: if the same source object is reachable through aliases
-or a diamond-shaped composition graph, every composed property backed by that
-one occurrence belongs to the same three-phase cycle.
-Here, an **occurrence** means one source-side `dispatchEvent(...)` call on one
-`EventTarget` — the unit that delivers the same `Event` instance to every
-listener for that dispatch.
+by source-id boundaries: if the same source object is among the shell's sources
+under more than one source id, or one of its members is exposed under more than
+one composed name, every composed property backed by that one occurrence belongs
+to the same three-phase cycle.
+Here, an **occurrence** means one `dispatchEvent(...)` call on one of the
+shell's own sources — the unit that delivers the same `Event` instance to
+every listener for that dispatch. An outer shell that reaches one source through
+two intermediate shells sees one occurrence per path: the intermediate shells'
+own events (Extension 4 § 6).
 When a source event fires, the shell MUST process it in **three ordered phases**,
 so that both getter evaluation *and* the dispatched listeners observe one coherent
 state:

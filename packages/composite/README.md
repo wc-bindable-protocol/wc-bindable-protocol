@@ -257,7 +257,7 @@ What an element carries, and from when:
 | Tier claim (`COMPOSITE_TIERS_SYMBOL`) | construction | The same frozen object as afterwards. |
 | Commands (T2) | construction | Callable members; a call throws `command <name> called before the element was first connected`. A reference taken early delegates once the element is connected. |
 | Inputs (T2) | first connection | A write is kept and forwarded on connection (above). |
-| Properties | when the value is known | Not `in` the element. |
+| Properties | when the value is known | Not `in` the element. Connecting dispatches no event for the values that become readable, so a consumer that binds this early binds with `syncOn: "connect"`, or after the element is connected. |
 
 A property's getter is defined when the engine knows its value: on connection,
 if the source reports the member present (`name in source`), and otherwise when
@@ -384,6 +384,15 @@ security boundary.
 - **Getter-failure isolation**: a throwing source getter is reported (via
   `reportError`, else the injected logger) and its siblings still dispatch
   (§ 12).
+- **A source accessor that throws is not swallowed**: `shell[name]` throws the
+  source's error, and so does `bind(shell, …)`, as `bind(source, …)` would. The
+  shell keeps observing its sources. A Lit shell, whose own setup binds itself,
+  removes its source listeners before the error leaves (§ 5).
+- **A shell as a source**: an outer shell runs one cycle per event of the
+  shells it composes. One source reached through two intermediate shells gives
+  the outer shell one cycle per path (§ 6).
+- **One source per id**: a source list that gives one id to two sources is
+  rejected (§ 4).
 - **undefined / null preservation**: values are carried out-of-band on the shell
   event, not through `CustomEvent.detail` (which would coerce `undefined` →
   `null`) (§ 7).
@@ -406,6 +415,13 @@ on the config to advertise the claim; reserved names are rejected regardless.
 that has no local facade (`localFacade: false`) and still declares inputs or
 commands: `RemoteShellProxy` would advertise names it cannot drive. A shell that
 exposes properties only may carry the flag without the facade.
+
+The commands of a `RemoteCoreProxy` source cannot be called through the shell.
+The facade calls a method of the source, and the proxy takes commands through
+`invoke()`, with no method per command: `shell["remote.run"]()` throws a
+`TypeError` that names the source and the missing method. Its inputs and
+properties work. Leave such commands out of `expose`, or call
+`proxy.invoke("run")` on the proxy itself.
 
 ## License
 

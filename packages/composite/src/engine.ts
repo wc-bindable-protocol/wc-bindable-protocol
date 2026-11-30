@@ -412,15 +412,24 @@ export class CompositeEngine {
     }
     for (const command of plan.commands) {
       const source = sourceOf(command.sourceId);
-      const { sourceName, composedName } = command;
+      const { sourceId, sourceName, composedName } = command;
       this.#commandFns.set(composedName, (...args: unknown[]) => {
         if (this.#disposed) {
           throw new Error(`@wc-bindable/composite: command ${composedName} called after dispose()`);
         }
+        const fn = (source as unknown as Record<string, unknown>)[sourceName];
+        // A declaration promises no member (§ 9). A source that takes its
+        // commands another way, as a RemoteCoreProxy does through invoke(),
+        // has no method to call; say which one is missing.
+        if (typeof fn !== "function") {
+          throw new TypeError(
+            `@wc-bindable/composite: command ${JSON.stringify(composedName)} cannot be called: ` +
+              `source ${JSON.stringify(sourceId)} has no method ${JSON.stringify(sourceName)}`,
+          );
+        }
         // Method-call form so `this` is the source; the source's completion
         // shape (sync throw vs. rejected promise) is preserved verbatim (§ 9).
-        const fn = (source as unknown as Record<string, (...a: unknown[]) => unknown>)[sourceName];
-        return fn.apply(source, args);
+        return (fn as (...a: unknown[]) => unknown).apply(source, args);
       });
     }
 
@@ -532,7 +541,11 @@ export class CompositeEngine {
     this.#onCommit = listener;
   }
 
-  /** § 5 presence: committed, or the source currently reports the member present. */
+  /**
+   * § 5 presence: committed, or the source currently reports the member
+   * present. A source whose `in` check throws is not known to have the member
+   * (§ 5), so the answer is `false`.
+   */
   has(composedName: string): boolean {
     if (this.#present.has(composedName)) return true;
     const reg = this.#propByName.get(composedName);
@@ -544,19 +557,17 @@ export class CompositeEngine {
     }
   }
 
-  /** § 5 value read: committed cache, else the source's current value, else undefined. */
+  /**
+   * § 5 value read: committed cache, else the source's current value when the
+   * source has the member, else undefined. A source accessor that throws is
+   * not swallowed: its error reaches the reader, and no value is made up in
+   * its place (§ 5).
+   */
   getValue(composedName: string): unknown {
     if (this.#present.has(composedName)) return this.#cache.get(composedName);
     const reg = this.#propByName.get(composedName);
-    if (!reg) return undefined;
-    try {
-      if (reg.sourceName in (reg.source as object)) {
-        return (reg.source as unknown as Record<string, unknown>)[reg.sourceName];
-      }
-    } catch {
-      /* fall through to undefined on a hostile source accessor */
-    }
-    return undefined;
+    if (!reg || !this.has(composedName)) return undefined;
+    return (reg.source as unknown as Record<string, unknown>)[reg.sourceName];
   }
 
   isProperty(name: string): boolean {

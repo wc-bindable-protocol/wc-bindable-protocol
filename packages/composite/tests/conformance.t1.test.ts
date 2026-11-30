@@ -935,9 +935,44 @@ describe("C8: duplicate composed property names are rejected at construction", (
     expect(names(decl.inputs)).toEqual(["shared"]);
   });
 
-  it("the declarative paths never synthesize a duplicate name (§ 4 MUST — by rejecting, or by resolving to one member)", async () => {
-    const outcomes: (readonly string[])[] = [];
-    // A member listed twice in data-wc-expose.
+  // One source id given to two sources: both sources' members would be
+  // `c.<name>`. Keeping one of them would leave the other created and never
+  // observed, so the configuration is rejected.
+  const sameIdTwice = (secondTag: string) => [
+    { id: "c", tag: "cft1-counter" },
+    { id: "c", tag: secondTag },
+  ];
+
+  it.each([
+    ["one tag twice", "cft1-counter"],
+    ["two tags", "cft1-other-counter"],
+  ])("one source id given to two sources (%s) is rejected by every declarative entry point, and no tag is registered", async (_label, secondTag) => {
+    if (!customElements.get("cft1-other-counter")) customElements.define("cft1-other-counter", class extends CounterElement {});
+    const refusal = /source id "c" is given to more than one source/;
+    const tagName = nextTag("same-id");
+
+    await expect(defineComposite({ tagName, sources: sameIdTwice(secondTag), logger: silentLogger })).rejects.toThrow(refusal);
+    expect(customElements.get(tagName)).toBeUndefined();
+    await expect(defineCompositeClass({ sources: sameIdTwice(secondTag), logger: silentLogger })).rejects.toThrow(refusal);
+    await expect(CompositeLitElement({ sources: sameIdTwice(secondTag), logger: silentLogger })).rejects.toThrow(refusal);
+
+    const container = document.createElement("div");
+    const markupTag = nextTag("same-id-markup");
+    container.innerHTML = `
+      <${markupTag} data-wc-composite-definition>
+        <template shadowrootmode="open">
+          <cft1-counter data-wc-source="c"></cft1-counter>
+          <${secondTag} data-wc-source="c"></${secondTag}>
+        </template>
+      </${markupTag}>`;
+    await expect(registerCompositeDefinitions(container, { logger: silentLogger })).rejects.toThrow(refusal);
+    expect(customElements.get(markupTag)).toBeUndefined();
+
+    const host = { addController: () => {}, removeController: () => {}, requestUpdate: () => {}, updateComplete: Promise.resolve(true) };
+    expect(() => new CompositeController(host, { sources: sameIdTwice(secondTag), logger: silentLogger })).toThrow(refusal);
+  });
+
+  it("a member listed twice in data-wc-expose only repeats one mapping: it is one entry", async () => {
     const container = document.createElement("div");
     const repeatedTag = nextTag("repeated");
     container.innerHTML = `
@@ -946,32 +981,10 @@ describe("C8: duplicate composed property names are rejected at construction", (
           <cft1-counter data-wc-source="c" data-wc-expose="properties: count, count"></cft1-counter>
         </template>
       </${repeatedTag}>`;
-    document.body.appendChild(container);
-    // Two sources registered under one id: both would be `c.count`.
-    const attempts = [
-      () => registerCompositeDefinitions(container, { logger: silentLogger }).then((ctors) => ctors[0]),
-      () =>
-        defineComposite({
-          tagName: nextTag("same-id"),
-          sources: [
-            { id: "c", tag: "cft1-counter" },
-            { id: "c", tag: "cft1-counter" },
-          ],
-          logger: silentLogger,
-        }),
-    ];
-    for (const attempt of attempts) {
-      try {
-        outcomes.push(names((await attempt()).wcBindable.properties));
-      } catch {
-        // Rejecting the configuration is the conformant outcome the vector names.
-      }
-    }
-    container.remove();
 
-    for (const propertyNames of outcomes) {
-      expect(new Set(propertyNames).size).toBe(propertyNames.length);
-    }
+    const [ctor] = await registerCompositeDefinitions(container, { logger: silentLogger });
+
+    expect(names(ctor.wcBindable.properties)).toEqual(["c.count"]);
   });
 });
 
@@ -3000,6 +3013,47 @@ describe("C48: alias-transparent fan-out — one source-event occurrence reached
       ["second", "v1", "v1"],
     ]);
   });
+
+  // (b): the alias rule is about one shell and its own sources. An outer shell
+  // sees the intermediate shells' events, one occurrence each (§ 6).
+  it("(b) a diamond through two intermediate shells: one cycle per path at the outer shell, in the order the intermediate shells subscribed", () => {
+    const source = new PairSource("x0", "y0");
+    const a = compose({ sources: { s: source }, expose: { properties: { x: { source: "s", name: "x" } } } });
+    const b = compose({ sources: { s: source }, expose: { properties: { y: { source: "s", name: "y" } } } });
+    const outer = compose({ sources: { a, b } });
+    const seen: unknown[] = [];
+    outer.addEventListener(eventOf(outer, "a.x"), () => seen.push(["a.x", outer["a.x"], outer["b.y"]]));
+    outer.addEventListener(eventOf(outer, "b.y"), () => seen.push(["b.y", outer["a.x"], outer["b.y"]]));
+    source.emit("x1", "y1"); // from now on the outer shell holds a committed b.y
+    seen.length = 0;
+
+    source.emit("x2", "y2");
+
+    // Two cycles, inside the source's dispatchEvent: a.x first, without b.y's
+    // new value; then b.y. a.x was not held back to be merged with b.y.
+    expect(seen).toEqual([
+      ["a.x", "x2", "y1"],
+      ["b.y", "x2", "y2"],
+    ]);
+    expect([outer["a.x"], outer["b.y"]]).toEqual(["x2", "y2"]);
+  });
+
+  it("(b) a chain: two properties of one source event reach the outer shell as two occurrences", () => {
+    const source = new PairSource("x0", "y0");
+    const inner = compose({ sources: { s: source } });
+    const outer = compose({ sources: { a: inner } });
+    const seen: unknown[] = [];
+    outer.addEventListener(eventOf(outer, "a.s.x"), () => seen.push(["a.s.x", outer["a.s.x"], outer["a.s.y"], inner["s.y"]]));
+    source.emit("x1", "y1");
+    seen.length = 0;
+
+    source.emit("x2", "y2");
+
+    // The inner shell committed both before dispatching either; the outer
+    // shell commits a.s.y in the cycle of its own occurrence.
+    expect(seen).toEqual([["a.s.x", "x2", "y1", "y2"]]);
+    expect(outer["a.s.y"]).toBe("y2");
+  });
 });
 
 describe("C49: source subscription ownership belongs to the shell, not to downstream bind(shell, …) consumers", () => {
@@ -3214,5 +3268,131 @@ describe("C54: a source command's `requires` hint is rewritten, never copied —
     });
 
     expect(Ctor.wcBindable.commands).toEqual([{ name: "open", requires: ["isReady", "key"] }]);
+  });
+});
+
+describe("C55: a source accessor that throws is not swallowed", () => {
+  const throwingDeclaration: WcBindableDeclaration = {
+    protocol: "wc-bindable",
+    version: 1,
+    properties: [
+      { name: "ok", event: "throwing:ok" },
+      { name: "value", event: "throwing:value" },
+    ],
+  };
+
+  /** `ok` reads normally; reading `value` throws. Counts the listeners it carries. */
+  class ThrowingSource extends EventTarget {
+    static wcBindable = throwingDeclaration;
+    ok = "fine";
+    listeners = 0;
+    get value(): unknown {
+      throw new Error("accessor boom");
+    }
+    override addEventListener(...args: Parameters<EventTarget["addEventListener"]>): void {
+      this.listeners++;
+      super.addEventListener(...args);
+    }
+    override removeEventListener(...args: Parameters<EventTarget["removeEventListener"]>): void {
+      this.listeners--;
+      super.removeEventListener(...args);
+    }
+  }
+
+  /** What bind() delivered, and the error it threw. */
+  function bindAndCatch(target: unknown): { updates: Updates; error: unknown } {
+    const updates: Updates = [];
+    let error: unknown;
+    try {
+      bind(target, (name, value) => updates.push([name, value]));
+    } catch (thrown) {
+      error = thrown;
+    }
+    return { updates, error };
+  }
+
+  it("headless: shell[N] throws the source's error, and bind(shell) does what bind(source) does", () => {
+    const source = new ThrowingSource();
+    const shell = compose({ sources: { s: source } });
+
+    expect(() => shell["s.value"]).toThrow("accessor boom");
+
+    const onSource = bindAndCatch(source);
+    const onShell = bindAndCatch(shell);
+    // The source's own bind: `ok` delivered, then the throw.
+    expect(onSource.updates).toEqual([["ok", "fine"]]);
+    expect((onSource.error as Error).message).toBe("accessor boom");
+    // The shell's bind: the same, under the composed names. Nothing for s.value.
+    expect(onShell.updates).toEqual([["s.ok", "fine"]]);
+    expect((onShell.error as Error).message).toBe("accessor boom");
+  });
+
+  it("headless: the failed bind removed its own listeners; the shell kept its source listeners and commits the next event", () => {
+    const source = new ThrowingSource();
+    const shell = compose({ sources: { s: source } });
+    const listenersBefore = source.listeners;
+    const failed = bindAndCatch(shell);
+    expect(failed.error).toBeInstanceOf(Error);
+    failed.updates.length = 0;
+    const seen: unknown[] = [];
+    shell.addEventListener(eventOf(shell, "s.value"), () => seen.push(shell["s.value"]));
+
+    source.dispatchEvent(new CustomEvent("throwing:value", { detail: "arrived" }));
+
+    expect(source.listeners).toBe(listenersBefore);
+    expect(seen).toEqual(["arrived"]);
+    expect(shell["s.value"]).toBe("arrived");
+    // Nothing reached the failed bind's callback: its listeners are gone.
+    expect(failed.updates).toEqual([]);
+  });
+
+  it("element shell: bind(element) throws the source's error after delivering what precedes it", async () => {
+    const sourceTag = nextTag("throwing-source");
+    customElements.define(sourceTag, class extends HTMLElement {
+      static wcBindable = throwingDeclaration;
+      ok = "fine";
+      get value(): unknown {
+        throw new Error("accessor boom");
+      }
+    });
+    const tagName = nextTag("throwing-shell");
+    await defineComposite({ tagName, sources: [{ id: "s", tag: sourceTag }], logger: silentLogger });
+    const el = document.createElement(tagName) as ShellElement;
+    document.body.appendChild(el);
+
+    const { updates, error } = bindAndCatch(el);
+
+    expect(updates).toEqual([["s.ok", "fine"]]);
+    expect((error as Error).message).toBe("accessor boom");
+    el.remove();
+  });
+
+  it("Lit element shell: its own setup reads the sources, so the throw is a setup failure and the source listeners go before it leaves", async () => {
+    const counts = { live: 0 };
+    const sourceTag = nextTag("throwing-lit-source");
+    customElements.define(sourceTag, class extends HTMLElement {
+      static wcBindable = throwingDeclaration;
+      ok = "fine";
+      get value(): unknown {
+        throw new Error("accessor boom");
+      }
+      override addEventListener(...args: Parameters<HTMLElement["addEventListener"]>): void {
+        counts.live++;
+        super.addEventListener(...args);
+      }
+      override removeEventListener(...args: Parameters<HTMLElement["removeEventListener"]>): void {
+        counts.live--;
+        super.removeEventListener(...args);
+      }
+    });
+    const litTag = nextTag("throwing-lit-shell");
+    customElements.define(litTag, class extends (await CompositeLitElement({ sources: [{ id: "s", tag: sourceTag }], logger: silentLogger })) {});
+    const el = document.createElement(litTag) as ShellElement & { connectedCallback(): void };
+
+    // Called directly: a browser reports an exception thrown by a custom
+    // element reaction instead of handing it to appendChild's caller.
+    expect(() => el.connectedCallback()).toThrow("accessor boom");
+
+    expect(counts.live).toBe(0);
   });
 });
