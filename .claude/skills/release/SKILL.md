@@ -9,9 +9,10 @@ This monorepo uses **lockstep versioning**: every `packages/*` shares one versio
 
 The skill is a checklist. Walk it top to bottom, from the first step: a release that consults it only at publish time has already skipped the checks that matter. Confirm with the user before any step that cannot be undone (merging the release, publishing, pushing the tag).
 
-Two rules that hold throughout:
+Three rules that hold throughout:
 
 - **`npm publish` is always run by the human operator on their machine**, never by this skill and never by Claude. See step 8.
+- **Steps 6 to 9 happen in the operator's own checkout**: the repository folder they always work in, the one they will run `npm publish` from. Not a separate worktree or clone. 0.12.0 was prepared in a separate worktree; the operator published from their usual folder, which was on an unreleased branch, and 18 packages went out with that branch's code.
 - **The tag is pushed last**, after the registry has been checked. A tag announces a version; it must not announce one that is not completely published.
 
 ## Pre-flight
@@ -99,32 +100,38 @@ git commit -m "chore: release v<NEW>"
 
 Push the branch and open a pull request. CI must be green on it. Merge only when the user says so.
 
-## 6. Tag, locally
+## 6. Tag, locally — in the operator's own checkout
 
-On `main`, at the commit the merge produced, with a clean tree:
+Leave any work in progress committed on its branch, and put the operator's folder on `main`, at the commit the merge produced, with a clean tree:
 
 ```
+git status
 git checkout main && git pull
 node scripts/check-release.mjs <NEW>
 git tag -a v<NEW> -m "v<NEW>"
 ```
 
-Do **not** push the tag yet.
+HEAD stays at the tag until step 9. Do **not** push the tag yet.
 
-## 7. Dry-run the publish
+## 7. Build and dry-run the publish — in the same checkout
 
 ```
+npm ci --legacy-peer-deps
 npm run build
 npm publish --workspaces --access public --dry-run
 ```
 
-The build first: what is published is `dist/`, and `dist/` is not in the repository. Skim the file list of each package: `dist/` and `README.md` (the `files` field enforces this). If `node_modules/`, `tests/`, a source `.ts` or a tooling file shows up, stop and fix `files`.
+`npm ci` first: `node_modules/` may still hold another branch's dependencies. What is published is `dist/`, which is not in the repository, so it is built here. The root build ends by recording the commit it built (`.build-stamp.json`).
+
+Every package's `prepublishOnly` runs `scripts/check-publish.mjs`, for the dry-run as for the real publish. It refuses unless HEAD is the commit of the tag `v<NEW>`, the working tree is clean, and the last root build was made at that commit. If it refuses, do what it says; never pass `--ignore-scripts`.
+
+Skim the file list of each package: `dist/`, `README.md`, `LICENSE` and `package.json` (the `files` field enforces this). If `node_modules/`, `tests/`, a source `.ts` or a tooling file shows up, stop and fix `files`.
 
 ## 8. Publish — the operator runs this
 
 `npm publish` is **always run by the human operator on their machine, not by this skill and not by Claude**. The npm account of this repository is protected by two-factor authentication, so the publish needs a one-time code that only the operator has. Claude must not attempt `npm publish` on the user's behalf.
 
-After the dry-run looks clean, give the operator the command and wait for them to say that it succeeded:
+After the dry-run looks clean, give the operator the command, to run **in the folder of steps 6 and 7**, and wait for them to say that it succeeded:
 
 ```
 npm publish --workspaces --access public --otp=<6-digit-code>
@@ -138,7 +145,7 @@ npm publish --workspaces --access public --otp=<6-digit-code>
 node scripts/check-release.mjs <NEW> --published
 ```
 
-It asks the registry for every package at `<NEW>` and fails if one is missing.
+It asks the registry, past npm's cache, for every package at `<NEW>`, and fails if one is missing or if the `gitHead` npm recorded for it is not the commit of the local tag `v<NEW>`: a package published from another checkout is caught here.
 
 If the publish stopped part-way (the code expired, the network failed):
 
@@ -160,6 +167,7 @@ git push origin v<NEW>
 - **The tag already exists locally**: stop. An earlier attempt left it, or the version was cut before. Look at `git tag --list "v<NEW>"` and the remote before doing anything.
 - **The tag exists on the remote**: never move it, never force-push it. Cut a new patch version.
 - **The tag was pushed before the publish** (this happened in v0.11.0): finish the publish and run step 9. If the publish cannot be finished, cut a patch; the tag stays where it is.
+- **A version was published from the wrong tree** — step 9 reports a `gitHead` that is not the tag (this happened in v0.12.0): stop any publish still running. Do not unpublish, and do not push the tag of that version: it would announce code that is not what npm has. Delete the local tag, cut a patch from the release commit with the same content and release notes that say what the bad version contained, publish it by this checklist, and have the operator deprecate the bad version, one package at a time: `npm deprecate "@wc-bindable/<name>@<BAD>" "Published from the wrong source tree. Use <PATCH>."`. Deprecation can be undone; an unpublished version number can never be used again.
 
 ## Decisions recorded here
 

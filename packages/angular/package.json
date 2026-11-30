@@ -1,6 +1,6 @@
 {
   "name": "@wc-bindable/angular",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "Angular adapter for wc-bindable protocol",
   "type": "module",
   "main": "dist/index.js",
@@ -19,10 +19,11 @@
   "scripts": {
     "build": "ngc -p tsconfig.build.json",
     "dev": "ngc -p tsconfig.build.json --watch",
-    "test:integration": "playwright test"
+    "test:integration": "playwright test",
+    "prepublishOnly": "node ../../scripts/check-publish.mjs"
   },
   "dependencies": {
-    "@wc-bindable/core": "^0.12.0"
+    "@wc-bindable/core": "^0.12.1"
   },
   "peerDependencies": {
     "@angular/core": ">=17"
