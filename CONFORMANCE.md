@@ -64,7 +64,7 @@ Compound shorthand: `{1O, 2}` means "Level 1 observer facet + Level 2"; `{3-cons
 | 28 | `reconnect()` after TerminalFailure: fresh `sync`; old pending NOT replayed | `{3-consumer}` and `{3-both}` that ship `reconnect()` (OPTIONAL per [§ Lifecycle methods](SPEC-extensions.md#lifecycle-methods); implementations that omit `reconnect` are conformant and this vector is N/A) | After the channel enters TerminalFailure, every pending entry MUST have been rejected (per vector 27's drain rule applied to TerminalFailure). On `reconnect(transport)` with a fresh transport, the proxy MUST send a new `{ "type": "sync" }` envelope and MUST NOT replay any of the previously-rejected pending messages on the new transport. `reconnect()` MUST throw synchronously when the proxy is already disposed OR when the existing transport is still active (re-attaching to a healthy connection is a programmer error) | [SPEC-extensions.md § Lifecycle methods](SPEC-extensions.md#lifecycle-methods) (reconnect row) + [§ Remote proxy lifecycle](SPEC-extensions.md#remote-proxy-lifecycle) (TerminalFailure → Reconnecting → PreSync) |
 | 29 | Cache validity across TerminalFailure / Reconnecting | `{3-consumer}` and `{3-both}` | During TransientFailure, TerminalFailure, and Reconnecting (before the next `sync` response arrives), the per-property cache MUST be preserved as last-known-value: `proxy.<N>` reads the same value it returned before the lifecycle transition, and `N in proxy` stays `true` for `N` that was cached before the transition. The proxy MUST NOT zero / clear / mark-stale the cache merely because the transport state changed. The new `sync` response (after reconnect) re-applies the [§ Consumer-side sync-response handling](SPEC-extensions.md#consumer-side-sync-response-handling--reference-pseudocode) rules diff-style: `N` now present in `values` / `undefinedProperties` updates the cache and re-fires `onUpdate`; `N` now omitted from both (and not in `getterFailures`) removes the cache entry and flips `has` back to `false` without dispatching a synthetic removal event | [SPEC-extensions.md § Cache validity across transport lifecycle](SPEC-extensions.md#cache-validity-across-transport-lifecycle) |
 | 30 | Locally-synthesized errors MUST carry `code` | `{3-consumer}` and `{3-both}` (consumer-side synthetic errors); `{3-producer}` and `{3-both}` (producer-side `throw` envelope emission for locally-synthesized failures); sub-case (h) end-to-end on `{3-both}` (consumer pass-through on `{3-consumer}`, producer code handling on `{3-producer}`) | Every locally-synthesized protocol error reaching the consumer's `catch` MUST carry `error.code` drawn from the registry in [SPEC-extensions.md § Error envelope → Machine-readable code field](SPEC-extensions.md#error-envelope). Concretely test: (a) `setWithAckOptions(name, value, { timeoutMs: 1 })` against an unresponsive producer rejects with `error.code === "WC_BINDABLE_TIMEOUT"`; (b) `invokeWithOptions(name, args, { signal })` aborted after send rejects with `error.code === "WC_BINDABLE_ABORTED"`; (c) `setWithAck(name, new Date())` (or any non-`JsonValue`) rejects with `error.code === "WC_BINDABLE_INVALID_JSON_VALUE"`; (d) malformed inbound `sync` (per vector 23) drains pending with `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`; (e) `proxy.dispose()` with one or more pending calls drains them with `error.code === "WC_BINDABLE_DISPOSED"` (per vector 27); (f) transport-induced TerminalFailure drains pending with `error.code === "WC_BINDABLE_TERMINAL_FAILURE"` (per vector 28); (g) `setWithAckOptions(name, value, { timeoutMs: -1 })` (or any negative / non-finite / non-numeric `timeoutMs`) rejects with `error.code === "WC_BINDABLE_INVALID_ACK_OPTIONS"` AND `error.name === "RangeError"` (the RangeError-shaped minimum requirement per [SPEC-extensions.md § AckOptions](SPEC-extensions.md#ackoptions)). The spec additionally requires the returned Promise to be **synchronously** already-rejected (not microtask-deferred), but this vector's `try / await / catch` shape verifies the observable error shape only — synchrony timing is tracked as future-work, see "[Synchrony of `setWithAckOptions` / `invokeWithOptions` invalid-`timeoutMs` rejection](#what-this-list-does-not-cover)". Application throws from the producer's command / setter (canonical example: `target.fetch()` throws a `RangeError`) MAY omit `code` or carry `WC_BINDABLE_REMOTE_THROW` — application throws MUST NOT repurpose any other registered `WC_BINDABLE_*` code. (h) Application-error codes end to end: a `code` on an inbound `throw` reaches `err.code` unchanged; an application-supplied `WC_BINDABLE_*` code — on an `Error` or on a thrown plain object — never reaches the consumer as the protocol code it names (it arrives as `WC_BINDABLE_REMOTE_THROW`, or absent); a consumer-only code (`WC_BINDABLE_DISPOSED`, `WC_BINDABLE_TIMEOUT`, …) arriving in a `throw` envelope is surfaced as `WC_BINDABLE_REMOTE_THROW`; a non-`Error` throw rejects with an `Error` named `"NonErrorThrow"` | [SPEC-extensions.md § Error envelope → Code-emission rule for locally-synthesized errors](SPEC-extensions.md#error-envelope) (origin-conditional MUST / MAY, both emission sites) |
-| 31 | `getterFailures` does NOT touch cache; subsequent `update` recovers | `{3-consumer}` and `{3-both}` | Setup: producer's first `sync` response includes `values: { v: 42 }`. After consumer caches `v === 42`, force a re-sync (via reconnect or a producer-issued fresh `sync`) whose response carries `values: {}` and `getterFailures: ["v"]`. Expected: (a) `proxy.v === 42` is preserved (cache NOT reverted to `undefined`); (b) no `onUpdate` event is dispatched for `v` as part of the failed-getter sync; (c) the consumer logger receives a warn-level message naming `v`; (d) a subsequent `{ type: "update", name: "v", value: 99 }` from the producer normally updates the cache to `99` and dispatches `onUpdate("v", 99)` — the getter failure does NOT permanently taint the property | [SPEC-extensions.md § `getterFailures` semantics](SPEC-extensions.md#getterfailures-semantics) + [§ Consumer-side sync-response handling](SPEC-extensions.md#consumer-side-sync-response-handling--reference-pseudocode) |
+| 31 | `getterFailures` does NOT touch cache; subsequent `update` recovers | `{3-consumer}` and `{3-both}` | Setup: producer's first `sync` response includes `values: { v: 42 }`. After consumer caches `v === 42`, force a re-sync (close the transport and `reconnect()`; a second `sync` response on the same transport is dropped, vector 47) whose response carries `values: {}` and `getterFailures: ["v"]`. Expected: (a) `proxy.v === 42` is preserved (cache NOT reverted to `undefined`); (b) no `onUpdate` event is dispatched for `v` as part of the failed-getter sync; (c) the consumer logger receives a warn-level message naming `v`; (d) a subsequent `{ type: "update", name: "v", value: 99 }` from the producer normally updates the cache to `99` and dispatches `onUpdate("v", 99)` — the getter failure does NOT permanently taint the property | [SPEC-extensions.md § `getterFailures` semantics](SPEC-extensions.md#getterfailures-semantics) + [§ Consumer-side sync-response handling](SPEC-extensions.md#consumer-side-sync-response-handling--reference-pseudocode) |
 | 32 | Malformed `update` drops + warns; transport stays open; next valid `update` processed | `{3-consumer}` and `{3-both}` | Inject a malformed `update` envelope (missing `name`, non-string `name`, or present `value` that fails `JsonValue` deep validation). Expected: (a) the proxy does NOT throw, does NOT close the transport, and does NOT write the cache for the property whose `name` was malformed (if any); (b) the consumer's `bind()` callback receives NO event for the malformed envelope; (c) the proxy logger receives a warn-level entry naming the field that failed; (d) a subsequent well-formed `{ type: "update", name: "value", value: "ok" }` envelope is processed normally — the cache updates, `onUpdate("value", "ok")` fires. This is the asymmetry from vector 23: malformed `sync` escalates to TerminalFailure, malformed `update` degrades gracefully | [SPEC-extensions.md § Consumer-side malformed message handling](SPEC-extensions.md#consumer-side-malformed-message-handling) (malformed `update` row) |
 | 33 | Deferred initial-sync throw — `unbind()` is a literal no-op afterward | `{1O}` for general-purpose browser JS implementations that support `syncOn: "connect"` (skip applies under the same conditions as vector 13) | A `syncOn: "connect"` bind where the deferred initial-sync throws (e.g. a property getter throws on read inside the `MutationObserver` microtask). Expected: (a) the adapter's installed cleanups (listeners + the `MutationObserver`) MUST be torn down before the throw escapes the microtask; (b) the throw surfaces as an uncaught error on the dispatching microtask (`window.onerror` / `reportError` / `process.on('uncaughtException')`), NOT as a synchronous throw from the original `bind()` call frame; (c) the `unbind` function the caller received at `bind()` time MUST still be safe to invoke after the throw — calling `unbind()` MUST be a literal no-op (the closure-level `disposed` re-entry guard was set by the cleanup-on-throw path); (d) the `unbind()` call MUST NOT re-walk the cleanup list, MUST NOT throw, MUST NOT trigger any further uncaught error | [SPEC.md § Teardown Contract](SPEC.md#teardown-contract) (the "If a deferred initial-sync (`syncOn: \"connect\"`) throws" paragraph) + [§ bind() state machine summary](SPEC.md#bind-state-machine-summary) (InitialSyncing → Disposed via deferred throw) |
 | 34 | `set()` — sync throw on terminal (with `WC_BINDABLE_TERMINAL_FAILURE` code), no throw on transient outage | `{3-consumer}` and `{3-both}` — the line between terminal and transient is transport-implementation-defined per [SPEC-extensions.md § Transport lifecycle vocabulary](SPEC-extensions.md#transport-lifecycle-vocabulary-shared-by-extensions-1-and-2); the canonical vector uses a controllable mock transport that lets the test force each state explicitly | Setup: a mock transport with explicit `setTerminal()` / `setTransient()` hooks. Bring the proxy to Active. Expected — terminal path: after `mockTransport.setTerminal()` (e.g. emit `onClose` and refuse to accept further `send()`), `proxy.set("x", 1)` MUST throw synchronously at the call site, and the thrown Error MUST carry `error.code === "WC_BINDABLE_TERMINAL_FAILURE"` per the locally-synthesized-error MUST in [§ Error envelope](SPEC-extensions.md#error-envelope) (NOT `WC_BINDABLE_PROTOCOL_ERROR`, which is reserved for wire-protocol bugs; NOT `WC_BINDABLE_DISPOSED`, which is reserved for consumer-initiated teardown — keeping the three transport-side codes distinct is what lets the consumer pick the right recovery branch). Expected — transient path: after `mockTransport.setTransient()` (the transport's own reconnect/backoff layer is masking an outage; the proxy has NOT been notified of terminal failure), `proxy.set("x", 1)` MUST NOT throw — the message is either eventually delivered or silently lost (at-most-once contract). Verifying the silent-drop case: the test asserts only the absence of a synchronous throw and the absence of a wire frame on the underlying socket; whether the message lands on a later recovery is implementation-defined. The bifurcation is the canonical safety mechanism `setWithAck` is designed around | [SPEC-extensions.md § Methods](SPEC-extensions.md#methods) (the `set` row) + [§ Transport lifecycle vocabulary](SPEC-extensions.md#transport-lifecycle-vocabulary-shared-by-extensions-1-and-2) + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_TERMINAL_FAILURE` registry entry + locally-synthesized-error MUST) + [SPEC-extensions.md § Failure & recovery quick reference](SPEC-extensions.md#failure--recovery-quick-reference) (the `set` rows in both tables) |
@@ -88,6 +88,11 @@ Compound shorthand: `{1O, 2}` means "Level 1 observer facet + Level 2"; `{3-cons
 | 52 | A declared property the Core does not have | `{3-producer}` and `{3-both}` | A declared property for which `name in core` is `false` appears in none of `values`, `undefinedProperties` and `getterFailures` of a `sync` response, and is not logged as a failure. A later change event for it is forwarded as an `update`. A consumer therefore sees what a local `bind()` on the same Core sees. An `in` check that throws (a `has` trap) is a read failure: the name goes to `getterFailures` | [SPEC-extensions.md § Undefined enumeration](SPEC-extensions.md#undefined-enumeration) |
 | 53 | Nothing is lost on the way to the consumer | Any transport adapter packaged with `{3-consumer}` / `{3-producer}` / `{3-both}` | For as long as a transport has not reported a close, every server → client message handed to `send()` reaches the consumer's `onMessage`, once and in order. A transport that cannot guarantee that across an outage does not mask the outage: it reports a close. The consumer then enters TerminalFailure, keeps its last value, and is brought up to date by the `sync` response on the next transport. A message on its way to the producer MAY be lost during a masked outage (the at-most-once gap of fire-and-forget `set`) | [SPEC-extensions.md § Transport adapter contract](SPEC-extensions.md#transport-adapter-contract) invariant 8 |
 | 54 | An `id` is at most 256 UTF-16 code units | `{3-consumer}` and `{3-both}` (allocation); `{3-producer}` and `{3-both}` (a longer one) | A consumer never puts an `id` longer than 256 UTF-16 code units on the wire. A producer that receives a longer one either handles the message as it would with any other well-formed `id`, or treats the `id` as malformed: the message is logged and dropped, the Core is not touched, and nothing is sent back. It does not keep such an `id` beyond that | [SPEC-extensions.md § Message types — client → server](SPEC-extensions.md#message-types--client--server) |
+| 55 | Pre-sync queue bound | `{3-consumer}` and `{3-both}` | The pre-sync queue holds at most the configured number of entries, 1 024 by default, and a fire-and-forget `set` counts as one. A call that would exceed the bound is refused with `WC_BINDABLE_PRE_SYNC_QUEUE_FULL`: `set` throws synchronously, `setWithAck` / `invoke` return an already-rejected `Promise`, and nothing is sent for it. The entries already queued are not evicted: they stay pending and go out in caller order after the `sync` response. Once the queue has been replayed the bound no longer applies. Which code wins when the call also fails another check is vector 46 | [SPEC-extensions.md § Pre-sync call state machine](SPEC-extensions.md#pre-sync-call-state-machine) ("Pre-sync queue depth bound") + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_PRE_SYNC_QUEUE_FULL` row) |
+| 56 | Undeclared name through the `Promise` | `{3-consumer}` and `{3-both}` | `setWithAck` / `setWithAckOptions` with a name that is not in `inputs`, and `invoke` / `invokeWithOptions` with a name that is not in `commands`, do not throw. Each returns an already-rejected `Promise` whose error carries `WC_BINDABLE_UNDECLARED_INPUT` / `WC_BINDABLE_UNDECLARED_COMMAND`, before and after the `sync` response, and nothing is queued or sent. A name declared in another list — an output property or a command given to `setWithAck`, an input given to `invoke` — is undeclared for that call | [SPEC-extensions.md § Methods](SPEC-extensions.md#methods) (the `setWithAck` and `invoke` rows) + [§ Order of call-site checks](SPEC-extensions.md#order-of-call-site-checks) (step 1) |
+| 57 | Call order across methods | `{3-consumer}` and `{3-both}` | Calls made one after another without awaiting, through `set`, `setWithAck`, `setWithAckOptions`, `invoke` and `invokeWithOptions`, are handed to the transport in the order they were made, one message per call. The order also holds across the `sync` response: the queued calls first, then a call made from a `bind()` callback while the response is processed, then a call made afterwards | [SPEC-extensions.md § Call-order preservation](SPEC-extensions.md#call-order-preservation) + [§ Pre-sync call state machine](SPEC-extensions.md#pre-sync-call-state-machine) |
+| 58 | Pre-aborted signal | `{3-consumer}` and `{3-both}` | `setWithAckOptions` / `invokeWithOptions` called with a signal that is already aborted return an already-rejected `Promise` and send nothing. Before the `sync` response the call is not queued either. The rejection is an `Error` the proxy builds, with `code === "WC_BINDABLE_ABORTED"` and `name === "AbortError"`; it is never the signal's `reason`, which SHOULD be its `cause` | [SPEC-extensions.md § AckOptions](SPEC-extensions.md#ackoptions) |
+| 59 | Unknown fields on an envelope | `{3-consumer}` and `{3-producer}` (and `{3-both}`) | An envelope that carries an unknown top-level field, or an unknown field inside `capabilities`, `declarationFingerprint` or `error`, is processed as if the field were absent. The receiver does not reject the envelope, does not act on the field and does not echo it: a `sync` response is accepted without a mismatch warning, an `update` is applied, a `return` / `throw` settles its call, and a `sync` request, a `set` and a `cmd` are served. A key inside a payload (`update.value`, `set.value`, `cmd.args[i]`) is data and arrives intact | [SPEC-extensions.md § Wire envelope unknown-fields rule](SPEC-extensions.md#wire-envelope-unknown-fields-rule) |
 
 ## Known divergences in the reference implementation
 
@@ -678,7 +683,7 @@ const unbind = bind(target, () => {});
 
 **Expected.**
 - `removedCount === 2` (the two listeners after the first one were all torn down despite the first removal throwing)
-- The set `removedEventNames` covers the two events for which removal succeeded; the order matches the registration order minus the failing one
+- The set `removedEventNames` covers the two events for which removal succeeded. Compare it as a set: the order in which the cleanups run is not specified, and an implementation may remove its listeners in registration order or in reverse
 - The `unbind()` call MUST NOT propagate the cleanup-time error to the caller — secondary errors are swallowed per the "more confusing than useful" rule in [SPEC.md § Teardown Contract](SPEC.md#teardown-contract)
 - A second `unbind()` call MUST be a safe no-op (the closure-level `disposed` re-entry guard is set on first invocation regardless of which individual cleanups threw)
 
@@ -1064,7 +1069,7 @@ transport.emitInbound({ type: "cmd", name: "doThing", id: 42, args: [] });  // n
 - The producer MUST NOT touch the Core: no `doThing()` invocation, no `target.x = 1` setter call.
 - The transport MUST stay open — the malformed message does NOT escalate to TerminalFailure on its own (it is treated as a malformed-inbound message, not a wire-protocol disagreement).
 
-**Conformance interpretation.** This is the carve-out from the "id-bearing malformed inbound" rule that drives vector 21 / the spec's "if any well-formed `id`-bearing message is reachable the producer MUST `throw`" requirement. Empty-string `id` does NOT count as "well-formed `id`-bearing" because the consumer cannot disambiguate the echoed reply, so the conformant action is silent drop with diagnostic logging — distinct from the `throw`-with-`WC_BINDABLE_PROTOCOL_ERROR` path that applies to malformed-but-id-bearing messages.
+**Conformance interpretation.** This is the carve-out from the "id-bearing malformed inbound" rule — the spec's "if any well-formed `id`-bearing message is reachable the producer MUST `throw`" requirement, which vector 41 exercises with a `set` that has an `id` and no `value`. Empty-string `id` does NOT count as "well-formed `id`-bearing" because the consumer cannot disambiguate the echoed reply, so the conformant action is silent drop with diagnostic logging — distinct from the `throw`-with-`WC_BINDABLE_PROTOCOL_ERROR` path that applies to malformed-but-id-bearing messages.
 
 **Spec reference.** [SPEC-extensions.md § Message types — client → server](SPEC-extensions.md#message-types--client--server) (id-constraints bullet, first sub-bullet → "id MUST be a non-empty string ... An empty-string id does not count as 'well-formed id-bearing'").
 
@@ -1089,6 +1094,7 @@ transport.emitInbound({ type: "sync" });  // missing `values`
 **Action.** Inspect the settlement of `p1` and `p2`, the proxy's lifecycle state, and whether the transport was disposed.
 
 **Expected.**
+- Everything below holds once the response has been processed: after `emitInbound` and one macrotask turn, with the clock nowhere near `syncTimeoutMs`. That deadline (vector 44) is for a response that never arrives; it is not a grace period for one that arrived malformed.
 - Both `p1` and `p2` MUST reject **in caller order** (`p1` before `p2`).
 - Each rejection's `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`.
 - The proxy MUST transition to TerminalFailure.
@@ -1160,7 +1166,7 @@ transport.emitInbound({ type: "update", name: "v" });
 
 **Expected.**
 - After envelope 1: `observed` ends with `["v", 42]`; `proxy.v === 42`.
-- After envelope 2: `observed` ends with `["v", undefined]`; the proxy's `value`-key-present envelope is treated as carrying the value, even when that value is `undefined`. The cache reflects `undefined`.
+- After envelope 2: `observed` ends with `["v", undefined]`; the proxy's `value`-key-present envelope is treated as carrying the value, even when that value is `undefined`. The cache reflects `undefined`. The envelope is not malformed: a top-level `undefined` is what an absent key means, so it is applied although it is not a `JsonValue`. Vector 32 (c) is about every other value that fails validation, a nested `undefined` (`{ a: undefined }`, `[undefined]`) included.
 - After envelope 3: `observed` ends with `["v", undefined]`; the proxy's missing-`value`-key envelope is treated as the "current value is `undefined`" wire signal per the out-of-band-undefined rule. The cache reflects `undefined`.
 - The conformant detection MUST use `Object.hasOwn(msg, "value")` (or an equivalent own-key check) — **not** `msg.value === undefined`. Implementations that conflate the two are non-conformant against any non-`JSON.parse` boundary (in-process test harnesses, hand-rolled envelopes, structured-clone-capable transports that bypass JSON serialization).
 
@@ -1187,10 +1193,12 @@ peer.duplicateLastFrame();
 
 **Mode B — non-duplicating medium.** The adapter's underlying medium cannot duplicate frames under test (strict in-process mock, WebSocket-over-TCP with no proxy in front of it, single-`MessagePort` peer-to-peer). The duplicate-injection setup is unreachable.
 
+**Which mode applies.** The medium the adapter is built for decides, not what a test double can be made to do. A mock socket can emit one frame twice; a WebSocket cannot. An adapter for a WebSocket is therefore a Mode B adapter: it carries no sequence number, it cannot tell a duplicated frame from an envelope the peer sent twice, and handing both to `onMessage` is correct. Mode A is for an adapter whose real medium can duplicate, and which for that reason has de-duplication or duplicate detection of its own to test.
+
 **Action.**
 
 - **Mode A:** record every `onMessage` invocation on the peer. Inject one duplicate at the underlying medium.
-- **Mode B:** inspect the adapter's `send` and `onMessage` code paths.
+- **Mode B:** drive the adapter over a double of its medium that delivers each frame once, as the medium does, and count the frames it writes and the `onMessage` calls it makes.
 
 **Expected.**
 
@@ -1200,9 +1208,11 @@ peer.duplicateLastFrame();
 
 Silent double-delivery (peer's `onMessage` fires twice for one accepted `send()`) is **non-conformant** under Mode A.
 
-**Mode B — at-most-once by construction.** The adapter satisfies the vector by inspection:
-- The adapter's `send` and `onMessage` paths contain no retry / replay code that can call `onMessage` twice for one accepted `send()`.
-- The at-most-once property holds by construction (the underlying medium delivers each accepted frame exactly once and the adapter is a thin pass-through).
+**Mode B — at-most-once by construction.** The underlying medium delivers each accepted frame exactly once, and the adapter is a pass-through with no retry or replay path that could call `onMessage` twice for one accepted `send()`. The inspection is run as a test:
+- Every accepted `send()` writes exactly one frame to the medium, holding the envelope and nothing else, and no further frame follows as time passes.
+- Messages the adapter buffers before the medium is open are written once when it opens.
+- A `send()` the adapter refused (it threw) is never written later.
+- Every frame from the medium calls `onMessage` exactly once, also after the handler has been replaced, and also when the medium offers more than one listener API.
 
 Implementations SHOULD document which of the two satisfaction modes their adapter uses, so reviewers can locate the right test surface.
 
@@ -1251,9 +1261,10 @@ await Promise.allSettled([p1, p2, p3]);
 **Action.** Inspect `settleOrder`, then inject late envelopes for the disposed ids and verify they do not re-settle.
 
 ```javascript
-// Inject late envelopes for already-rejected ids.
-let lateReSettle = false;
-[p1, p2, p3].forEach((p) => p.then(() => { lateReSettle = true; }, () => {}));
+// Inject late envelopes for already-rejected ids. `settleOrder` gets one entry
+// each time a call's own Promise settles, so it must not grow.
+const settledBefore = settleOrder.length;                     // 3
+const outboundBefore = transport.outboundMessages().length;
 transport.emitInbound({ type: "return", id: id1, value: "should be dropped" });
 transport.emitInbound({ type: "throw",  id: id2, error: { name: "X", message: "should be dropped" } });
 transport.emitInbound({ type: "return", id: id3, value: null });
@@ -1265,7 +1276,7 @@ proxy.dispose();
 
 **Expected.**
 - `settleOrder.length === 3` and the entries appear in **caller order** — `[["p1", "WC_BINDABLE_DISPOSED", ...], ["p2", "WC_BINDABLE_DISPOSED", ...], ["p3", "WC_BINDABLE_DISPOSED", ...]]` — regardless of `Map` iteration order in the proxy's internal `id → pending` table. Both the **caller-order** rule and the `error.code === "WC_BINDABLE_DISPOSED"` rule are load-bearing per [SPEC-extensions.md § Error envelope](SPEC-extensions.md#error-envelope) (the locally-synthesized-error MUST). Implementations MAY also carry a richer `error.name` / `error.message` for human diagnostics, but the `code` value MUST be `WC_BINDABLE_DISPOSED` (not `WC_BINDABLE_PROTOCOL_ERROR`, which is reserved for wire-protocol bugs per the registry).
-- `lateReSettle === false` — none of the three late envelopes injected after dispose re-settles the corresponding `Promise`. The proxy SHOULD log a warn-level entry for each late envelope it drops, but MUST NOT throw, MUST NOT reopen the transport, and MUST NOT re-fire `onUpdate` for any property.
+- `settleOrder.length === settledBefore` and `transport.outboundMessages().length === outboundBefore` after the three late envelopes — no call settles a second time, and none of the envelopes is answered. Delivering them does not throw. The proxy SHOULD log a warn-level entry for each late envelope it drops, but MUST NOT throw, MUST NOT reopen the transport, and MUST NOT re-fire `onUpdate` for any property.
 - The second `proxy.dispose()` call returns without throwing — `dispose()` is unconditionally idempotent.
 - After `dispose()`: `proxy.set("x", 1)` MUST throw synchronously with the same `error.code === "WC_BINDABLE_DISPOSED"` on the thrown Error; `proxy.setWithAck("x", 1)` / `proxy.invoke("fetch")` MUST return an already-rejected `Promise` with the same code.
 
@@ -1313,7 +1324,7 @@ proxy.reconnect(transport2);
 - The proxy's cache MUST be preserved across the Reconnecting transition per vector 29 — `proxy.url === "/api/old"` immediately after `reconnect()` returns (still holding the pre-failure last-known value). The new value arrives once the fresh `sync` response lands on `transport2`.
 
 **Negative companions (synchronous throws).**
-- `proxy.dispose(); proxy.reconnect(transport3)` MUST throw synchronously — reconnect on a disposed proxy is a programmer error.
+- `proxy.dispose(); proxy.reconnect(transport3)` MUST throw synchronously — reconnect on a disposed proxy is a programmer error. `transport3` is not attached: it records no outbound message, not even a `sync` request.
 - `proxy.reconnect(anotherTransport)` while the existing transport is still healthy (Active state) MUST throw synchronously — re-attaching to a live connection is a programmer error.
 
 **Spec reference.** [SPEC-extensions.md § Lifecycle methods](SPEC-extensions.md#lifecycle-methods) (`reconnect` row), [§ Remote proxy lifecycle](SPEC-extensions.md#remote-proxy-lifecycle) (TerminalFailure → Reconnecting → PreSync transition), [§ Failure & recovery quick reference](SPEC-extensions.md#failure--recovery-quick-reference) (Retry guidance table, "Terminal transport failure" row).
@@ -1537,7 +1548,7 @@ async function testApplicationCodes(proxy /* bound to a RemoteShellProxy over ne
 
 ### 31. `getterFailures` does NOT touch cache; subsequent `update` recovers
 
-**Setup.** A remote proxy that has cached a non-`undefined` value, then receives a re-sync (e.g. via reconnect) whose response advertises `getterFailures` for that property.
+**Setup.** A remote proxy that has cached a non-`undefined` value, then receives a re-sync — the `sync` response on a new transport, attached with `reconnect()` after the first one closed — whose response advertises `getterFailures` for that property.
 
 ```javascript
 const transport1 = new RecordingTransport();
@@ -1562,6 +1573,9 @@ console.assert(calls.length === 1 && calls[0][0] === "v" && calls[0][1] === 42);
 calls.length = 0; // reset call tracker for the next phase
 
 // Action 1: force a re-sync whose response says `v` failed to read.
+// A consumer sends one `sync` request per transport, and `reconnect()` throws
+// while the transport is healthy (vector 28), so the first one is closed first.
+transport1.simulateTerminalFailure();
 const transport2 = new RecordingTransport();
 proxy.reconnect(transport2);
 transport2.emitInbound({
@@ -1642,7 +1656,7 @@ await new Promise((resolve) => setTimeout(resolve, 0));
 **Expected.**
 - `callsAfterBad.length === 0` — no `onUpdate` fires for the three malformed envelopes. The `bind()` consumer MUST NOT see any of them.
 - `transportOpenAfterBad === true` — the malformed envelopes MUST NOT close the transport. Unlike malformed `sync` (vector 23), malformed `update` is per-message degradation, not connection-level failure.
-- `valueAfterBad === "initial"` — the proxy's cache for `value` MUST NOT be touched by the malformed envelopes (the JsonValue-validation failure on case (c) MUST be detected *before* the cache write, not after).
+- `valueAfterBad === "initial"` — the proxy's cache for `value` MUST NOT be touched by the malformed envelopes (the JsonValue-validation failure on case (c) MUST be detected *before* the cache write, not after). A present `value` that is `undefined` itself is not case (c): it is applied as a transition to `undefined` (vector 25).
 - The proxy SHOULD log a warn-level entry naming the failing field for each malformed envelope (`name` missing, `name` non-string, `value` failed `JsonValue`).
 - After (d) lands: `calls.length === 1`, `calls[0] === ["value", "ok"]`, and `proxy.value === "ok"` — the next valid `update` is processed normally. Subsequent `setWithAck` / `invoke` calls on the same proxy MUST continue to work.
 
@@ -1669,11 +1683,14 @@ const tag = `t-deferred-throw-${crypto.randomUUID()}`;
 customElements.define(tag, T);
 const target = document.createElement(tag);
 
-// Track uncaught errors during the deferred-throw window.
+// Track the two asynchronous error channels during the deferred-throw window,
+// each in its own list: an uncaught error, and an unhandled promise rejection.
 const uncaught = [];
-const onError = (e) => { uncaught.push(e.error ?? e.reason ?? e); e.preventDefault?.(); };
+const rejections = [];
+const onError = (e) => { uncaught.push(e.error ?? e); e.preventDefault?.(); };
+const onRejection = (e) => { rejections.push(e.reason ?? e); e.preventDefault?.(); };
 window.addEventListener("error", onError);
-window.addEventListener("unhandledrejection", onError);
+window.addEventListener("unhandledrejection", onRejection);
 
 // Track listener removals on `target` so we can assert cleanup ran.
 const removedEvents = [];
@@ -1706,11 +1723,12 @@ const removedCountAfterUnbind = removedEvents.length;
 try { unbind(); } catch { unbindThrew = true; }
 
 window.removeEventListener("error", onError);
-window.removeEventListener("unhandledrejection", onError);
+window.removeEventListener("unhandledrejection", onRejection);
 ```
 
 **Expected.**
 - `uncaught.length >= 1` and at least one entry's message includes `"getter-throws-on-read"` — the deferred throw surfaces as an uncaught error on the microtask (`window.onerror` / `reportError`), NOT as a synchronous throw on the `bind()` call frame the caller was holding.
+- `rejections.length === 0` — it is reported as an uncaught error and not as an unhandled promise rejection. The two channels are distinct and an implementation MUST NOT convert one into the other ([SPEC.md § Teardown Contract](SPEC.md#teardown-contract)); the rejection channel is where a deferred `syncOn: "define"` bind reports (vector 38).
 - `removedCountBeforeUnbind === removedCountAfterUnbind` — `unbind()` MUST be a literal no-op. The cleanup-on-throw path already removed every listener and disconnected the `MutationObserver` before the throw escaped; the closure's `disposed` re-entry guard was set during that path, so `unbind()` returns immediately without re-walking the cleanup list (which would trigger a second `removeEventListener` per registered listener and corrupt counters / produce duplicate calls).
 - `unbindThrew === false` — `unbind()` MUST NOT throw, even though the underlying state machine reached Disposed via the install-throw path rather than via consumer-initiated cleanup.
 - The second `unbind()` call MUST also be a safe no-op (re-entry idempotency).
@@ -1855,7 +1873,7 @@ transport.emitInbound({
 
 **Conformance interpretation.** This is the canonical breaking-change-detection vector. The `WC_BINDABLE_PROTOCOL_ERROR` code is the load-bearing assertion — it tells the consumer's application-level error handler that the failure is a wire-protocol disagreement (suggesting "upgrade one side or pin both") rather than a transport outage (suggesting "retry / reconnect") or a consumer-initiated teardown (suggesting "dispose was called somewhere"). Implementations MUST NOT substitute `WC_BINDABLE_TERMINAL_FAILURE` here — that code is reserved for transport failures and would obscure the actual root cause from operators following up on the failure.
 
-**Spec reference.** [SPEC-extensions.md § Declaration fingerprint](SPEC-extensions.md#declaration-fingerprint) (`protocol differs` bullet) + [§ Wire format versioning](SPEC-extensions.md#wire-format-versioning) item 4 + [§ Remote proxy lifecycle](SPEC-extensions.md#remote-proxy-lifecycle) (PreSync → TerminalFailure transition) + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_PROTOCOL_ERROR` registry entry).
+**Spec reference.** [SPEC-extensions.md § Declaration fingerprint](SPEC-extensions.md#declaration-fingerprint) (`protocol differs` bullet) + [§ Wire format versioning](SPEC-extensions.md#wire-format-versioning) item 4 + [§ Remote proxy lifecycle](SPEC-extensions.md#remote-proxy-lifecycle) (SyncProcessing → TerminalFailure transition) + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_PROTOCOL_ERROR` registry entry).
 
 ---
 
@@ -1941,7 +1959,7 @@ await new Promise((resolve) => setTimeout(resolve, 0));
 
 **Expected — default mode.**
 - The proxy reaches **Active** (NOT TerminalFailure). `transport.disposed === false`.
-- `logEntries` contains **exactly one** warn-level entry identifying the mismatching field(s) — at minimum naming `commands` and the diff `["abort"]`. The exact log shape is implementation-defined; what matters is that the warning fires once and identifies the differing field.
+- `logEntries` contains **exactly one** warn-level entry, and its text names the field that differs and the name that is on one side only: it contains `commands` and `abort`. The log shape is otherwise implementation-defined. Printing both fingerprints in full satisfies this; an implementation that shortens what it prints still has to name the differing field.
 - `p1` settles per its own rules (the producer sees the `setWithAck` and replies normally on the recording transport, or the test asserts only that `p1` is still pending immediately after the sync, depending on whether the producer-stub is wired to reply). The mismatch does NOT reject `p1` on its own.
 - A subsequent `proxy.invoke("abort")` follows the normal "undeclared command" path from the consumer-side proxy's `commands` membership check — that path is governed by [SPEC-extensions.md § Methods](SPEC-extensions.md#methods) and is observable independently; the fingerprint warning surfaces the root cause of why that membership check fails.
 
@@ -1998,16 +2016,19 @@ const unbind = bind(target, (name, value) => { calls.push([name, value]); }, { s
 // and no initial sync has run.
 // calls === []
 
+// The state is kept outside the instance: a simulated upgrade (see the harness
+// note) does not run the constructor, so a class field or a private field
+// would not exist on `target`.
+const values = new WeakMap();
 class T extends HTMLElement {
   static wcBindable = {
     protocol: "wc-bindable",
     version: 1,
     properties: [{ name: "value", event: "t:value-changed" }],
   };
-  #value = "arrived";
-  get value() { return this.#value; }
+  get value() { return values.has(this) ? values.get(this) : "arrived"; }
   set value(v) {
-    this.#value = v;
+    values.set(this, v);
     this.dispatchEvent(new CustomEvent("t:value-changed", { detail: v }));
   }
 }
@@ -2128,7 +2149,7 @@ document.body.appendChild(target);
 await new Promise((r) => setTimeout(r, 0));
 ```
 
-Expected: nothing is delivered at definition time, and the initial sync runs at **connection** time reading `target[name]` as of then — `["value", "at-connection"]`, not the value the property held when the definition landed. The two deferrals apply independently: `"define"` gates discovery, `"connect"` then gates the initial read under its ordinary rules from vector 13.
+`T` is the class of vector 38: its setter dispatches `t:value-changed`. Expected: `cb` has not been called when the definition has landed. It is then called exactly twice, both times with `("value", "at-connection")`: once for the setter's event, through the listener that was installed at definition time, and once for the initial sync, which runs at **connection** time and reads `target[name]` as of then — not the value the property held when the definition landed. With a class whose setter dispatches no event, `cb` is called exactly once, by the initial sync. The two deferrals apply independently: `"define"` gates discovery, `"connect"` then gates the initial read under its ordinary rules from vector 13.
 
 Also required of the array form: **order is not significant** (`["connect", "define"]` behaves identically); `"call"` inside an array is **inert** (`["call", "connect"]` ≡ `["connect"]`); **duplicates are idempotent**; and an empty array, an array of only-unrecognized entries, a non-array non-string (`42`, `null`, `{}`), and a hostile array whose element reads throw all behave as `"call"` **without throwing**.
 
@@ -2491,7 +2512,7 @@ const codeOf = async (call) => {            // works for a throw and for a rejec
 - No call in the table sends a wire message.
 - A call that fails all of them (`setWithAckOptions("nope", undefined, { timeoutMs: -1, signal: aborted() })` on a proxy disposed after a terminal failure) reports the name.
 
-**Conformance interpretation.** The order decides which code wins; it does not excuse a check. A call that fails exactly one check carries that check's code (vector 30).
+**Conformance interpretation.** The order decides which code wins; it does not excuse a check. A call that fails exactly one check carries that check's code (vector 30; vector 56 for the name, vector 58 for an aborted signal, vector 55 for the queue bound).
 
 **Spec reference.** [SPEC-extensions.md § Order of call-site checks](SPEC-extensions.md#order-of-call-site-checks).
 
@@ -2776,6 +2797,189 @@ bind(proxy, (name, value) => seen.push(value));   // after the handshake: [0]
 
 ---
 
+### 55. The pre-sync queue is bounded, and a full queue refuses the new call
+
+**Setup.** A consumer-side proxy for a declaration with one input `x` and one command `run`, whose producer has not answered the `sync` request. The bound on the pre-sync queue is set to 2 (`maxPreSyncQueue: 2` in the reference implementation):
+
+```javascript
+const p1 = proxy.setWithAckOptions("x", 1, { timeoutMs: 0 });   // queued: 1 of 2
+proxy.set("x", 2);                                               // queued: 2 of 2 — a fire-and-forget set counts
+
+let thrown;
+try { proxy.set("x", 3); } catch (e) { thrown = e; }             // refused
+const p3 = proxy.setWithAck("x", 3);                             // refused
+const p4 = proxy.invoke("run");                                  // refused
+```
+
+**Expected — at the bound.**
+- `thrown.code === "WC_BINDABLE_PRE_SYNC_QUEUE_FULL"`: `set` throws synchronously.
+- `p3` and `p4` are already rejected when they are returned, with the same code.
+- `p1` is still pending. An entry that is in the queue is not evicted, and not rejected, to make room.
+- The transport has seen the `sync` request and nothing else.
+
+**Action and Expected — the `sync` response.** Deliver a well-formed response.
+- After the `sync` request the transport holds two messages, in this order: the id-bearing `set` for `1` and the id-less `set` for `2`. Nothing was sent for the three refused calls.
+- The bound is a bound on the queue. Once the queue has been replayed, `proxy.set("x", 4)` does not throw and is sent.
+
+**Variant — the default.** A proxy created without a bound accepts 1 024 calls before the `sync` response and refuses the 1 025th with `WC_BINDABLE_PRE_SYNC_QUEUE_FULL`. After the response the 1 024 are sent in caller order. An implementation that offers no option for the bound runs the main case with 1 024 in place of 2.
+
+**Why this is a vector.** The bound keeps a producer that never answers from growing the consumer's memory. Two mistakes pass a test that only looks for the code: making room by dropping the oldest entry, which loses a call whose caller is told nothing, and counting only the calls that carry an `id`, which leaves `set` unbounded.
+
+**Spec reference.** [SPEC-extensions.md § Pre-sync call state machine](SPEC-extensions.md#pre-sync-call-state-machine) ("Pre-sync queue depth bound (MUST)") + [§ Order of call-site checks](SPEC-extensions.md#order-of-call-site-checks) (step 7) + [§ Error envelope](SPEC-extensions.md#error-envelope) (`WC_BINDABLE_PRE_SYNC_QUEUE_FULL` row).
+
+---
+
+### 56. `setWithAck` / `invoke` on an undeclared name reject through the `Promise`; nothing is sent
+
+**Setup.** A consumer-side proxy over a recording transport, for a declaration with one property `v`, one input `x` and one command `run`. Run the Action twice: before the `sync` response, and on the Active proxy.
+
+```javascript
+const calls = [
+  () => proxy.setWithAck("nope", 1),
+  () => proxy.setWithAckOptions("nope", 1, { timeoutMs: 0 }),
+  () => proxy.invoke("nope"),
+  () => proxy.invokeWithOptions("nope", [], { timeoutMs: 0 }),
+  () => proxy.setWithAck("v", 1),     // an output: declared in `properties`, not in `inputs`
+  () => proxy.setWithAck("run", 1),   // a command is not an input
+  () => proxy.invoke("x"),            // an input is not a command
+];
+```
+
+**Action.** Make each call inside a `try` block, and look at the `Promise` it returns one microtask later.
+
+**Expected.**
+- No call throws. Each returns a `Promise`.
+- Each `Promise` is already rejected when it is returned, with an `Error` whose `code` is `WC_BINDABLE_UNDECLARED_INPUT` for the `setWithAck` / `setWithAckOptions` calls and `WC_BINDABLE_UNDECLARED_COMMAND` for the `invoke` / `invokeWithOptions` calls.
+- Nothing is sent for any of them. Before the `sync` response they are not queued either: after the response the transport still holds the `sync` request only.
+
+**Control.** `proxy.set("nope", 1)` throws synchronously with `WC_BINDABLE_UNDECLARED_INPUT` (vector 17). The same check, reported the way each method reports a call-site failure.
+
+**Why this is a vector.** A proxy that leaves the check to the producer still ends in a rejection with the right code, so a test that only awaits the call passes. The difference is where the check runs: such a proxy puts a message on the wire for a name it knows is not declared, and before the `sync` response it keeps the caller waiting for the handshake to learn of a typo. Which code wins when the call also fails another check is vector 46.
+
+**Spec reference.** [SPEC-extensions.md § Methods](SPEC-extensions.md#methods) (the `setWithAck` and `invoke` rows: a rejected `Promise`, not a synchronous throw) + [§ Order of call-site checks](SPEC-extensions.md#order-of-call-site-checks) (step 1) + [§ Error envelope](SPEC-extensions.md#error-envelope) (the `WC_BINDABLE_UNDECLARED_INPUT` / `WC_BINDABLE_UNDECLARED_COMMAND` rows, emission site B).
+
+---
+
+### 57. Calls reach the transport in the order they were made, whichever method made them
+
+**Setup.** A consumer-side proxy in Active state over a recording transport, for a declaration with one property `v`, inputs `a`, `b` and `c`, and one command `run`.
+
+**Action.** Five calls through the five call methods, with no `await` between them:
+
+```javascript
+proxy.setWithAck("a", 1);
+proxy.invoke("run", "first");
+proxy.set("b", 2);
+proxy.setWithAckOptions("c", 3, { timeoutMs: 0 });
+proxy.invokeWithOptions("run", ["second"], { timeoutMs: 0 });
+await new Promise((resolve) => setTimeout(resolve, 0));
+```
+
+**Expected.** After the `sync` request, `transport.outboundMessages()` holds exactly five messages, in this order:
+
+1. `{ type: "set", name: "a", value: 1, id }`
+2. `{ type: "cmd", name: "run", args: ["first"], id }`
+3. `{ type: "set", name: "b", value: 2 }` — no `id`
+4. `{ type: "set", name: "c", value: 3, id }`
+5. `{ type: "cmd", name: "run", args: ["second"], id }`
+
+One message per call. None is merged with another, and the messages are not grouped by method or by whether they carry an `id`.
+
+**Variant — across the `sync` response.** On a proxy whose producer has not answered yet:
+
+```javascript
+proxy.setWithAck("a", 1);                     // before the response: queued
+proxy.invoke("run", "queued");                // before the response: queued
+bind(proxy, () => { proxy.setWithAck("b", 2); });   // called while the response is processed
+transport.emitInbound({ type: "sync", values: { v: "initial" }, ...baseline });
+proxy.setWithAck("c", 3);                     // after the response
+```
+
+After the `sync` request the transport holds, in this order: the `set` for `a`, the `cmd`, the `set` for `b`, the `set` for `c`, each with an `id`. The call made from the `bind()` callback goes out after the calls that were already queued, and before the call made after the response. (The variant uses acknowledged calls only: where a fire-and-forget `set` made before the response goes is the profile choice of vector 17.)
+
+**Why this is a vector.** Vectors 16 and 17 show the order of two or three calls before the `sync` response, and vector 51 the order in which calls are rejected. An implementation that keeps one outbound path for acknowledged calls and another for `set`, or that leaves PreSync before it has replayed the queue, passes those and reorders here.
+
+**Spec reference.** [SPEC-extensions.md § Call-order preservation](SPEC-extensions.md#call-order-preservation) + [§ Pre-sync call state machine](SPEC-extensions.md#pre-sync-call-state-machine) (the replay rule; "A call made while the queue is being replayed goes onto the wire after the entries still waiting").
+
+---
+
+### 58. A signal that is already aborted rejects the call at once; nothing is sent
+
+**Setup.** A consumer-side proxy in Active state over a recording transport, for a declaration with one input `x` and one command `run`, and a signal that was aborted before the calls:
+
+```javascript
+const controller = new AbortController();
+controller.abort();
+
+const p1 = proxy.setWithAckOptions("x", 1, { signal: controller.signal });
+const p2 = proxy.invokeWithOptions("run", [], { signal: controller.signal });
+```
+
+**Expected.**
+- Neither call throws. `p1` and `p2` are already rejected when they are returned.
+- Each rejection is an `Error` with `code === "WC_BINDABLE_ABORTED"` and `name === "AbortError"`. It is built by the proxy: it is not `controller.signal.reason`, which is a `DOMException` whose own numeric `code` is `20`.
+- SHOULD: the rejection's `cause` is `controller.signal.reason`.
+- Nothing was sent for either call.
+- The proxy is unaffected: `proxy.setWithAck("x", 2)` is sent and settles on its reply.
+
+**Variant — before the `sync` response.** The same two calls on a proxy whose producer has not answered, after a call made without the signal (`proxy.invokeWithOptions("run", [], { timeoutMs: 0 })`). The two calls are rejected at the call, with the same error, and are not queued. The call made without the signal stays pending. After the `sync` response the transport holds the `sync` request and that one `cmd`.
+
+**Variant — a reason of the caller's own.** With `controller.abort(reason)`, where `reason` is an `Error` that carries `code: "MYAPP_NAVIGATION"`: the rejection is not `reason`, its `code` is `WC_BINDABLE_ABORTED`, and (SHOULD) its `cause` is `reason`.
+
+**Why this is a vector.** Vector 18 covers a call aborted after it was sent. A signal that is aborted already never fires an `abort` event, so an implementation that only listens for the event sends the call and leaves it to its timeout. One that rejects with `signal.reason` hands the caller an error whose `code` is `20` or the caller's own.
+
+**Spec reference.** [SPEC-extensions.md § AckOptions](SPEC-extensions.md#ackoptions) ("Pre-aborted signals"; "Abort and timeout rejections are built by the proxy, never passed through") + [§ Order of call-site checks](SPEC-extensions.md#order-of-call-site-checks) (step 6).
+
+---
+
+### 59. An unknown field on a wire envelope is ignored, and the envelope is processed
+
+**Setup — consumer side.** A consumer-side proxy for a declaration with one property `v`, one input `x` and one command `run`, with a `bind()` subscriber and a logger that records its entries. `proxy.setWithAck("x", 1)` and `proxy.invoke("run")` are called before the `sync` response. Every envelope the producer stub sends carries a field this revision does not define:
+
+```javascript
+transport.emitInbound({
+  type: "sync",
+  values: { v: 1 },
+  future: { any: "thing" },
+  capabilities: { setAck: true, undefinedProperties: true, getterFailures: true, future: true },
+  declarationFingerprint: { ...fingerprintOf(declaration), future: [] },
+});
+transport.emitInbound({ type: "update", name: "v", value: 2, future: 1 });
+transport.emitInbound({ type: "return", id: idOfTheSet, future: 1 });
+transport.emitInbound({
+  type: "throw", id: idOfTheCmd, future: 1,
+  error: { name: "RangeError", message: "boom", code: "WC_BINDABLE_REMOTE_THROW", severity: "high" },
+});
+```
+
+**Expected — consumer side.**
+- The `sync` response is accepted: `onUpdate("v", 1)` fires, the two queued calls are sent, and the transport is not disposed. The unknown field of the fingerprint is not a difference: no mismatch warning is logged.
+- The `update` is applied: `onUpdate("v", 2)`.
+- The `return` resolves the `setWithAck`.
+- The `throw` rejects the `invoke` with an `Error` whose `name` is `"RangeError"`, whose `message` is `"boom"` and whose `code` is `"WC_BINDABLE_REMOTE_THROW"`.
+- The proxy sent its `sync` request, the `set` and the `cmd`, and nothing else.
+
+**Setup — producer side.** A producer-side shell for a Core that records the assignments of `x` and the calls of `run`:
+
+```javascript
+t.emitInbound({ type: "sync", future: 1 });
+t.emitInbound({ type: "set", name: "x", value: 1, future: 1 });
+t.emitInbound({ type: "set", name: "x", value: 2, id: "s1", future: 1 });
+t.emitInbound({ type: "cmd", name: "run", id: "c1", args: [7], future: 1 });
+```
+
+**Expected — producer side.**
+- The shell answers the `sync` request, assigns `1` and then `2` to `x`, and calls `run(7)` once.
+- It sends a `sync` response, `{ type: "return", id: "s1" }` and a `return` for `c1`. No `throw`, and no envelope it sends carries `future`.
+
+**Control — a payload is not an envelope.** `{ type: "update", name: "v", value: { future: 1, type: "sync" } }` delivers that object to `onUpdate` unchanged, and `{ type: "set", name: "x", value: { future: 1, id: "not-an-id" } }` assigns that object. Keys inside `update.value`, `return.value`, `set.value` and `cmd.args[i]` are the application's data.
+
+**Why this is a vector.** The rule is what lets a later revision add an optional field without breaking a peer of this one, and it fails in two directions: a validator that accepts only the keys it knows refuses the envelope, and one that copies an envelope onward carries the field into a reply. A transport adapter that validates envelopes is part of the receiver: run the vector through it as well.
+
+**Spec reference.** [SPEC-extensions.md § Wire envelope unknown-fields rule](SPEC-extensions.md#wire-envelope-unknown-fields-rule) + [§ Consumer-side malformed message handling](SPEC-extensions.md#consumer-side-malformed-message-handling) (the unknown-sibling-fields row) + [§ Error envelope](SPEC-extensions.md#error-envelope) (unknown sibling fields of `error`). Vector 10 covers an unknown capability on its own.
+
+---
+
 ## Extension 1 applier profile vectors
 
 These vectors test the **applier profile** ([SPEC-extensions.md § Applier profile](SPEC-extensions.md#applier-profile)), claim shorthand `{applier}`. They are written as **procedures**, not as code against one API, because an applier can be a producer-side shell (driven by inbound `set` / `cmd` envelopes), an Extension 4 shell (driven by `shell[N] = v` / `shell[N](...)` or by `set` / `invoke`), an Extension-1 surface without a wire, or a binding applier (driven by changing the value of a bound source expression). "Apply `v`" below means "cause the applier, through its own surface, to apply `v` to the target's input"; "invoke with `a, b`" means the same for a command. Each claimant maps these steps onto its surface.
@@ -2830,6 +3034,7 @@ class OnOff extends HTMLElement {
 **Sub-case (c) — an element that has not been upgraded.** Create an element for a tag that is not defined yet, apply `"x"`, then define the tag with a variant of `Plain` that follows P4 (it re-applies an own `open` property when it is upgraded), and let the element upgrade.
 - The `open` attribute is never present, before or after the upgrade: the applier did not fall back to the hinted attribute.
 - After the upgrade, `received` ends with `"x"`. Either the applier assigned the property before the upgrade and the target re-applied it (P4), or the applier deferred and applied after the upgrade. A deferring applier MUST NOT apply before the upgrade, and MAY additionally wait until the element is connected.
+- **An applier that needs the declaration first.** An applier that reads `target.constructor.wcBindable` when it is attached to its target — a producer-side shell does — cannot be attached to an element that has not been upgraded: there is no declaration to read yet. It has nothing to apply in this sub-case. What it is checked for is that the attempt to attach fails, or waits for the upgrade, and leaves the element as it was: no `open` attribute and no own `open` property.
 
 > **Harness note.** Sub-case (c) needs real custom element upgrade, which `happy-dom` 20.x does not implement (see the harness note in vector 38). Run it in a real browser — in this repository, a Playwright integration suite of the kind under `packages/core/tests/integration/`. Sub-cases (a), (a′) and (b) need no upgrade and run anywhere.
 
@@ -2995,7 +3200,6 @@ A shell claiming "T1 + T3 only" runs the `[T1]` and `[T3]` vectors and MAY skip 
 These vectors are deliberately narrow — they target rules that are easy to violate in ways that pass naive smoke tests. They are **not** a complete conformance suite. Additional areas worth covering in a richer test corpus:
 
 - **Shadow-DOM attach** under `syncOn: "connect"` (the documented "observer doesn't traverse shadow roots" limitation)
-- **`AbortSignal` pre-aborted at `setWithAckOptions` / `invokeWithOptions` call time** (rejects immediately without sending — distinct from vector 18's "aborted/timed-out after send" case, which IS covered)
 - **`MutationObserver` callback after host detach** under `syncOn: "connect"` (observer rechecks `isConnected`, stays armed)
 - **Synchrony of `setWithAckOptions` / `invokeWithOptions` invalid-`timeoutMs` rejection.** Vector 30's `testInvalidAckOptions()` sub-case verifies the `code === "WC_BINDABLE_INVALID_ACK_OPTIONS"` rule, but its `try { await ... } catch` shape cannot distinguish "synchronously already-rejected Promise" (the normative requirement per [SPEC-extensions.md § AckOptions](SPEC-extensions.md#ackoptions)) from "Promise rejected on the next microtask" — both produce identical observable behavior under `await`. A dedicated vector that asserts the synchrony explicitly (e.g. via `Promise.race([call, Promise.resolve("sync-marker")])` ordering, or by inspecting the returned Promise's state before any await) would catch the easy-to-miss implementation bug of returning a Promise that rejects on a microtask hop. Implementations following the spec text already get this right; the vector is a future hardening rather than a current correctness gap.
 

@@ -189,7 +189,48 @@ earlier release ([#46](https://github.com/wc-bindable-protocol/wc-bindable-proto
 | Code that passes `preSyncBehavior: "eager"`. | The option is ignored, so the calls are no longer on the wire before the `sync` response. A call made before the response now waits for it, bounded by `syncTimeoutMs`, and counts against `maxPreSyncQueue`. Nothing reaches a producer whose `sync` response the proxy refuses. |
 | Code that passes `preSyncBehavior: "queue"`. | Remove the option. The behavior is unchanged. |
 
+## Fixed: smaller defects of `@wc-bindable/remote`
+
+Found while closing the review notes of TODO.md
+([#58](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/58)).
+
+- **A malformed call that carries an `id` is answered.** The bundled
+  `WebSocketServerTransport` dropped a `set` or `cmd` that failed its
+  validation (a `name` that is not a string or is reserved, `args` that is not
+  an array) before the shell saw it. For one that carries an `id` the
+  specification asks for a `throw`, so the consumer's call ended only at its
+  timeout. The transport now hands such a message on, and the shell, which
+  validates every field itself, answers it.
+- The shell reports a reserved name as `WC_BINDABLE_RESERVED_NAME`. It
+  reported it as undeclared.
+- **The warning about a fingerprint mismatch says what differs**: each field
+  that differs, and for a list of names the names that are on one side only,
+  for example `commands: ["abort"] only on the server`. It used to print both
+  fingerprints, each cut at 512 characters, so with a large declaration the
+  difference could be past the cut. The specification asks the warning to
+  identify the fields. Log processing that reads `Local=` and `Remote=` from
+  it needs a change.
+- The proxy logs, at warn level, a message that reaches it after `dispose()`
+  or from a transport it no longer uses (a SHOULD, vector 27). It dropped it
+  silently.
+- `WebSocketServerTransport.onMessage()` called after `dispose()` no longer
+  adds a second listener to a socket that has no way to remove the first.
+
 ## Spec & conformance
+
+- **The review notes of TODO.md are closed**
+  ([#58](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/58)).
+  Vectors 55 to 59 cover rules that had none: the bound on the pre-sync
+  queue, an undeclared name given to `setWithAck` or `invoke`, call order
+  across the five call methods, a signal that is already aborted, and unknown
+  fields on an envelope. Fifteen vectors are corrected where they could not
+  be followed as written, or could be passed without meeting their rule.
+  Requirements are tightened where the text was ambiguous or contradicted
+  itself: a producer sends an `update` only for a declared name, and at most
+  one reply per `id`; a consumer checks a name before anything else; the
+  bounds of 1 024 entries and 30 s apply wherever the deployment sets no
+  other. The reference implementation met all of them, except the
+  fingerprint warning above. SPEC-CHANGELOG.md lists every change.
 
 - **What 1.0 promises, part by part**
   ([#59](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/59)).
@@ -253,6 +294,12 @@ earlier release ([#46](https://github.com/wc-bindable-protocol/wc-bindable-proto
 - **The Angular adapter in a real application**, built with the Angular CLI at
   the lowest supported Angular and at the workspace's
   ([#55](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/55)).
+- **Vectors 13 and 33 in a real browser.** What the unit tests cannot show is
+  the platform's half of `syncOn: "connect"`: that a real `MutationObserver`
+  reports the connection after the events dispatched before it, and that a
+  throw in the deferred initial sync reaches the page as an uncaught error,
+  not as an unhandled rejection, after the listener and the observer have
+  been torn down. Both pass in Chromium, Firefox and WebKit.
 
 ---
 

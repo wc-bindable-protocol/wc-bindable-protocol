@@ -776,9 +776,10 @@ describe("vector 14: teardown — a cleanup callback that throws does not abort 
     expect(unbindThrew).toBe(false);
     // The two listeners after the failing one were torn down all the same.
     expect(removedCount).toBe(2);
-    // Registration order, minus the one whose removal failed.
+    // Every event but the one whose removal failed. Compared as a set: the
+    // order in which the cleanups run is not specified.
     const failing = attempted[0];
-    expect(removedEventNames).toEqual(["t:a", "t:b", "t:c"].filter((type) => type !== failing));
+    expect(new Set(removedEventNames)).toEqual(new Set(["t:a", "t:b", "t:c"].filter((type) => type !== failing)));
     for (const type of removedEventNames) {
       target.dispatchEvent(new CustomEvent(type, { detail: 1 }));
     }

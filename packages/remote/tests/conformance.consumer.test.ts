@@ -8,8 +8,9 @@ import type { ClientMessage, ClientTransport, ServerMessage } from "../src/types
 import { BASELINE_CAPABILITIES, MockBrowserWebSocket, baselineSync } from "./_helpers.js";
 
 // CONFORMANCE.md vectors for the consumer-side proxy of @wc-bindable/remote:
-// 5, 6, 10, 16, 18, 23, 24, 25, 27, 28, 29, 31, 32, 34, 35, 36, 37, 46, 47, 48.
-// (Vector 44 lives in syncTimeout.test.ts.)
+// 5, 6, 10, 16, 18, 23, 24, 25, 27, 28, 29, 31, 32, 34, 35, 36, 37, 46, 47, 48,
+// 50, 51, 55, 56, 57, 58, 59. (Vector 44 lives in syncTimeout.test.ts. Vector
+// 59 has a producer half in conformance.producer.test.ts.)
 //
 // Each `describe` is one vector, written from the vector's Setup / Action /
 // Expected. None is declared with `it.fails` at present. One that is, is an
@@ -1752,10 +1753,14 @@ describe("vector 32: a malformed `update` is dropped with a warning and the chan
 
   // (c) cannot arrive as a JSON text frame — JSON has no Date, NaN or Map —
   // so it is reachable only where the proxy is handed an object in-process.
+  // A nested `undefined` is (c) too. Only a top-level one is not: it is what
+  // an absent `value` means, and is applied (vector 25).
   const notJsonValues: Array<[string, () => unknown]> = [
     ["an object holding a Date", () => ({ d: new Date() })],
     ["NaN", () => Number.NaN],
     ["a Map", () => new Map([["k", 1]])],
+    ["an object holding undefined", () => ({ a: undefined })],
+    ["an array holding undefined", () => [undefined]],
   ];
   for (const [label, makeValue] of notJsonValues) {
     it(`vector 32: (c) a present \`value\` that is not a JsonValue is dropped before the cache write — ${label} (in-process transport)`, async () => {
@@ -2693,5 +2698,334 @@ describe("vector 51: a call that waited in the pre-sync queue keeps its place in
     expect(sent.map((message) => message.type)).toEqual(["sync", "set"]);
     expect(disposeCalls).toBe(1);
     expect(thrownBy(() => proxy.set("x", 5))).toMatchObject({ code: TERMINAL_FAILURE });
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 55: the pre-sync queue is bounded, and a full queue refuses the new call", () => {
+  const declaration = declare({ inputs: ["x"], commands: ["run"] });
+  const QUEUE_FULL = "WC_BINDABLE_PRE_SYNC_QUEUE_FULL";
+
+  it("vector 55: at the bound, set throws and setWithAck / invoke return already-rejected Promises; the queued entries stay and are sent in order", async () => {
+    const { proxy, transport } = open(declaration, { maxPreSyncQueue: 2 });
+
+    const p1 = watch(proxy.setWithAckOptions("x", 1, { timeoutMs: 0 })); // queued: 1 of 2
+    proxy.set("x", 2);                                                    // queued: 2 of 2
+
+    const thrown = thrownBy(() => proxy.set("x", 3));
+    const p3 = await onReturn(proxy.setWithAck("x", 3));
+    const p4 = await onReturn(proxy.invoke("run"));
+
+    // At the bound.
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown).toMatchObject({ code: QUEUE_FULL });
+    expect(p3.state).toBe("rejected");
+    expect(p3.error).toMatchObject({ code: QUEUE_FULL });
+    expect(p4.state).toBe("rejected");
+    expect(p4.error).toMatchObject({ code: QUEUE_FULL });
+    // Nothing was evicted or rejected to make room, and nothing was sent.
+    expect(p1.state).toBe("pending");
+    expect(transport.outboundMessages()).toEqual([{ type: "sync" }]);
+
+    // The sync response: the two queued entries, in caller order, and nothing for the refused calls.
+    transport.emitInbound(syncResponse(declaration));
+    await flush();
+    const outbound = transport.outboundMessages().slice(1);
+    expect(outbound).toHaveLength(2);
+    expect(outbound[0]).toMatchObject({ type: "set", name: "x", value: 1 });
+    expect(typeof (outbound[0] as SetMessage).id).toBe("string");
+    expect(outbound[1]).toEqual({ type: "set", name: "x", value: 2 });
+    expect(p1.state).toBe("pending");
+
+    // The bound is on the queue: after the replay a call is sent.
+    expect(thrownBy(() => proxy.set("x", 4))).toBeUndefined();
+    expect(transport.outboundMessages().at(-1)).toEqual({ type: "set", name: "x", value: 4 });
+  });
+
+  it("vector 55: the default bound is 1 024 entries", async () => {
+    const { proxy, transport } = open(declaration);
+
+    for (let i = 0; i < 1024; i++) proxy.set("x", i);
+
+    expect(thrownBy(() => proxy.set("x", 1024))).toMatchObject({ code: QUEUE_FULL });
+    const refused = await onReturn(proxy.invoke("run"));
+    expect(refused.state).toBe("rejected");
+    expect(refused.error).toMatchObject({ code: QUEUE_FULL });
+    expect(transport.outboundMessages()).toEqual([{ type: "sync" }]);
+
+    transport.emitInbound(syncResponse(declaration));
+    await flush();
+    expect(sets(transport).map((m) => m.value)).toEqual(Array.from({ length: 1024 }, (_, i) => i));
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 56: setWithAck / invoke on an undeclared name reject through the Promise, and nothing is sent", () => {
+  const declaration = declare({ properties: ["v"], inputs: ["x"], commands: ["run"] });
+  const UNDECLARED_INPUT = "WC_BINDABLE_UNDECLARED_INPUT";
+  const UNDECLARED_COMMAND = "WC_BINDABLE_UNDECLARED_COMMAND";
+
+  const calls = (proxy: RemoteCoreProxy): Array<[string, () => Promise<unknown>, string]> => [
+    ["setWithAck(\"nope\")", () => proxy.setWithAck("nope", 1), UNDECLARED_INPUT],
+    ["setWithAckOptions(\"nope\")", () => proxy.setWithAckOptions("nope", 1, { timeoutMs: 0 }), UNDECLARED_INPUT],
+    ["invoke(\"nope\")", () => proxy.invoke("nope"), UNDECLARED_COMMAND],
+    ["invokeWithOptions(\"nope\")", () => proxy.invokeWithOptions("nope", [], { timeoutMs: 0 }), UNDECLARED_COMMAND],
+    ["setWithAck of an output", () => proxy.setWithAck("v", 1), UNDECLARED_INPUT],
+    ["setWithAck of a command", () => proxy.setWithAck("run", 1), UNDECLARED_INPUT],
+    ["invoke of an input", () => proxy.invoke("x"), UNDECLARED_COMMAND],
+  ];
+
+  it.each([
+    ["before the sync response", false],
+    ["on the Active proxy", true],
+  ])("vector 56: %s — no throw, an already-rejected Promise with the registry code, no wire message", async (_label, synced) => {
+    const { proxy, transport } = open(declaration);
+    if (synced) {
+      transport.emitInbound(syncResponse(declaration));
+      await flush();
+    }
+    const before = transport.outboundMessages();
+
+    for (const [label, call, code] of calls(proxy)) {
+      let returned: unknown;
+      expect(thrownBy(() => { returned = call(); }), label).toBeUndefined();
+      expect(returned, label).toBeInstanceOf(Promise);
+      const outcome = await onReturn(returned as Promise<unknown>);
+      expect(outcome.state, label).toBe("rejected");
+      expect(outcome.error, label).toBeInstanceOf(Error);
+      expect(outcome.error, label).toMatchObject({ code });
+    }
+    expect(transport.outboundMessages()).toEqual(before);
+
+    // Not queued either: the sync response replays nothing for them.
+    if (!synced) {
+      transport.emitInbound(syncResponse(declaration));
+      await flush();
+      expect(transport.outboundMessages()).toEqual([{ type: "sync" }]);
+    }
+  });
+
+  it("control: set() on an undeclared name throws synchronously with the same code", () => {
+    const { proxy } = open(declaration);
+    expect(thrownBy(() => proxy.set("nope", 1))).toMatchObject({ code: UNDECLARED_INPUT });
+    expect(thrownBy(() => proxy.set("v", 1))).toMatchObject({ code: UNDECLARED_INPUT });
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 57: calls reach the transport in the order they were made, whichever method made them", () => {
+  const declaration = declare({ properties: ["v"], inputs: ["a", "b", "c"], commands: ["run"] });
+  /** `type name value-or-args id?` — enough to compare order. */
+  const shape = (m: ClientMessage) =>
+    m.type === "sync" ? "sync"
+      : m.type === "set" ? `set ${m.name}=${JSON.stringify(m.value)}${m.id !== undefined ? " +id" : ""}`
+        : `cmd ${m.name}${JSON.stringify(m.args)}`;
+
+  it("vector 57: on the Active proxy, five calls through five methods are five messages in caller order", async () => {
+    const { proxy, transport } = open(declaration);
+    transport.emitInbound(syncResponse(declaration));
+    await flush();
+
+    // No await between the calls.
+    watch(proxy.setWithAck("a", 1));
+    watch(proxy.invoke("run", "first"));
+    proxy.set("b", 2);
+    watch(proxy.setWithAckOptions("c", 3, { timeoutMs: 0 }));
+    watch(proxy.invokeWithOptions("run", ["second"], { timeoutMs: 0 }));
+    await flush();
+
+    expect(transport.outboundMessages().map(shape)).toEqual([
+      "sync",
+      "set a=1 +id",
+      "cmd run[\"first\"]",
+      "set b=2",
+      "set c=3 +id",
+      "cmd run[\"second\"]",
+    ]);
+  });
+
+  it("vector 57: across the sync response — queued calls, a call from a bind() callback, and a call made afterwards keep caller order", async () => {
+    const { proxy, transport } = open(declaration);
+
+    watch(proxy.setWithAck("a", 1));                // before the response
+    watch(proxy.invoke("run", "queued"));           // before the response
+    bind(proxy, () => { watch(proxy.setWithAck("b", 2)); }); // called while the response is processed
+    transport.emitInbound(syncResponse(declaration, { v: "initial" }));
+    watch(proxy.setWithAck("c", 3));                // after the response
+    await flush();
+
+    expect(transport.outboundMessages().map(shape)).toEqual([
+      "sync",
+      "set a=1 +id",
+      "cmd run[\"queued\"]",
+      "set b=2 +id",
+      "set c=3 +id",
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 58: a signal that is already aborted rejects the call at once, and nothing is sent", () => {
+  const declaration = declare({ inputs: ["x"], commands: ["run"] });
+  const ABORTED = "WC_BINDABLE_ABORTED";
+
+  const calls = (proxy: RemoteCoreProxy, signal: AbortSignal): Array<() => Promise<unknown>> => [
+    () => proxy.setWithAckOptions("x", 1, { signal }),
+    () => proxy.invokeWithOptions("run", [], { signal }),
+  ];
+
+  it("vector 58: on the Active proxy — an already-rejected Promise built by the proxy, no wire message, the proxy still usable", async () => {
+    const { proxy, transport } = open(declaration);
+    transport.emitInbound(syncResponse(declaration));
+    await flush();
+    const controller = new AbortController();
+    controller.abort();
+    const before = transport.outboundMessages();
+
+    for (const call of calls(proxy, controller.signal)) {
+      let returned: unknown;
+      expect(thrownBy(() => { returned = call(); })).toBeUndefined();
+      const outcome = await onReturn(returned as Promise<unknown>);
+      expect(outcome.state).toBe("rejected");
+      expect(outcome.error).toBeInstanceOf(Error);
+      expect(outcome.error).toMatchObject({ code: ABORTED, name: "AbortError" });
+      // Built by the proxy: never the signal's reason itself (a DOMException whose legacy `code` is 20).
+      expect(outcome.error).not.toBe(controller.signal.reason);
+      // SHOULD: the reason is the rejection's cause.
+      expect(outcome.error!.cause).toBe(controller.signal.reason);
+    }
+    expect(transport.outboundMessages()).toEqual(before);
+
+    // A call without the signal goes out and settles.
+    const next = watch(proxy.setWithAck("x", 2));
+    const sent = sets(transport).at(-1)!;
+    expect(sent).toMatchObject({ type: "set", name: "x", value: 2 });
+    transport.emitInbound({ type: "return", id: sent.id });
+    await flush();
+    expect(next.state).toBe("resolved");
+  });
+
+  it("vector 58: before the sync response — rejected at the call, not queued", async () => {
+    const { proxy, transport } = open(declaration);
+    const controller = new AbortController();
+    controller.abort();
+    const queued = watch(proxy.invokeWithOptions("run", [], { timeoutMs: 0 })); // no signal: queued
+
+    for (const call of calls(proxy, controller.signal)) {
+      const outcome = await onReturn(call());
+      expect(outcome.state).toBe("rejected");
+      expect(outcome.error).toMatchObject({ code: ABORTED, name: "AbortError" });
+    }
+    expect(queued.state).toBe("pending");
+
+    transport.emitInbound(syncResponse(declaration));
+    await flush();
+    // Only the call made without the signal was replayed.
+    expect(transport.outboundMessages().slice(1)).toEqual([
+      expect.objectContaining({ type: "cmd", name: "run" }),
+    ]);
+  });
+
+  it("vector 58: a reason passed to abort() is the cause, not the rejection, and its own `code` is not the rejection's", async () => {
+    const { proxy, transport } = open(declaration);
+    transport.emitInbound(syncResponse(declaration));
+    await flush();
+    const reason = Object.assign(new Error("user navigated away"), { code: "MYAPP_NAVIGATION" });
+    const controller = new AbortController();
+    controller.abort(reason);
+
+    const outcome = await onReturn(proxy.invokeWithOptions("run", [], { signal: controller.signal }));
+
+    expect(outcome.state).toBe("rejected");
+    expect(outcome.error).not.toBe(reason);
+    expect(outcome.error).toMatchObject({ code: ABORTED, name: "AbortError" });
+    expect(outcome.error!.cause).toBe(reason);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 59: an unknown field on a wire envelope is ignored, and the envelope is processed (consumer side)", () => {
+  const declaration = declare({ properties: ["v"], inputs: ["x"], commands: ["run"] });
+  const fingerprint = { protocol: "wc-bindable", version: 1, properties: ["v"], inputs: ["x"], commands: ["run"] };
+
+  for (const [harnessLabel, makeHarness] of [
+    ["in-process transport", recordingTransport],
+    ["bundled WebSocketClientTransport", webSocketTransport],
+  ] as Array<[string, () => Harness]>) {
+    it(`vector 59: sync, update, return and throw with unknown fields are processed as if the fields were absent (${harnessLabel})`, async () => {
+      const harness = makeHarness();
+      const log = recordingLogger();
+      const proxy = createRemoteCoreProxy(declaration, harness.client, { logger: log.logger });
+      const { calls } = observe(proxy);
+      const acked = watch(proxy.setWithAck("x", 1));
+      const invoked = watch(proxy.invoke("run"));
+
+      // `sync`: an unknown top-level field, an unknown capability, an unknown fingerprint field.
+      harness.emitInbound({
+        type: "sync",
+        values: { v: 1 },
+        future: { any: "thing" },
+        capabilities: { setAck: true, undefinedProperties: true, getterFailures: true, future: true },
+        declarationFingerprint: { ...fingerprint, future: [] },
+      });
+      await flush();
+
+      // Accepted: the value is delivered, the queued calls are sent, and the
+      // unknown fingerprint field is not a mismatch.
+      expect(calls).toEqual([["v", 1]]);
+      expect(read(proxy, "v")).toBe(1);
+      expect(harness.disposed).toBe(false);
+      expect(log.warns).toEqual([]);
+      expect(log.errors).toEqual([]);
+      const [set] = sets(harness);
+      const [cmd] = cmds(harness);
+      expect(set).toMatchObject({ type: "set", name: "x", value: 1 });
+      expect(cmd).toMatchObject({ type: "cmd", name: "run" });
+
+      // `update`.
+      harness.emitInbound({ type: "update", name: "v", value: 2, future: 1 });
+      await flush();
+      expect(calls.at(-1)).toEqual(["v", 2]);
+
+      // `return`.
+      harness.emitInbound({ type: "return", id: set.id, future: 1 });
+      await flush();
+      expect(acked).toMatchObject({ state: "resolved", value: undefined });
+
+      // `throw`, with an unknown field on the envelope and one on `error`.
+      harness.emitInbound({
+        type: "throw",
+        id: cmd.id,
+        future: 1,
+        error: { name: "RangeError", message: "boom", code: "WC_BINDABLE_REMOTE_THROW", severity: "high" },
+      });
+      await flush();
+      expect(invoked.state).toBe("rejected");
+      expect(invoked.error).toBeInstanceOf(Error);
+      expect(invoked.error).toMatchObject({ name: "RangeError", message: "boom", code: "WC_BINDABLE_REMOTE_THROW" });
+
+      // Nothing was sent in answer to an unknown field, and the channel is intact.
+      expect(harness.outboundMessages()).toHaveLength(3); // sync request, set, cmd
+      expect(harness.disposed).toBe(false);
+      expect(log.warns).toEqual([]);
+      expect(log.errors).toEqual([]);
+    });
+  }
+
+  it("control: a key inside a payload is data, not an envelope field — it reaches bind() intact", async () => {
+    const { proxy, transport } = open(declaration);
+    const { calls } = observe(proxy);
+    transport.emitInbound(syncResponse(declaration));
+    await flush();
+
+    transport.emitInbound({ type: "update", name: "v", value: { future: 1, type: "sync" } });
+    await flush();
+
+    expect(calls.at(-1)).toEqual(["v", { future: 1, type: "sync" }]);
   });
 });
