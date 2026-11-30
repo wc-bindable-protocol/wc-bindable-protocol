@@ -1,6 +1,6 @@
 # Unreleased
 
-Changes since v0.12.0. The release commit sets the version and the package
+Changes since v0.12.1. The release commit sets the version and the package
 table.
 
 ## Spec & conformance
@@ -32,6 +32,72 @@ table.
   is released as: all are stable, except that the `/v2` entry point of
   `@wc-bindable/qwik` is experimental, and `@wc-bindable/composite` implements
   tiers T1 and T2 of the profile and not T3.
+
+---
+
+# v0.12.1
+
+Re-release of 0.12.0. **Use 0.12.1, not 0.12.0.**
+
+The 0.12.0 packages on npm were published from a checkout of an unreleased
+working branch instead of the release commit, so they do not contain what
+the v0.12.0 notes below describe. 0.12.1 does: it is the code of the v0.12.0
+release, unchanged, with the version raised. 0.12.0 is deprecated on npm.
+
+- **Upgrading from 0.11.x:** read the v0.12.0 section below. 0.12.1 adds
+  nothing to it.
+- **If you installed 0.12.0:** it carried changes that are planned for
+  0.13.0, and 0.12.1 takes them back out. They return in 0.13.0, with their
+  release notes.
+
+| Package | 0.12.0 as published | 0.12.1 |
+|---|---|---|
+| `@wc-bindable/core` | `SUPPORTED_PROTOCOL_VERSION` removed | Present again, as the deprecated alias of `MIN_COMPATIBLE_VERSION`. |
+| `@wc-bindable/remote` | `invokeWithOptions(name, options, ...args)`, `preSyncBehavior` and `RemoteInvokeOptions` removed. `maxPendingInvocations`, `maxPreOpenQueue` and `maxSyncUpdateBuffer` have finite defaults; `maxPendingCalls` and `maxBufferedBytes` are new; received values are depth-limited; message handling is hardened against malformed input. | As the v0.12.0 notes describe: the removed APIs are back, those limits are unlimited unless set, the new options do not exist. The hardening is in 0.13.0. |
+| `@wc-bindable/angular` | Built with the Angular compiler | Built with `tsc`, as in every earlier release: an Angular application that imports `WcBindableDirective` does not compile. Fixed in 0.13.0. |
+| `@wc-bindable/composite` | The `CompositeInstance` type | Not there. |
+| Every package | `engines.node >=22`; peer ranges `alpinejs >=3.11.0`, `preact >=10.5.0`, `vue >=3.2.13`, `mithril >=2.0.1` | No `engines` field; the peer ranges of 0.11 (`alpinejs >=3`, `preact >=10`, `vue >=3`, `mithril >=2`). |
+
+## Tooling
+
+- **A package refuses to be published unless the checkout is the release.**
+  Every package's `prepublishOnly` runs `scripts/check-publish.mjs`. It
+  requires HEAD to be the commit the tag `v<version>` points to, a clean
+  working tree, and a root `npm run build` made at that commit (recorded in
+  `.build-stamp.json` by `scripts/stamp-build.mjs`, the last step of the
+  root build). This is what would have stopped 0.12.0.
+- **`node scripts/check-release.mjs <version> --published` checks where each
+  package was published from.** Besides the version, it compares the
+  `gitHead` npm recorded for each package with the local tag, and it asks
+  the registry past npm's cache.
+- The release checklist (`.claude/skills/release/SKILL.md`) has the
+  operator publish from their own checkout of the tag, and a recovery path
+  for a release published from the wrong tree.
+
+## Packages
+
+| Package | Version |
+|---------|---------|
+| `@wc-bindable/core` | 0.12.1 |
+| `@wc-bindable/react` | 0.12.1 |
+| `@wc-bindable/vue` | 0.12.1 |
+| `@wc-bindable/angular` | 0.12.1 |
+| `@wc-bindable/svelte` | 0.12.1 |
+| `@wc-bindable/alpine` | 0.12.1 |
+| `@wc-bindable/lit` | 0.12.1 |
+| `@wc-bindable/marko` | 0.12.1 |
+| `@wc-bindable/mithril` | 0.12.1 |
+| `@wc-bindable/preact` | 0.12.1 |
+| `@wc-bindable/qwik` | 0.12.1 |
+| `@wc-bindable/riot` | 0.12.1 |
+| `@wc-bindable/solid` | 0.12.1 |
+| `@wc-bindable/stencil` | 0.12.1 |
+| `@wc-bindable/vanjs` | 0.12.1 |
+| `@wc-bindable/mobx` | 0.12.1 |
+| `@wc-bindable/rxjs` | 0.12.1 |
+| `@wc-bindable/signals` | 0.12.1 |
+| `@wc-bindable/composite` | 0.12.1 |
+| `@wc-bindable/remote` | 0.12.1 |
 
 ---
 
