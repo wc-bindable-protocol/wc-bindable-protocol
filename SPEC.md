@@ -205,7 +205,7 @@ When declaring inputs for a Shell (HTMLElement), the optional `attribute` field 
 | `inputs`     | `array`  | ❌       | List of input property descriptors (see [SPEC-extensions.md](SPEC-extensions.md)) |
 | `commands`   | `array`  | ❌       | List of command descriptors (see [SPEC-extensions.md](SPEC-extensions.md)) |
 
-Adapters **MUST** ignore unknown top-level fields. Future versions of this specification may add new optional root keys; older adapters that do not recognize them must still bind successfully to `properties`.
+Adapters **MUST** ignore unknown top-level fields. Future versions of this specification may add new optional root keys; older adapters that do not recognize them **MUST** still bind successfully to `properties`.
 
 > **`version` is NOT a compatibility upper bound.** A reader seeing `version: 2` on a declaration MAY reasonably assume a v1 adapter will reject it — that is a SemVer-shaped intuition, not the wc-bindable contract. Every adapter under the `"wc-bindable"` protocol identifier MUST accept **every integer `version >= 1`**, regardless of when the adapter was built. The `version` field exists to flag the presence of newer optional fields (which adapters MUST ignore if unrecognized), NOT to gate acceptance. Breaking changes to the binding contract live in a **new `protocol` identifier**, never in a version bump — see [§ Versioning](#versioning) for the full rule and the rationale.
 

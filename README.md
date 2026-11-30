@@ -164,7 +164,7 @@ This protocol intentionally does **not** cover:
 
 ## Packages
 
-All 20 packages below are published on npm at the same lockstep version, and each has its own test suite that runs as part of the workspace `npm test`. Until 1.0 every package is pre-1.0: its API is stable within a `0.x.y` line, per the [release notes](RELEASE_NOTES.md). They reach 1.0 together, and the **Stability** column says what each is released as then. *Stable* means the package's public API and behavior change only in a new major version; *experimental* means that part may still change in a minor one. For the specification itself, see [SPEC-extensions.md § Stability at 1.0](SPEC-extensions.md#stability-at-10).
+Every package below is published on npm at the same lockstep version, and each has its own test suite that runs as part of the workspace `npm test`. Until 1.0 every package is pre-1.0: its API is stable within a `0.x.y` line, per the [release notes](RELEASE_NOTES.md). They reach 1.0 together, and the **Stability** column says what each is released as then. *Stable* means the package's public API and behavior change only in a new major version; *experimental* means that part may still change in a minor one. For the specification itself, see [SPEC-extensions.md § Stability at 1.0](SPEC-extensions.md#stability-at-10).
 
 | Package | Description | Stability |
 |---|---|---|
@@ -253,6 +253,8 @@ unbind();
 
 ### React
 
+`<my-input>` is the element from the snippet above. It does not have to be defined before this component renders: the adapter binds when the definition arrives.
+
 ```tsx
 import { useWcBindable } from "@wc-bindable/react";
 
@@ -333,6 +335,8 @@ The `examples/` directory contains working demos that verify the protocol across
 | [React — Fetch](examples/react/fetch/) | Fetch bound via `useWcBindable` hook |
 | [Vue — Counter](examples/vue/counter/) | Counter bound via `useWcBindable` composable |
 | [Vue — Fetch](examples/vue/fetch/) | Fetch bound via `useWcBindable` composable |
+
+Every other adapter has the same demos under `examples/<framework>/` — a counter, a fetch and a Lit to-do list — and `examples/index.html` links them all. `examples/node/` runs a Core without a browser.
 
 ### Running the examples
 

@@ -601,6 +601,7 @@ export class RemoteShellProxy {
     // handler, so dispose() sets this flag and we drop every subsequent
     // inbound message. This prevents late-arriving or reused-transport
     // messages from mutating the Core or invoking commands after teardown.
+    // Ignored without a log entry: § Producer-side shell lifecycle, Disposed.
     if (this._disposed) return;
     try {
       this._dispatch(msg);
@@ -707,26 +708,24 @@ export class RemoteShellProxy {
       return;
     }
     const context = `input ${label}`;
-    if (!this._allowedInputs.has(name)) {
-      this._rejectInbound(
-        id,
-        createRemoteShellProxyError(`Input ${label} is not declared in wcBindable.inputs`, "WC_BINDABLE_UNDECLARED_INPUT"),
-        context,
-        `ignored set for undeclared input ${label}`,
-      );
-      return;
-    }
-    // Reserved names are rejected while building _allowedInputs, so this
-    // should be unreachable for normal declarations. Keep the guard at the
-    // assignment boundary as defense in depth in case a malformed message,
-    // mutated declaration, or JS-level private-field escape bypasses the
-    // constructor-time validation.
+    // A reserved name cannot be declared, so it would also fail the check
+    // below. It is reported as what it is: the registry has a code for it,
+    // the sign that a consumer got past its own construction-time check.
     if (isReservedRemoteName(name)) {
       this._rejectInbound(
         id,
         createRemoteShellProxyError(`Input ${label} is reserved and cannot be assigned remotely`, "WC_BINDABLE_RESERVED_NAME"),
         context,
         `ignored set for reserved input ${label}`,
+      );
+      return;
+    }
+    if (!this._allowedInputs.has(name)) {
+      this._rejectInbound(
+        id,
+        createRemoteShellProxyError(`Input ${label} is not declared in wcBindable.inputs`, "WC_BINDABLE_UNDECLARED_INPUT"),
+        context,
+        `ignored set for undeclared input ${label}`,
       );
       return;
     }
@@ -804,6 +803,15 @@ export class RemoteShellProxy {
       return;
     }
     const context = `command ${label}`;
+    // See `_handleSet`.
+    if (isReservedRemoteName(name)) {
+      this._safeSend({
+        type: "throw",
+        id,
+        error: createRemoteShellProxyError(`Command ${label} is reserved and cannot be invoked remotely`, "WC_BINDABLE_RESERVED_NAME"),
+      }, `throw response for ${context}`);
+      return;
+    }
     if (!this._allowedCommands.has(name)) {
       this._safeSend({
         type: "throw",

@@ -1400,7 +1400,8 @@ describe("RemoteCoreProxy", () => {
     secondHandler!({ type: "return", id: requestId, value: "fresh" });
 
     await expect(freshInvoke).resolves.toBe("fresh");
-    expect(warnSpy).not.toHaveBeenCalled();
+    // The late return is dropped and logged; nothing else is.
+    expect(warnSpy.mock.calls).toEqual([["RemoteCoreProxy: dropped a message from a transport that is no longer in use"]]);
 
     warnSpy.mockRestore();
   });
@@ -1651,14 +1652,10 @@ describe("RemoteCoreProxy", () => {
       handler!({ type: "throw", id: "missing", error: "boom" });
     }).not.toThrow();
 
-    expect(warnSpy).toHaveBeenNthCalledWith(
-      1,
-      'RemoteCoreProxy: received return for unknown request id "missing"',
-    );
-    expect(warnSpy).toHaveBeenNthCalledWith(
-      2,
-      'RemoteCoreProxy: received throw for unknown request id "missing"',
-    );
+    // Not by position: a proxy of an earlier test may still log a message
+    // that reaches it late.
+    expect(warnSpy).toHaveBeenCalledWith('RemoteCoreProxy: received return for unknown request id "missing"');
+    expect(warnSpy).toHaveBeenCalledWith('RemoteCoreProxy: received throw for unknown request id "missing"');
 
     warnSpy.mockRestore();
   });

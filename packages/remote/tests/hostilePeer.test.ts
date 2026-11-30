@@ -645,6 +645,88 @@ describe("WebSocketServerTransport: a peer that breaks the framing or does not r
   });
 });
 
+describe("WebSocketServerTransport with a shell: a malformed call that carries an id is answered", () => {
+  function connected() {
+    const socket = emitterSocket();
+    const logger = recordingLogger();
+    const core = new Core();
+    new RemoteShellProxy(core, new WebSocketServerTransport(socket, { logger }), { logger });
+    const replies = () => socket.sent.map((frame) => JSON.parse(frame) as { type: string; id?: string; error?: { code: string } });
+    return { socket, core, replies };
+  }
+
+  it.each([
+    ["a cmd whose name is not a string", { type: "cmd", id: "m1", name: 7, args: [] }, "WC_BINDABLE_PROTOCOL_ERROR"],
+    ["a cmd whose args are not an array", { type: "cmd", id: "m2", name: "run", args: "nope" }, "WC_BINDABLE_PROTOCOL_ERROR"],
+    ["a cmd without args", { type: "cmd", id: "m3", name: "run" }, "WC_BINDABLE_PROTOCOL_ERROR"],
+    ["a set whose name is not a string", { type: "set", id: "m4", name: null, value: 1 }, "WC_BINDABLE_PROTOCOL_ERROR"],
+    ["a set without a value", { type: "set", id: "m5", name: "x" }, "WC_BINDABLE_PROTOCOL_ERROR"],
+    ["a cmd with a reserved name", { type: "cmd", id: "m6", name: "constructor", args: [] }, "WC_BINDABLE_RESERVED_NAME"],
+    ["a set with a reserved name", { type: "set", id: "m7", name: "__proto__", value: 1 }, "WC_BINDABLE_RESERVED_NAME"],
+    ["a cmd with an undeclared name", { type: "cmd", id: "m8", name: "nope", args: [] }, "WC_BINDABLE_UNDECLARED_COMMAND"],
+  ] as Array<[string, Record<string, unknown>, string]>)("%s gets a throw instead of a timeout", (_label, message, code) => {
+    const { socket, core, replies } = connected();
+
+    socket.emit("message", JSON.stringify(message));
+
+    expect(replies()).toEqual([expect.objectContaining({ type: "throw", id: message.id, error: expect.objectContaining({ code }) })]);
+    expect(core.ran).toBe(0);
+    expect(core.applied).toEqual([]);
+  });
+
+  it("the same messages without an id are dropped: there is nobody to answer", () => {
+    const { socket, core, replies } = connected();
+
+    socket.emit("message", JSON.stringify({ type: "set", name: null, value: 1 }));
+    socket.emit("message", JSON.stringify({ type: "set", name: "__proto__", value: 1 }));
+    socket.emit("message", JSON.stringify({ type: "cmd", name: "run", args: [] }));
+
+    expect(replies()).toEqual([]);
+    expect(core.ran).toBe(0);
+    expect(core.applied).toEqual([]);
+  });
+});
+
+describe("WebSocketServerTransport: a listener that cannot be removed is not added twice", () => {
+  it("re-registering after dispose() on a socket without off() keeps one listener", () => {
+    const listeners: Array<(data: unknown) => void> = [];
+    const socket = {
+      send: vi.fn(),
+      on(type: string, listener: (data: unknown) => void) {
+        if (type === "message") listeners.push(listener);
+      },
+    };
+    const transport = new WebSocketServerTransport(socket, { logger: recordingLogger() });
+    transport.onMessage(vi.fn());
+    transport.dispose();
+    const received = vi.fn();
+    transport.onMessage(received);
+
+    expect(listeners).toHaveLength(1);
+    listeners[0](JSON.stringify({ type: "sync" }));
+    expect(received).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("RemoteCoreProxy: a message after dispose()", () => {
+  it("is dropped and logged, and settles nothing", async () => {
+    const { proxy, deliver, sync, logger, lastId } = consumer();
+    sync();
+    const pending = caught(proxy.invoke("run"));
+    const id = lastId();
+    proxy.dispose();
+    expect(await pending).toMatchObject({ code: "WC_BINDABLE_DISPOSED" });
+
+    deliver({ type: "return", id, value: "late" });
+    deliver({ type: "update", name: "value", value: "late" });
+
+    expect(lines(logger.warn)).toEqual([
+      "RemoteCoreProxy: dropped a message that arrived after dispose()",
+      "RemoteCoreProxy: dropped a message that arrived after dispose()",
+    ]);
+  });
+});
+
 describe("WebSocketClientTransport: bounds", () => {
   it("holds 1 024 messages before the socket opens by default, and accepts Infinity", () => {
     const connecting = () => new MockBrowserWebSocket(WebSocket.CONNECTING) as unknown as WebSocket;

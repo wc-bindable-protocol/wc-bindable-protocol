@@ -135,6 +135,22 @@ export function isClientMessage(value: unknown): value is ClientMessage {
   }
 }
 
+/**
+ * Whether a client message that fails {@link isClientMessage} can still be
+ * answered: a `set` or a `cmd` that carries a non-empty string `id`. The
+ * producer-side shell MUST answer such a message with a `throw`
+ * (SPEC-extensions.md § Design invariants, invariant 3), so a transport hands
+ * it on instead of dropping it. The shell validates every field itself.
+ */
+export function isAnswerableClientMessage(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    (value.type === "set" || value.type === "cmd") &&
+    typeof value.id === "string" &&
+    value.id.length > 0
+  );
+}
+
 export function isServerMessage(value: unknown): value is ServerMessage {
   if (!isRecord(value) || typeof value.type !== "string") {
     return false;

@@ -1145,8 +1145,19 @@ export class RemoteCoreProxy extends EventTarget {
     this._peerWarnings.reset();
 
     transport.onMessage((msg) => {
-      /* v8 ignore next -- stale transport callbacks after reconnect are ignored defensively */
-      if (generation !== this._transportGeneration) return;
+      // A message from a transport the proxy no longer uses — it was
+      // replaced, it failed, or the proxy was disposed — settles nothing
+      // and changes nothing. It is dropped, and logged (§ Consumer-side
+      // malformed message handling, the late-envelope rows; CONFORMANCE.md
+      // vector 27).
+      if (generation !== this._transportGeneration) {
+        this._peerWarnings.warn(
+          this._disposedError
+            ? "RemoteCoreProxy: dropped a message that arrived after dispose()"
+            : "RemoteCoreProxy: dropped a message from a transport that is no longer in use",
+        );
+        return;
+      }
       this._handleMessage(msg);
     });
     transport.onClose?.(() => {
@@ -1204,8 +1215,13 @@ export class RemoteCoreProxy extends EventTarget {
   }
 
   private _handleMessage(msg: ServerMessage): void {
-    /* v8 ignore next -- late messages after dispose are intentionally ignored */
-    if (this._disposedError) return;
+    // A message that arrives after dispose() settles nothing: every call
+    // was rejected by dispose(). It is dropped, and logged (§ AckOptions,
+    // late envelopes; CONFORMANCE.md vector 27).
+    if (this._disposedError) {
+      this._peerWarnings.warn("RemoteCoreProxy: dropped a message that arrived after dispose()");
+      return;
+    }
     try {
       this._dispatch(msg);
     } catch (error) {
