@@ -12,6 +12,7 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "composite": true,
+    "stripInternal": true,
     "lib": ["ES2020", "DOM"],
     "paths": {
       "@wc-bindable/core": ["../core/src/index.ts"]

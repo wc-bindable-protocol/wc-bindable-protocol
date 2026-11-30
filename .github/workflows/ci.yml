@@ -34,6 +34,10 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - run: npm test
       - run: npm run build
+      # What callers can import, compared with the report in api/. One Node
+      # version is enough: the emitted .d.ts does not depend on it.
+      - if: ${{ matrix.node == 22 }}
+        run: node scripts/check-api.mjs
 
   conformance-map:
     name: Conformance vectors have tests

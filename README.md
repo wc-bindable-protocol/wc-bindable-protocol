@@ -252,6 +252,37 @@ Every other adapter follows the same pattern (`useWcBindable` / `createWcBindabl
 | [@wc-bindable/rxjs](packages/rxjs/README.md) | `createWcBindable()` exposing `binder.subjects.<name>` (BehaviorSubject per property) |
 | [@wc-bindable/signals](packages/signals/README.md) | `createWcBindable()` exposing `binder.signals.<name>` (TC39 Signals via `signal-polyfill`) |
 
+### What every adapter does, and where they differ
+
+Every adapter does the same three things, and that is the contract a 1.0 adapter keeps:
+
+1. It calls `bind()` from `@wc-bindable/core` on the element, by default with a `syncOn` that includes `"define"`, so an element whose definition arrives later still binds.
+2. It hands every update to the framework in the framework's own idiom.
+3. It unbinds when the framework tears the binding down.
+
+What the idiom is differs, on purpose. An adapter is a few dozen lines that fit one framework; giving all of them the same three features would mean inventing APIs that their frameworks do not have a place for.
+
+| Adapter | The latest value of each property, as state | Every update, as a call | The bound element |
+|---|---|---|---|
+| React, Preact | `values`, second item of `useWcBindable()` | `onUpdate` option | third item of `useWcBindable()` |
+| Vue | `values` (reactive) | `onUpdate` option | `ref.value` |
+| Qwik | `values` (store) | — | `ref.value` |
+| Solid | `values()` from `createWcBindable()` | the `wcBindable` directive with a callback | your own `ref` |
+| Lit, Stencil | `controller.values` | — | the target you gave the controller |
+| Alpine | written into `x-data` | — | `$el` |
+| Mithril, Riot | `values` from `createWcBindable()` | `wcBindable(el, onUpdate)` | the element you pass |
+| MobX, RxJS, TC39 Signals, VanJS | `state` / `subjects` / `signals` / `states` from `createWcBindable()` | `wcBindable(el, onUpdate)` | the element you pass |
+| Angular | — | `(wcBindableChange)` output | a template reference variable |
+| Svelte | — | `onUpdate` in `use:wcBindable` | `bind:this` |
+| Marko | — | `wcBindable(el, onUpdate)` | the element you pass |
+
+Two things follow from the table.
+
+- **State keeps the latest value; a call sees every update.** Two events in a row, or the same value twice, can reach a render as one change. An output whose events are occurrences — a message, a completed request — wants the call. Where an adapter has no call column, use `bind()` from core for such an output.
+- **Where an adapter has no state column, you keep the state**, in the framework's usual way, from the call.
+
+Calling a command or assigning an input is not the adapter's job in any of them: it is done on the element (see [Non-goals](#non-goals)).
+
 ## Examples
 
 The `examples/` directory contains working demos that verify the protocol across environments:

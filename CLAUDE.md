@@ -92,6 +92,10 @@ All adapters call `bind()` from core and translate updates into their reactivity
 
 Sibling repos (e.g. `csbc-dev`) consume `@wc-bindable/remote` but are intentionally **not referenced** from this repo's docs. Keep wc-bindable neutral about its consumers — relationship docs belong on the consumer side.
 
+### Public API reports
+
+[api/](api/) holds one report per package, `api/<package>.api.md`: everything a caller can import from each entry point, with its declaration, generated from the built `.d.ts`. `node scripts/check-api.mjs` runs in CI after the build and fails when a package's public API differs from its report. A change that is meant to alter the API regenerates the report in the same commit (`npm run build && node scripts/check-api.mjs --update`), so that the alteration is reviewed as one. Something that should not be public is kept out of the types — `@internal` with `stripInternal` in `@wc-bindable/remote` — and not listed in the report. The four members of `RemoteCoreProxy` that its Proxy handler calls (`_hasDeclaredProperty` and the like) are internal in that sense.
+
 ### Conformance vectors
 
 Every vector in [CONFORMANCE.md](CONFORMANCE.md) is named in the title of a test: `vector 23` for the numbered vectors, `AP1` for the applier profile, `C12` for the composition profile. A title that carries a vector id is a claim that the test implements that vector's Setup → Action → Expected, so do not put an id on a test that only touches the same area.
