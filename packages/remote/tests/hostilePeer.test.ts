@@ -3,7 +3,9 @@ import { createRemoteCoreProxy, PENDING_LIMIT_ERROR_CODE } from "../src/RemoteCo
 import { MAX_ID_LENGTH, RemoteShellProxy, SHELL_PENDING_LIMIT_ERROR_CODE } from "../src/RemoteShellProxy.js";
 import { describePeerValue, PEER_WARNING_BUDGET } from "../src/logger.js";
 import type { ClientMessage, ClientTransport, ServerMessage, ServerTransport } from "../src/types.js";
-import { baselineSync, flush } from "./_helpers.js";
+import { WebSocketClientTransport } from "../src/transport/WebSocketClientTransport.js";
+import { WebSocketServerTransport } from "../src/transport/WebSocketServerTransport.js";
+import { baselineSync, flush, MockBrowserWebSocket } from "./_helpers.js";
 
 // What a peer can send that is valid JSON and still not a message this side
 // expects. The threat model is SPEC-extensions.md § Threat model: a hostile
@@ -464,5 +466,168 @@ describe("RemoteCoreProxy: what a producer can write into the log", () => {
 
     const line = lines(logger.warn).find((entry) => entry.includes("fingerprint mismatch"))!;
     expect(line.length).toBeLessThan(2000);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The bundled WebSocket transports
+// ---------------------------------------------------------------------------
+
+/** A socket in the style of the `ws` library: an EventEmitter that reports `bufferedAmount`. */
+function emitterSocket() {
+  const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  const socket = {
+    bufferedAmount: 0,
+    sent: [] as string[],
+    terminate: vi.fn(),
+    send(data: string) { socket.sent.push(data); },
+    on(type: string, listener: (...args: unknown[]) => void) {
+      listeners.set(type, [...(listeners.get(type) ?? []), listener]);
+    },
+    off(type: string, listener: (...args: unknown[]) => void) {
+      listeners.set(type, (listeners.get(type) ?? []).filter((entry) => entry !== listener));
+    },
+    emit(type: string, ...args: unknown[]) {
+      const registered = listeners.get(type) ?? [];
+      // What an EventEmitter does with an `error` nobody listens for.
+      if (type === "error" && registered.length === 0) throw args[0];
+      for (const listener of registered) listener(...args);
+    },
+  };
+  return socket;
+}
+
+describe("WebSocketServerTransport: a peer that breaks the framing or does not read", () => {
+  it("leaves the socket with an error listener after dispose, so a later frame error is not an uncaught exception", () => {
+    const socket = emitterSocket();
+    const logger = recordingLogger();
+    const instance = new RemoteShellProxy(new Core(), new WebSocketServerTransport(socket, { logger }), { logger });
+
+    instance.dispose();
+
+    expect(() => socket.emit("error", new Error("Invalid WebSocket frame: MASK must be set"))).not.toThrow();
+  });
+
+  it("closes the connection when the send buffer passes maxBufferedBytes, and reports the close", () => {
+    const socket = emitterSocket();
+    const logger = recordingLogger();
+    const transport = new WebSocketServerTransport(socket, { logger, maxBufferedBytes: 1000 });
+    const closed = vi.fn();
+    transport.onClose(closed);
+
+    socket.bufferedAmount = 1000;
+    transport.send({ type: "update", name: "value", value: 1 });
+    expect(closed).not.toHaveBeenCalled();
+
+    socket.bufferedAmount = 1001;
+    transport.send({ type: "update", name: "value", value: 2 });
+
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(socket.terminate).toHaveBeenCalledTimes(1);
+    expect(lines(logger.error)[0]).toMatch(/1001 bytes are waiting to be sent.*maxBufferedBytes=1000/);
+    // Nothing more is handed to a connection that has been given up.
+    transport.send({ type: "update", name: "value", value: 3 });
+    expect(socket.sent).toHaveLength(2);
+  });
+
+  it("falls back to close() on a socket without terminate(), and ignores a socket without bufferedAmount", () => {
+    const close = vi.fn();
+    const withClose = { bufferedAmount: 10, send: vi.fn(), on: vi.fn(), close };
+    new WebSocketServerTransport(withClose, { logger: recordingLogger(), maxBufferedBytes: 5 }).send({ type: "update", name: "v", value: 1 });
+    expect(close).toHaveBeenCalledWith(1013, "send buffer limit exceeded");
+
+    const plain = { send: vi.fn(), on: vi.fn() };
+    const transport = new WebSocketServerTransport(plain, { logger: recordingLogger(), maxBufferedBytes: 5 });
+    for (let i = 0; i < 3; i++) transport.send({ type: "update", name: "v", value: i });
+    expect(plain.send).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])("rejects maxBufferedBytes %s, and accepts Infinity", (maxBufferedBytes) => {
+    expect(() => new WebSocketServerTransport(emitterSocket(), { maxBufferedBytes })).toThrow(/maxBufferedBytes must be a positive integer/);
+    expect(() => new WebSocketServerTransport(emitterSocket(), { maxBufferedBytes: Number.POSITIVE_INFINITY })).not.toThrow();
+  });
+
+  it("drops a frame it cannot size: an array of fragments is not converted with String()", () => {
+    const socket = emitterSocket();
+    const logger = recordingLogger();
+    const transport = new WebSocketServerTransport(socket, { logger, maxFrameBytes: 64 });
+    const received = vi.fn();
+    transport.onMessage(received);
+    const frame = JSON.stringify({ type: "set", name: "x", value: "A".repeat(1000) });
+
+    socket.emit("message", [Buffer.from(frame)]);
+
+    expect(received).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a byte order mark whichever type the bytes arrive as", () => {
+    const socket = emitterSocket();
+    const transport = new WebSocketServerTransport(socket, { logger: recordingLogger() });
+    const received = vi.fn();
+    transport.onMessage(received);
+    const bytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify({ type: "sync" }))]);
+
+    socket.emit("message", bytes);
+    socket.emit("message", new Uint8Array(bytes));
+    socket.emit("message", bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    expect(received).not.toHaveBeenCalled();
+
+    // The same frame without the mark is a message.
+    socket.emit("message", new Uint8Array(bytes.subarray(3)));
+    expect(received).toHaveBeenCalledWith({ type: "sync" });
+  });
+
+  it("writes the first warnings a peer causes with bad frames and then says that it stops", () => {
+    const socket = emitterSocket();
+    const logger = recordingLogger();
+    const transport = new WebSocketServerTransport(socket, { logger });
+    transport.onMessage(vi.fn());
+
+    for (let i = 0; i < PEER_WARNING_BUDGET + 30; i++) socket.emit("message", "{}");
+
+    expect(logger.warn).toHaveBeenCalledTimes(PEER_WARNING_BUDGET + 1);
+  });
+});
+
+describe("WebSocketClientTransport: bounds", () => {
+  it("holds 1 024 messages before the socket opens by default, and accepts Infinity", () => {
+    const connecting = () => new MockBrowserWebSocket(WebSocket.CONNECTING) as unknown as WebSocket;
+    const transport = new WebSocketClientTransport(connecting());
+    for (let i = 0; i < 1024; i++) transport.send({ type: "set", name: "x", value: i });
+    expect(() => transport.send({ type: "set", name: "x", value: 1024 })).toThrow(/maxPreOpenQueue=1024/);
+
+    const unlimited = new WebSocketClientTransport(connecting(), { maxPreOpenQueue: Number.POSITIVE_INFINITY });
+    expect(() => { for (let i = 0; i < 2000; i++) unlimited.send({ type: "set", name: "x", value: i }); }).not.toThrow();
+  });
+
+  it("closes the connection when the send buffer passes maxBufferedBytes, and reports the close", () => {
+    const ws = new MockBrowserWebSocket(WebSocket.OPEN) as unknown as WebSocket & { bufferedAmount: number; close: ReturnType<typeof vi.fn> };
+    ws.close = vi.fn();
+    const logger = recordingLogger();
+    const transport = new WebSocketClientTransport(ws, { logger, maxBufferedBytes: 100 });
+    const closed = vi.fn();
+    transport.onClose(closed);
+
+    ws.bufferedAmount = 100;
+    transport.send({ type: "set", name: "x", value: 1 });
+    expect(closed).not.toHaveBeenCalled();
+
+    ws.bufferedAmount = 101;
+    transport.send({ type: "set", name: "x", value: 2 });
+
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(ws.close).toHaveBeenCalledWith(1013, "send buffer limit exceeded");
+    expect(() => transport.send({ type: "set", name: "x", value: 3 })).toThrow(/connection is closed/);
+    expect(lines(logger.error)[0]).toMatch(/101 bytes are waiting to be sent/);
+  });
+
+  it("leaves an EventEmitter-style socket with an error listener after dispose", () => {
+    const on = vi.fn();
+    const ws = Object.assign(new MockBrowserWebSocket(WebSocket.OPEN), { on }) as unknown as WebSocket;
+
+    new WebSocketClientTransport(ws).dispose();
+
+    expect(on).toHaveBeenCalledWith("error", expect.any(Function));
   });
 });

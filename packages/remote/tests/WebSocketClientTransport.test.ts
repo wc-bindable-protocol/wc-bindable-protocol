@@ -126,7 +126,7 @@ describe("WebSocketClientTransport", () => {
     expect(ws.listenerCount("error")).toBe(1);
   });
 
-  it("parses non-string message payloads via String(data)", () => {
+  it("drops a message payload that is not text, without converting it with String()", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
     const transport = new WebSocketClientTransport(ws as unknown as WebSocket);
     const onMessage = vi.fn();
@@ -138,7 +138,8 @@ describe("WebSocketClientTransport", () => {
       },
     });
 
-    expect(onMessage).toHaveBeenCalledWith({ type: "sync", values: { value: 2 } });
+    // A payload like this has no size `maxFrameBytes` could have checked.
+    expect(onMessage).not.toHaveBeenCalled();
   });
 
   it("replaces the previous onMessage handler when called again", () => {

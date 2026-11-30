@@ -1,12 +1,13 @@
 import type { ServerTransport, ServerMessage, ClientMessage } from "../types.js";
 import { isClientMessage } from "./messageValidation.js";
-import { type Logger, resolveLogger } from "../logger.js";
-
+import { type Logger, PeerWarnings, resolveLogger } from "../logger.js";
 function decodeUtf8Bytes(bytes: Uint8Array): string {
   if (typeof TextDecoder !== "undefined") {
-    return new TextDecoder().decode(bytes);
+    // ignoreBOM keeps a byte order mark in the text. A frame that starts with
+    // one is not valid JSON (§ Wire framing and encoding), and the parser
+    // below is what rejects it — as it does for a Buffer.
+    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
   }
-
   if (typeof Buffer !== "undefined") {
     return Buffer.from(bytes).toString("utf8");
   }
@@ -14,7 +15,8 @@ function decodeUtf8Bytes(bytes: Uint8Array): string {
   return String(bytes);
 }
 
-function toJsonText(data: unknown): string {
+/** The frame as text, or `null` for a payload that is neither text nor bytes. */
+function toJsonText(data: unknown): string | null {
   if (typeof data === "string") {
     return data;
   }
@@ -32,10 +34,11 @@ function toJsonText(data: unknown): string {
       return decodeUtf8Bytes(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
     }
   }
-
-  return String(data);
+  // Anything else — an array of fragments, a Blob — has no size this
+  // transport can check and is not converted with String(), which would
+  // let it past `maxFrameBytes`.
+  return null;
 }
-
 /**
  * MUST-level default per SPEC-extensions.md § Wire framing and encoding rule 3
  * — every conformant proxy / shell MUST enforce a maximum decoded envelope
@@ -55,6 +58,23 @@ function normalizeFrameBytesLimit(value: number | undefined): number {
   }
   return value;
 }
+
+/** Sixteen frames of the default size. */
+const DEFAULT_MAX_BUFFERED_BYTES = 16 * 1_048_576;
+
+function normalizeBufferedBytesLimit(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_MAX_BUFFERED_BYTES;
+  if (value === Number.POSITIVE_INFINITY) return value;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    throw new Error(
+      "WebSocketServerTransport: maxBufferedBytes must be a positive integer, Infinity or omitted",
+    );
+  }
+  return value;
+}
+
+/** Stays on a socket after `dispose()`: see there. */
+const ignoreSocketError = (): void => {};
 
 function frameByteLength(data: unknown): number {
   if (typeof data === "string") {
@@ -83,9 +103,17 @@ function frameByteLength(data: unknown): number {
 
 function parseClientMessage(
   data: unknown,
-  logger: Logger,
+  logger: PeerWarnings,
   maxFrameBytes: number,
 ): ClientMessage | null {
+  const text = toJsonText(data);
+  if (text === null) {
+    logger.warn(
+      "WebSocketServerTransport: ignoring invalid client message",
+      new Error("the payload is neither text nor bytes; expected a text JSON frame"),
+    );
+    return null;
+  }
   // Enforce maxFrameBytes BEFORE invoking JSON.parse so the parser itself is
   // bounded (per SPEC-extensions.md § Wire framing and encoding rule 3 MUST).
   // Oversized inbound frames are dropped with a warn-log; the transport
@@ -105,8 +133,7 @@ function parseClientMessage(
     }
   }
   try {
-    const message = JSON.parse(toJsonText(data));
-
+    const message = JSON.parse(text);
     if (!isClientMessage(message)) {
       throw new Error("invalid client message shape");
     }
@@ -147,8 +174,12 @@ export interface WebSocketLike {
   off?(type: "message", listener: (data: unknown) => void): void;
   off?(type: "close", listener: () => void): void;
   off?(type: "error", listener: () => void): void;
+  /** Bytes queued for sending and not yet handed to the network, where the socket reports it. */
+  readonly bufferedAmount?: number;
+  /** Ends the connection at once (the `ws` library). Preferred over `close` for a peer that is not reading. */
+  terminate?(): void;
+  close?(code?: number, reason?: string): void;
 }
-
 /**
  * ServerTransport implementation using a WebSocket-like object.
  *
@@ -179,13 +210,25 @@ export interface WebSocketServerTransportOptions {
    */
   maxFrameBytes?: number;
   /**
+   * How many bytes may wait in the socket's send buffer. When
+   * `bufferedAmount` passes it after a send, the peer is not reading what it
+   * is sent: the transport reports a close and tears the socket down, so the
+   * buffer cannot grow for as long as the peer likes. Closing is the only
+   * safe reaction, because a message must not be dropped while the
+   * connection stays up (SPEC-extensions.md § Transport adapter contract,
+   * invariant 8). Defaults to 16 MiB. A positive integer, or `Infinity` to
+   * disable. Has no effect on a socket that does not expose `bufferedAmount`.
+   */
+  maxBufferedBytes?: number;
+  /**
    * Logger used for diagnostic output (invalid client frames, oversized
    * inbound frames). Defaults to `console.warn`. Inject a structured
-   * logger in production.
+   * logger in production. Warnings caused by what the peer sends are
+   * counted: the first 32 on a connection are written, then one line says
+   * that the rest are not.
    */
   logger?: Logger;
 }
-
 export class WebSocketServerTransport implements ServerTransport {
   private _ws: WebSocketLike;
   // WebSocketLike does not require a removeEventListener/off method, so we
@@ -201,20 +244,26 @@ export class WebSocketServerTransport implements ServerTransport {
   private _closeFired = false;
   private _closeListener: (() => void) | null = null;
   private _logger: Logger;
+  private _peerWarnings: PeerWarnings;
   private _maxFrameBytes: number;
-
+  private _maxBufferedBytes: number;
+  /** Set once the transport has given up on a peer that does not read. */
+  private _overflowed = false;
+  private _errorSinkAttached = false;
+  private _reportClose: () => void;
   constructor(ws: WebSocketLike, options: WebSocketServerTransportOptions = {}) {
     this._ws = ws;
     this._logger = resolveLogger(options.logger);
+    this._peerWarnings = new PeerWarnings(this._logger, "WebSocketServerTransport");
     this._maxFrameBytes = normalizeFrameBytesLimit(options.maxFrameBytes);
-
+    this._maxBufferedBytes = normalizeBufferedBytesLimit(options.maxBufferedBytes);
     const guard = () => {
       if (this._closeFired) return;
       this._closeFired = true;
       this._closeHandler?.();
     };
     this._closeListener = guard;
-
+    this._reportClose = guard;
     if (this._ws.addEventListener) {
       this._ws.addEventListener("close", this._closeListener);
       this._ws.addEventListener("error", this._closeListener);
@@ -225,16 +274,37 @@ export class WebSocketServerTransport implements ServerTransport {
   }
 
   send(message: ServerMessage): void {
+    // The connection has been given up: the close is reported, and what is
+    // sent now has nowhere to go.
+    if (this._overflowed) return;
     this._ws.send(JSON.stringify(message));
+    const buffered = this._ws.bufferedAmount;
+    if (typeof buffered !== "number" || buffered <= this._maxBufferedBytes) return;
+    // The peer is not reading. Dropping a message while the connection stays
+    // up is not allowed (§ Transport adapter contract, invariant 8), and
+    // buffering without a bound is what the peer wants. Report a close and
+    // end the connection.
+    this._overflowed = true;
+    this._logger.error(
+      `WebSocketServerTransport: ${buffered} bytes are waiting to be sent, more than maxBufferedBytes=${this._maxBufferedBytes}; ` +
+        "the peer is not reading. Closing the connection.",
+    );
+    const ws = this._ws;
+    this._reportClose();
+    try {
+      if (typeof ws.terminate === "function") ws.terminate();
+      else ws.close?.(1013, "send buffer limit exceeded");
+    } catch (error) {
+      this._logger.error("WebSocketServerTransport: closing the connection failed:", error);
+    }
   }
-
   onMessage(handler: (message: ClientMessage) => void): void {
     this._messageHandler = handler;
     if (this._messageListenerAttached) return;
 
     const dispatch = (data: unknown) => {
       if (!this._messageHandler) return;
-      const msg = parseClientMessage(data, this._logger, this._maxFrameBytes);
+      const msg = parseClientMessage(data, this._peerWarnings, this._maxFrameBytes);
       if (!msg) return;
       this._messageHandler(msg);
     };
@@ -276,7 +346,17 @@ export class WebSocketServerTransport implements ServerTransport {
       this._ws.off("close", this._closeListener);
       this._ws.off("error", this._closeListener);
     }
-
+    // The socket belongs to the application, and it can outlive this
+    // transport: `dispose()` does not close it. An EventEmitter-style socket
+    // (the `ws` library) raises an `error` with no listener as an uncaught
+    // exception, and the listener removed above was the only one this
+    // transport knows of. A peer that breaks the framing after the shell has
+    // been disposed would otherwise end the process. Leave a listener that
+    // does nothing; the application's own listeners are not affected.
+    if (!this._errorSinkAttached && this._ws.on) {
+      this._errorSinkAttached = true;
+      this._ws.on("error", ignoreSocketError);
+    }
     this._messageHandler = null;
     this._messageListenerAttached = false;
     this._messageEventListener = null;

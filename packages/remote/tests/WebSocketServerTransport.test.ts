@@ -16,7 +16,7 @@ describe("WebSocketServerTransport", () => {
     expect(onMessage).toHaveBeenCalledWith({ type: "sync" });
   });
 
-  it("parses non-string addEventListener payloads via String(data)", () => {
+  it("drops an addEventListener payload that is neither text nor bytes", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
     const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]);
     const onMessage = vi.fn();
@@ -28,7 +28,8 @@ describe("WebSocketServerTransport", () => {
       },
     });
 
-    expect(onMessage).toHaveBeenCalledWith({ type: "sync" });
+    // Not converted with String(): that would have no size `maxFrameBytes` could check.
+    expect(onMessage).not.toHaveBeenCalled();
   });
 
   it("falls back to EventEmitter style on(message)", () => {
@@ -51,7 +52,7 @@ describe("WebSocketServerTransport", () => {
     expect(onMessage).toHaveBeenCalledWith({ type: "set", name: "url", value: "/api" });
   });
 
-  it("parses non-string EventEmitter payloads via String(data)", () => {
+  it("drops an EventEmitter payload that is neither text nor bytes", () => {
     const listeners: Array<(data: unknown) => void> = [];
     const ws = {
       send: vi.fn(),
@@ -68,7 +69,8 @@ describe("WebSocketServerTransport", () => {
       toString: () => JSON.stringify({ type: "sync" }),
     });
 
-    expect(onMessage).toHaveBeenCalledWith({ type: "sync" });
+    // Not converted with String(): that would have no size `maxFrameBytes` could check.
+    expect(onMessage).not.toHaveBeenCalled();
   });
 
   it("parses Buffer payloads from EventEmitter-style sockets", () => {
@@ -165,7 +167,7 @@ describe("WebSocketServerTransport", () => {
     warnSpy.mockRestore();
   });
 
-  it("falls back to String(data) when ArrayBuffer is unavailable", () => {
+  it("drops a payload that is neither text nor bytes when ArrayBuffer is unavailable", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
     const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]);
     const onMessage = vi.fn();
@@ -183,7 +185,8 @@ describe("WebSocketServerTransport", () => {
       (globalThis as { ArrayBuffer?: typeof ArrayBuffer }).ArrayBuffer = originalArrayBuffer;
     }
 
-    expect(onMessage).toHaveBeenCalledWith({ type: "sync" });
+    // Not converted with String(): that would have no size `maxFrameBytes` could check.
+    expect(onMessage).not.toHaveBeenCalled();
   });
 
   it("ignores parsed client messages with invalid shape", () => {
@@ -436,11 +439,22 @@ describe("WebSocketServerTransport", () => {
     expect(listeners.get("close") ?? []).toHaveLength(1);
     expect(listeners.get("error") ?? []).toHaveLength(1);
 
+    const ours = listeners.get("error")![0];
     transport.dispose();
 
     expect(listeners.get("message") ?? []).toHaveLength(0);
     expect(listeners.get("close") ?? []).toHaveLength(0);
-    expect(listeners.get("error") ?? []).toHaveLength(0);
+    // The transport's own listener is gone. One that does nothing stays: an
+    // EventEmitter raises an `error` with no listener as an uncaught
+    // exception, and `dispose()` does not close the socket.
+    const left = listeners.get("error") ?? [];
+    expect(left).toHaveLength(1);
+    expect(left[0]).not.toBe(ours);
+    expect(() => left[0](new Error("frame error after dispose"))).not.toThrow();
+
+    // Disposing again does not add another.
+    transport.dispose();
+    expect(listeners.get("error") ?? []).toHaveLength(1);
   });
 
   it("notifies close handlers when falling back to EventEmitter style", () => {
