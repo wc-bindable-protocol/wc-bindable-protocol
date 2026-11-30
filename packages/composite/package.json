@@ -1,6 +1,6 @@
 {
   "name": "@wc-bindable/composite",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "Composition profile for wc-bindable — expose many wc-bindable targets as one (Extension 4)",
   "type": "module",
   "main": "dist/index.js",
@@ -25,10 +25,11 @@
     "test": "vitest run tests",
     "test:watch": "vitest tests",
     "test:coverage": "vitest run tests --coverage --coverage.include=src/**/*.ts --coverage.exclude=src/index.ts --coverage.exclude=src/types.ts",
-    "test:integration": "playwright test"
+    "test:integration": "playwright test",
+    "prepublishOnly": "node ../../scripts/check-publish.mjs"
   },
   "dependencies": {
-    "@wc-bindable/core": "^0.12.0"
+    "@wc-bindable/core": "^0.12.1"
   },
   "peerDependencies": {
     "lit": ">=2.0.0"

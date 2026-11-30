@@ -66,7 +66,7 @@ The package is built with the Angular compiler in partial compilation mode (the 
 
 The application is the usage example above. The test builds it from the packed package, checks the package's `.d.ts` with the application (`skipLibCheck: false`, `strictTemplates`), and binds an element whose definition arrives after the application has started. It runs in CI with the other integration suites: `npm run test:integration --workspace @wc-bindable/angular`.
 
-Up to 0.12.0 the package was built with plain `tsc`, and an application that imported `WcBindableDirective` did not compile (`NG2012`). Use 0.13.0 or later.
+Up to 0.12.1 the package was built with plain `tsc`, and an application that imported `WcBindableDirective` did not compile (`NG2012`). Use 0.13.0 or later.
 
 ## Late-defined elements
 
