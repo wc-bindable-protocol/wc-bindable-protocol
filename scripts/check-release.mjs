@@ -5,11 +5,16 @@
  *
  *   node scripts/check-release.mjs                     lockstep only: what CI runs on every pull request
  *   node scripts/check-release.mjs 0.12.0              before publishing: is this tree the release of 0.12.0?
- *   node scripts/check-release.mjs 0.12.0 --published  after publishing: is every package there at 0.12.0?
+ *   node scripts/check-release.mjs 0.12.0 --published  after publishing: is every package there at 0.12.0,
+ *                                                      published from the tag v0.12.0?
  *
  * The first two read files and nothing else. `--published` asks the npm
  * registry for each public package name, and is the gate for pushing the
  * tag: a tag must not announce a version that is not completely published.
+ * It also compares each package's `gitHead` — the commit npm records at
+ * publish time — with the local tag `v<version>`, so a release published
+ * from another checkout is caught. 0.12.0 was: the version was there, and the
+ * code was an unreleased branch's.
  *
  * The release checklist is .claude/skills/release/SKILL.md.
  */
@@ -160,16 +165,31 @@ if (version !== null && changelogHeadings.includes("Unreleased")) {
 
 // --- The registry, after the operator has published -----------------------------------
 if (published && problems.length === 0) {
+  const tagged = spawnSync("git", ["rev-parse", "-q", "--verify", `refs/tags/v${version}^{commit}`], { cwd: root, encoding: "utf8" });
+  const tagCommit = tagged.status === 0 ? tagged.stdout.trim() : null;
+  if (tagCommit === null) {
+    problem(`there is no local tag v${version} to compare the published gitHead with`);
+  }
   for (const name of [...names].sort()) {
-    const result = spawnSync("npm", ["view", `${name}@${version}`, "version"], {
+    // --prefer-online: a packument npm cached before the publish says the version does not exist.
+    const result = spawnSync("npm", ["view", `${name}@${version}`, "version", "gitHead", "--json", "--prefer-online"], {
       cwd: root,
       encoding: "utf8",
       // npm is a .cmd on Windows; the arguments are package names from disk and the checked version.
       shell: true,
     });
-    const found = (result.stdout ?? "").trim();
-    if (result.status !== 0 || found !== version) {
-      problem(`${name}@${version} is not on the registry${found ? ` (found "${found}")` : ""}`);
+    let found = null;
+    try {
+      found = JSON.parse(result.stdout || "null");
+    } catch {
+      found = null;
+    }
+    if (result.status !== 0 || found === null || found.version !== version) {
+      problem(`${name}@${version} is not on the registry`);
+    } else if (tagCommit !== null && found.gitHead !== tagCommit) {
+      problem(
+        `${name}@${version} was published from ${found.gitHead ? String(found.gitHead).slice(0, 7) : "no git commit"}, not from the tag v${version} (${tagCommit.slice(0, 7)})`,
+      );
     }
   }
 }
@@ -180,7 +200,7 @@ if (problems.length > 0) {
 }
 
 if (published) {
-  console.log(`${names.size} packages are on the registry at ${version}. The tag v${version} can be pushed.`);
+  console.log(`${names.size} packages are on the registry at ${version}, published from the tag v${version}. The tag can be pushed.`);
 } else if (version !== null) {
   console.log(`The tree is a consistent release of ${version}: ${names.size} packages, the lockfile and RELEASE_NOTES.md agree.`);
 } else {
