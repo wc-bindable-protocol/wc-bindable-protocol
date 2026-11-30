@@ -101,7 +101,8 @@ test("vector 33: a throw in the deferred initial sync is an uncaught error, afte
     const realRemove = target.removeEventListener.bind(target);
     target.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions) => {
       removed.push(type);
-      realRemove(type, listener, options);
+      // HTMLElement narrows EventTarget's signature and does not take null.
+      realRemove(type, listener as EventListenerOrEventListenerObject, options);
     }) as typeof target.removeEventListener;
     let disconnects = 0;
     const realDisconnect = MutationObserver.prototype.disconnect;
