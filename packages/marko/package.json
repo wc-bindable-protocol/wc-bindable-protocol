@@ -21,7 +21,8 @@
     "dev": "tsc --watch",
     "test": "vitest run tests",
     "test:watch": "vitest tests",
-    "test:integration": "vitest run --config vitest.integration.config.ts integration"
+    "test:integration": "vitest run --config vitest.integration.config.ts integration",
+    "prepublishOnly": "node ../../scripts/check-publish.mjs"
   },
   "dependencies": {
     "@wc-bindable/core": "^0.12.0"

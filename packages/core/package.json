@@ -19,7 +19,8 @@
   "scripts": {
     "build": "tsc",
     "dev": "tsc --watch",
-    "test:integration": "playwright test"
+    "test:integration": "playwright test",
+    "prepublishOnly": "node ../../scripts/check-publish.mjs"
   },
   "repository": {
     "type": "git",
