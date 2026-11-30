@@ -3,6 +3,7 @@
  * describes, and reports what its peer and its Core can observe, in the
  * shape the reference model reports it.
  */
+import { unprintable } from "./fcConfig.js";
 import { RemoteShellProxy } from "../../src/index.js";
 import type { ClientMessage, ServerMessage, ServerTransport } from "../../src/index.js";
 import { badValue } from "./consumerHarness.js";
@@ -58,9 +59,9 @@ function buildClientMessage(message: ClientSpec): unknown {
       const envelope: Record<string, unknown> = { type: message.t, name: message.name };
       if (message.id.k === "id") envelope.id = message.id.id;
       if (message.id.k === "empty") envelope.id = "";
-      if (message.id.k === "nonString") envelope.id = 7;
+      if (message.id.k === "nonString") envelope.id = unprintable();
       if (message.fault === "undeclared") envelope.name = "nope";
-      if (message.fault === "nameNotString") envelope.name = 7;
+      if (message.fault === "nameNotString") envelope.name = unprintable();
       if (message.fault === "nameMissing") delete envelope.name;
       if (message.t === "set") {
         envelope.value = message.value;

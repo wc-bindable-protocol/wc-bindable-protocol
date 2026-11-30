@@ -3,6 +3,68 @@
 Changes since v0.12.0. The release commit sets the version and the package
 table.
 
+## Security: `@wc-bindable/remote` reviewed against its threat model
+
+The package was reviewed as a whole against the threat model of
+SPEC-extensions.md, for a hostile consumer and for a hostile producer
+([#65](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/65)). Two of the findings let one peer end the process of the
+other side. **Upgrade if a `RemoteShellProxy` of yours faces peers you do not
+control.**
+
+| Finding | Who could do it | Fixed by |
+|---|---|---|
+| **One message ends the process.** A `set` or `cmd` whose `name` is an object that cannot be converted to a string (`{"toString":1}` is valid JSON) made the shell throw out of its message handler; a `return` or `throw` with such an `id` did the same to the proxy. Under a socket library that is an uncaught exception. | Any peer, through a transport that runs `JSON.parse` and does not check the shape. The bundled WebSocket transports dropped these frames first. | The handlers check a message before they format any part of it, read each field once, and catch what is left. |
+| **One frame after `dispose()` ends the process.** A transport's `dispose()` removed the only `error` listener it had put on the socket and left the socket open. On the `ws` library an `error` without a listener is an uncaught exception. | A peer that breaks the WebSocket framing after the application has disposed the shell and before the socket is closed, for example between `shell.dispose()` and the end of the closing handshake. | `dispose()` leaves a listener that does nothing. The socket is still the application's to close. |
+| The shell kept the `id` of every unanswered call, without a limit on their number or their length. | A peer that keeps a slow command busy. | `maxPendingCalls` (default 1 024): a call beyond it is answered at once with a `throw`, code `WCB_REMOTE_SHELL_PENDING_LIMIT`. An `id` longer than 256 characters is malformed. |
+| A peer-supplied `name` or `id` went into the log as it was: a megabyte line, a forged line after a newline, a terminal escape sequence. Each bad frame cost a warning with a stack trace, without a limit. | Any peer. | Peer-supplied strings are quoted, cut to 64 characters and escaped. Each transport lifetime gets 32 warnings caused by the peer, then one line that says the rest are not logged. |
+| A received value could be nested as deep as the validator's own stack allowed, which is thousands of levels. The application was then handed a value that `JSON.stringify` and `structuredClone` refuse. | Any peer. | `maxDepth` (256) applies to received values too. |
+| Nothing bounded the bytes waiting to be sent to a peer that does not read. Each `sync` request, 15 bytes, is answered with the whole state: against a Core that holds 100 KB, a thousand of them queue 100 MB. | A consumer that sends and does not read. | `maxBufferedBytes` (default 16 MiB) on both transports: past it, the transport reports a close and ends the connection. |
+| `maxFrameBytes` did not apply to a payload that was neither text nor bytes, such as the array the `ws` library delivers with `binaryType = "fragments"`. It was converted with `String()` and parsed. | A consumer, on a server configured that way. | Such a payload is refused. |
+| The reply for a return value that is not a `JsonValue` said where it failed, for example `return.user.createdAt is Date`: field and class names of a server-side object. | Any consumer that can call such a command. | The reply says that the value could not be sent. The path goes to the producer's log. |
+
+Smaller ones: a `sync` value and the `cause` of a `throw` are validated like an
+`update` value; the proxy's own `WCB_REMOTE_PENDING_LIMIT` can no longer be
+sent by a producer; a message of an unknown `type` is logged by the shell and
+the proxy, as the spec asks, and not only by the bundled transports; a byte
+order mark is rejected for `ArrayBuffer` payloads as it was for a `Buffer`.
+
+What the review accepted, and why, is in the README of the package under
+"What the package does on its own": every connected peer receives every
+property, the per-node `JsonValue` limits stay with the application, and a
+transport has to hand over plain data.
+
+## Breaking: limits that were unlimited have a default
+
+([#48](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/48)) Changing a default after 1.0 is a breaking change, so the ones
+that existed only to preserve older behavior are settled now. All of them are
+in one table in the README of `@wc-bindable/remote`, "Limits and their
+defaults".
+
+| Option | Was | Is |
+|---|---|---|
+| `maxPendingInvocations` (`createRemoteCoreProxy`) | no limit | 1 024 |
+| `maxPreOpenQueue` (`WebSocketClientTransport`) | no limit | 1 024 |
+| `maxSyncUpdateBuffer` (`RemoteShellProxy`) | never warns | warns once past 16 384; still not a limit |
+| `maxDepth` (proxy and shell) | 256, for values sent | 256, for values sent and received |
+| `maxPendingCalls` (`RemoteShellProxy`), new | — | 1 024 |
+| `maxBufferedBytes` (both transports), new | — | 16 MiB |
+
+Each of them accepts `Infinity` for the old behavior. Kept as they were: the
+30 s call timeout and `syncTimeoutMs`, `maxPreSyncQueue` (1 024),
+`maxFrameBytes` (1 MiB), `includeStack` and `includeCause` (`false`).
+
+| What to check | Why |
+|---|---|
+| Code that has more than 1 024 acknowledged calls waiting for a reply at once. | The next one rejects with `WCB_REMOTE_PENDING_LIMIT`. Raise `maxPendingInvocations`, or pass `Infinity`. |
+| A command that stays pending for a long time, called by one connection more than 1 024 times at once. | The shell answers the next call with `WCB_REMOTE_SHELL_PENDING_LIMIT`. Raise `maxPendingCalls`. |
+| Values nested deeper than 256 levels, in either direction. | They were refused when sent; they are now refused when received as well. Raise `maxDepth` on both sides together. |
+| A peer that is slow to read while much is sent to it. | Once 16 MiB wait in the socket's send buffer, the transport closes the connection. Raise `maxBufferedBytes` if that is expected. |
+| Code that passed `Infinity` to `maxPreOpenQueue`, `maxPendingInvocations` or `maxSyncUpdateBuffer`. | It used to throw, although the error message asked for it. It is accepted now. |
+| Code that relied on a payload object with a `toString()` being parsed by a bundled transport. | Only text and bytes are parsed. |
+| Code that reads the message of a `WC_BINDABLE_INVALID_RETURN_VALUE` rejection to find the failing path. | The path is in the producer's log. |
+| A Core that compares a received value by identity with what a same-process transport handed over. | The shell hands the Core the validated copy. |
+| Log assertions and log processing. | Names and ids in messages are quoted as before, but cut to 64 characters and escaped; after 32 warnings caused by one peer on one transport, the rest are not logged. |
+
 ## Fixed: `@wc-bindable/angular` could not be used in an Angular application
 
 **Every earlier release of `@wc-bindable/angular` fails to compile in an

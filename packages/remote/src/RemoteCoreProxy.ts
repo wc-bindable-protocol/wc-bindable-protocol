@@ -36,12 +36,13 @@ const DEFAULT_MAX_PRE_SYNC_QUEUE = 1_024;
 
 export interface RemoteCoreProxyOptions {
   /**
-   * Soft cap on pending acknowledged requests (`setWithAck` + `invoke`).
-   * When a new call would push the pending map past this count, it rejects
-   * synchronously with a bounded-capacity error instead of letting the queue
-   * grow under network stalls. Defaults to `Infinity` to preserve prior
-   * behavior; set this in production to bound memory on untrusted or slow
-   * peers.
+   * How many acknowledged calls (`setWithAck` + `invoke`) may be waiting
+   * for their reply at a time. A call that would exceed it rejects at the
+   * call site with `error.code === PENDING_LIMIT_ERROR_CODE` instead of
+   * letting the table grow while a producer is slow or silent. Each waiting
+   * call keeps its arguments until it settles, so this bounds a count and
+   * not a number of bytes. Defaults to 1 024, the default of
+   * `maxPreSyncQueue`. A positive integer, or `Infinity` for no limit.
    */
   maxPendingInvocations?: number;
   /**
@@ -82,21 +83,36 @@ export interface RemoteCoreProxyOptions {
    */
   logger?: Logger;
   /**
-   * Nesting-depth resource limit for the values this proxy SENDS — `set.value`
-   * and each `cmd.args[i]` (SPEC-extensions.md § Design invariants,
-   * invariant 3 → "Resource limits during validation"). Deeper values risk
-   * exceeding `JSON.stringify`'s stack. A deeper value is rejected with
-   * `WC_BINDABLE_INVALID_JSON_VALUE` and a message that names the resource
-   * limit. Defaults to 256. A positive integer, or `Infinity` to disable.
+   * Nesting-depth resource limit for the values this proxy sends — `set.value`
+   * and each `cmd.args[i]` — and for the ones it receives: `sync` and
+   * `update` values, `return` values and a throw's `cause`
+   * (SPEC-extensions.md § Design invariants, invariant 3 → "Resource limits
+   * during validation"). A deeper value risks exceeding `JSON.stringify`'s
+   * stack on the way out; on the way in it would hand the application a
+   * value it cannot serialize or clone. A value to send that is too deep is
+   * rejected with `WC_BINDABLE_INVALID_JSON_VALUE` and a message that names
+   * the resource limit. A received one is treated as any other value that
+   * fails validation: an `update` or a `sync` entry is dropped with a
+   * warning, a `return` rejects its call. Defaults to 256, the shell's
+   * default as well. A positive integer, or `Infinity` to disable.
    */
   maxDepth?: number;
 }
 
+/**
+ * Acknowledged calls a proxy holds unanswered by default. Equal to
+ * `DEFAULT_MAX_PRE_SYNC_QUEUE`: the replay of a full pre-sync queue has to
+ * fit, or a burst that was legal before the `sync` response would be
+ * rejected after it.
+ */
+const DEFAULT_MAX_PENDING_INVOCATIONS = 1_024;
+
 function normalizePendingLimit(value: number | undefined): number {
-  if (value === undefined) return Number.POSITIVE_INFINITY;
-  if (!Number.isFinite(value) || value < 1 || !Number.isInteger(value)) {
+  if (value === undefined) return DEFAULT_MAX_PENDING_INVOCATIONS;
+  if (value === Number.POSITIVE_INFINITY) return value;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
     throw new Error(
-      "RemoteCoreProxy: maxPendingInvocations must be a positive integer or omitted",
+      "RemoteCoreProxy: maxPendingInvocations must be a positive integer, Infinity or omitted",
     );
   }
   return value;

@@ -253,10 +253,14 @@ function serializeThrownError(error: unknown, policy: ThrowEnvelopePolicy): unkn
  */
 export interface RemoteShellProxyOptions {
   /**
-   * Soft cap on the number of `update` messages buffered while a `sync`
-   * snapshot is being built. When the buffer grows past this count, a
-   * warning is logged once per proxy instance; buffering continues so
-   * wire-level ordering is preserved. Defaults to `Infinity`.
+   * How many `update` messages may be buffered while a `sync` snapshot is
+   * being built before the shell warns. It is a diagnostic threshold, not a
+   * limit: past it a warning is logged once per shell and buffering goes on,
+   * because an update must not be dropped while the connection stays up. A
+   * remote peer cannot fill this buffer — it grows only inside one
+   * synchronous snapshot build, from a getter with a side effect or from
+   * calls replayed over a transport that delivers synchronously. Defaults to
+   * 16 384. A positive integer, or `Infinity` to never warn.
    */
   maxSyncUpdateBuffer?: number;
   /**
@@ -308,11 +312,21 @@ export interface RemoteShellProxyOptions {
   includeCause?: boolean;
 }
 
+/**
+ * Updates buffered during one snapshot build before the shell warns, by
+ * default: sixteen times the consumer's default pre-sync queue. Over a
+ * transport that delivers synchronously, a consumer's whole queue is replayed
+ * inside the shell's `send()` of the `sync` response, and the updates those
+ * calls cause land in this buffer legitimately.
+ */
+const DEFAULT_MAX_SYNC_UPDATE_BUFFER = 16_384;
+
 function normalizeSyncBufferLimit(value: number | undefined): number {
-  if (value === undefined) return Number.POSITIVE_INFINITY;
-  if (!Number.isFinite(value) || value < 1 || !Number.isInteger(value)) {
+  if (value === undefined) return DEFAULT_MAX_SYNC_UPDATE_BUFFER;
+  if (value === Number.POSITIVE_INFINITY) return value;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
     throw new Error(
-      "RemoteShellProxy: maxSyncUpdateBuffer must be a positive integer or omitted",
+      "RemoteShellProxy: maxSyncUpdateBuffer must be a positive integer, Infinity or omitted",
     );
   }
   return value;

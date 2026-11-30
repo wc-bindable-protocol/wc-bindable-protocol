@@ -54,7 +54,7 @@ const MUTANTS = [
     defect: "the shell executes a message that reuses an unanswered id",
     file: SHELL,
     test: SHELL_TEST,
-    edits: [["if (id === null || !this._unansweredIds.has(id)) return false;", "if (id === null || id !== null) return false;"]],
+    edits: [["if (!isWellFormedId(id) || !this._unansweredIds.has(id)) return false;", "if (!isWellFormedId(id) || isWellFormedId(id)) return false;"]],
   },
   {
     id: "vector-23",
@@ -75,8 +75,8 @@ const MUTANTS = [
     test: CONSUMER_TEST,
     edits: [
       [
-        '          // CONFORMANCE.md vector 24).\n          const reason = describeNonJsonValue(value, "value");',
-        "          // CONFORMANCE.md vector 24).\n          const reason = null as string | null;",
+        '          // `update`.\n          const reason = describeNonJsonValue(value, "value", this._maxDepth);',
+        "          // `update`.\n          const reason = null as string | null;",
       ],
     ],
   },
@@ -99,8 +99,8 @@ const MUTANTS = [
     test: CONSUMER_TEST,
     edits: [
       [
-        '        // (§ Update envelope value field; CONFORMANCE.md vector 25).\n        const value = Object.prototype.hasOwnProperty.call(msg, "value") ? msg.value : undefined;',
-        "        // (§ Update envelope value field; CONFORMANCE.md vector 25).\n        const value = msg.value;",
+        '        // (§ Update envelope value field; CONFORMANCE.md vector 25).\n        const value = Object.prototype.hasOwnProperty.call(envelope, "value") ? envelope.value : undefined;',
+        "        // (§ Update envelope value field; CONFORMANCE.md vector 25).\n        const value = envelope.value;",
       ],
     ],
   },
@@ -118,8 +118,8 @@ const MUTANTS = [
     test: CONSUMER_TEST,
     edits: [
       [
-        '          const reason = describeNonJsonValue(value, "value");\n          if (reason !== null) {\n            this._logger.warn(\n              `RemoteCoreProxy: dropped update for',
-        '          const reason = null as string | null;\n          if (reason !== null) {\n            this._logger.warn(\n              `RemoteCoreProxy: dropped update for',
+        '          const reason = describeNonJsonValue(value, "value", this._maxDepth);\n          if (reason !== null) {\n            this._peerWarnings.warn(\n              `RemoteCoreProxy: dropped update for',
+        '          const reason = null as string | null;\n          if (reason !== null) {\n            this._peerWarnings.warn(\n              `RemoteCoreProxy: dropped update for',
       ],
     ],
   },
@@ -191,7 +191,7 @@ const MUTANTS = [
     defect: "the shell answers a set / cmd without a string name as undeclared",
     file: SHELL,
     test: SHELL_TEST,
-    edits: [['if (typeof msg.name !== "string") {', 'if (typeof msg.name !== "string" && msg === null) {', 2]],
+    edits: [['if (typeof name !== "string") {', 'if (typeof name !== "string" && (false as boolean)) {', 2]],
   },
   {
     id: "shell-non-object",
@@ -199,9 +199,31 @@ const MUTANTS = [
     file: SHELL,
     test: SHELL_TEST,
     edits: [
+      ["    try {\n      this._dispatch(msg);\n    } catch (error) {\n      // Nothing a peer sends, and nothing a transport hands over, may throw\n      // out of this handler: under a socket library that is an uncaught\n      // exception, and one frame ends the process. The paths below are\n      // written not to throw; this is the guard for the one that was missed.\n      this._logger.error(\"RemoteShellProxy: dropped an inbound message that could not be handled:\", error);\n    }\n", "    this._dispatch(msg);\n"],
       [
-        '    if (typeof msg !== "object" || msg === null) {\n      this._logger.warn("RemoteShellProxy: ignored an inbound message that is not an object");\n      return;\n    }\n',
+        '    if (typeof msg !== "object" || msg === null) {\n      this._peerWarnings.warn("RemoteShellProxy: ignored an inbound message that is not an object");\n      return;\n    }\n',
         "",
+      ],
+    ],
+  },
+  {
+    id: "shell-unprintable-name",
+    defect: "the shell puts a name into a message before it has checked that it is a string",
+    file: SHELL,
+    test: SHELL_TEST,
+    // With the handler's guard in place the call is dropped instead of answered.
+    edits: [["    const label = describePeerValue(name);\n", '    const label = `"${name as string}"`;\n', 2]],
+  },
+  {
+    id: "consumer-handler-throws",
+    defect: "the proxy throws out of its message handler on a return whose id cannot be converted to a string",
+    file: CONSUMER,
+    test: CONSUMER_TEST,
+    edits: [
+      ["    try {\n      this._dispatch(msg);\n    } catch (error) {\n      // Nothing a peer sends, and nothing a transport hands over, may throw\n      // out of this handler. The paths below are written not to throw; this\n      // is the guard for the one that was missed.\n      this._logger.error(\"RemoteCoreProxy: an inbound message could not be handled:\", error);\n      // If it was the `sync` response, its deadline is already cancelled and\n      // the queue has not drained: nothing would ever settle the queued\n      // calls. End the channel, as for a malformed `sync`.\n      if (this._isPreSync && this._syncAnswered) {\n        this._terminate(createCodedError(\n          \"WC_BINDABLE_PROTOCOL_ERROR\",\n          \"RemoteCoreProxy: the sync response could not be processed\",\n        ));\n      }\n    }\n", "    this._dispatch(msg);\n"],
+      [
+        "          this._peerWarnings.warn(`RemoteCoreProxy: received return for unknown request id ${describePeerValue(id)}`);\n",
+        "          this._peerWarnings.warn(`RemoteCoreProxy: received return for unknown request id ${String(id)}`);\n",
       ],
     ],
   },

@@ -179,21 +179,6 @@ describe("RemoteShellProxy: bounds on what one peer can hold", () => {
   it.each([0, -1, 1.5, Number.NaN, "8"])("rejects maxPendingCalls %s at construction", (maxPendingCalls) => {
     expect(() => shell({ maxPendingCalls })).toThrow(/maxPendingCalls must be a positive integer/);
   });
-
-  it("treats an id longer than the limit as malformed: logged and dropped, never held", () => {
-    const { deliver, core, logger, sent } = shell();
-
-    deliver({ type: "cmd", id: "i".repeat(MAX_ID_LENGTH), name: "run", args: [] });
-    expect(core.ran).toBe(1);
-
-    deliver({ type: "cmd", id: "i".repeat(MAX_ID_LENGTH + 1), name: "run", args: [] });
-    deliver({ type: "set", id: "i".repeat(100_000), name: "x", value: 1 });
-
-    expect(core.ran).toBe(1);
-    expect(core.applied).toEqual([]);
-    expect(sent).toHaveLength(1);
-    expect(lines(logger.warn).filter((line) => line.includes("malformed id"))).toHaveLength(2);
-  });
 });
 
 describe("RemoteShellProxy: what a peer can write into the log, and read from a reply", () => {
@@ -466,6 +451,55 @@ describe("RemoteCoreProxy: what a producer can write into the log", () => {
 
     const line = lines(logger.warn).find((entry) => entry.includes("fingerprint mismatch"))!;
     expect(line.length).toBeLessThan(2000);
+  });
+});
+
+describe("vector 54: an `id` is at most 256 UTF-16 code units", () => {
+  it("the consumer never puts a longer id on the wire, before or after a reconnect", () => {
+    const { proxy, sync, sent, close } = consumer();
+    sync();
+    void proxy.setWithAck("x", 1).catch(() => {});
+    void proxy.invoke("run").catch(() => {});
+
+    close();
+    const afterReconnect: ClientMessage[] = [];
+    let handler: ((message: ServerMessage) => void) | null = null;
+    proxy.reconnect({ send: (message) => { afterReconnect.push(message); }, onMessage: (next) => { handler = next; } });
+    handler!(baselineSync(declaration, { value: "v" }) as ServerMessage);
+    void proxy.setWithAck("x", 2).catch(() => {});
+    void proxy.invoke("run").catch(() => {});
+
+    const ids = [...sent, ...afterReconnect].filter((message) => "id" in message).map((message) => (message as { id: unknown }).id);
+    expect(ids).toHaveLength(4);
+    for (const id of ids) {
+      expect(typeof id).toBe("string");
+      expect((id as string).length).toBeGreaterThan(0);
+      expect((id as string).length).toBeLessThanOrEqual(MAX_ID_LENGTH);
+    }
+  });
+
+  it("the producer handles an id at the limit as any other", () => {
+    const { deliver, core, sent } = shell();
+
+    deliver({ type: "cmd", id: "i".repeat(256), name: "run", args: [] });
+
+    expect(core.ran).toBe(1);
+    expect(sent).toEqual([{ type: "return", id: "i".repeat(256), value: "ok" }]);
+  });
+
+  it("the reference producer treats a longer id as malformed: the message is logged and dropped, and the Core is not touched", () => {
+    const { deliver, core, logger, sent } = shell();
+
+    deliver({ type: "cmd", id: "i".repeat(257), name: "run", args: [] });
+    deliver({ type: "set", id: "i".repeat(257), name: "x", value: 1 });
+
+    expect(core.ran).toBe(0);
+    expect(core.applied).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(lines(logger.warn)).toEqual([
+      'RemoteShellProxy: ignored cmd "run" with a malformed id',
+      'RemoteShellProxy: ignored set for input "x" with a malformed id',
+    ]);
   });
 });
 
