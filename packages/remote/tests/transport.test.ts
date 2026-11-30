@@ -127,7 +127,8 @@ describe("WebSocketClientTransport", () => {
     const handler = vi.fn();
 
     transport.onMessage(handler);
-    const msg: ServerMessage = { type: "sync", values: { value: 42 } };
+    // A transport serializes whatever it is given; this test does not need a complete response.
+    const msg = { type: "sync", values: { value: 42 } } as unknown as ServerMessage;
     fire("message", JSON.stringify(msg));
 
     expect(handler).toHaveBeenCalledWith(msg);

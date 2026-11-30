@@ -98,6 +98,24 @@ output are unchanged.
 Found while preparing the real-browser tests of the adapters
 ([#55](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/55)).
 
+## Fixed: the types of a composite element rejected what its README shows
+
+A class returned by `defineCompositeClass()`, `defineComposite()` or
+`CompositeLitElement()` was typed as an element with `dispose()` and nothing
+else. The README has a subclass read and write composed members
+(`this["ai.answer"]`, `this["ai.prompt"] = ""`) and says that a subclass
+overriding `connectedCallback` must call `super.connectedCallback()`. Under
+`strict`, neither compiled.
+
+The instance type now says what an instance carries, as the new exported type
+`CompositeInstance`: `dispose()`, the tier claim under
+`COMPOSITE_TIERS_SYMBOL`, and the composed surface by composed name, each
+member typed `unknown`. The plain element also declares `connectedCallback()`.
+Nothing changes at run time.
+
+Found by type-checking the tests, which nothing did before
+([#54](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/54)).
+
 ## The public API is written down
 
 ([#49](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/49)) `api/<package>.api.md` lists what each entry point of each
@@ -168,6 +186,22 @@ earlier release ([#46](https://github.com/wc-bindable-protocol/wc-bindable-proto
   is released as: all are stable, except that the `/v2` entry point of
   `@wc-bindable/qwik` is experimental, and `@wc-bindable/composite` implements
   tiers T1 and T2 of the profile and not T3.
+
+## Tests
+
+- **Type tests, and type-checked tests** ([#54](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/54)). Every package has
+  `tests/types.test.ts` with assertions on its public types, and
+  `npm run test:types` runs `tsc` over every package's tests; CI runs it.
+  vitest strips types, so until now a test file with type errors passed, and
+  68 such errors had accumulated. Three of them were the composite typing
+  defect above; the others were in the tests themselves.
+- **A hostile peer.** `packages/remote/tests/hostilePeer.test.ts` pins what the
+  security review closed, and the generated-sequence tests send names and ids
+  that cannot be converted to a string
+  ([#65](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/65)).
+- **The Angular adapter in a real application**, built with the Angular CLI at
+  the lowest supported Angular and at the workspace's
+  ([#55](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/55)).
 
 ---
 

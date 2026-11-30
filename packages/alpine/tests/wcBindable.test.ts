@@ -23,7 +23,7 @@ if (!customElements.get(TAG)) {
 Alpine.plugin(wcBindablePlugin);
 
 function waitFrame(): Promise<void> {
-  return new Promise((r) => requestAnimationFrame(r));
+  return new Promise((r) => requestAnimationFrame(() => r()));
 }
 
 beforeEach(() => {
@@ -101,7 +101,7 @@ describe("x-wc-bindable", () => {
     expect(document.querySelector("[data-testid='value']")!.textContent).toBe("before");
 
     // Remove with Alpine cleanup
-    Alpine.destroyTree(el);
+    Alpine.destroyTree(el as HTMLElement);
     el.remove();
 
     // Create a new element to dispatch on (old one should have listener removed)

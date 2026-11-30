@@ -499,7 +499,8 @@ describe("vector 26: transport at-most-once delivery (reference WebSocket adapte
     { type: "cmd", name: "f", id: "c-1", args: [{ k: 1 }, null] },
   ];
   const serverMessages: ServerMessage[] = [
-    { type: "sync", values: { value: 1 } },
+    // What the adapter carries, not what a producer must send: the baseline is left out.
+    { type: "sync", values: { value: 1 } } as unknown as ServerMessage,
     { type: "update", name: "value", value: 2 },
     { type: "update", name: "value", value: 2 }, // sent twice on purpose: two sends
     { type: "return", id: "c-1", value: "done" },

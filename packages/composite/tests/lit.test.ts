@@ -112,7 +112,7 @@ describe("CompositeLitElement — Lit class authoring", () => {
 
     // A composed update bridged to requestUpdate triggers another render.
     expect(renders).toBeGreaterThan(rendersAfterFirst);
-    expect((el as Record<string, unknown>)["ai.answer"]).toBe("42");
+    expect((el as unknown as Record<string, unknown>)["ai.answer"]).toBe("42");
     expect(el.shadowRoot!.querySelector("p.answer")?.textContent).toBe("42");
 
     el.remove();
@@ -167,7 +167,7 @@ describe("CompositeLitElement — Lit class authoring", () => {
     expect((el["ai.run"] as () => string)()).toBe("run:hello");
 
     // Tier claim reflects the facade.
-    const claim = (el as Record<symbol, { localFacade: boolean; extension1: boolean }>)[
+    const claim = (el as unknown as Record<symbol, { localFacade: boolean; extension1: boolean }>)[
       COMPOSITE_TIERS_SYMBOL
     ];
     expect(claim.localFacade).toBe(true);

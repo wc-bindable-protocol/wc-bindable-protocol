@@ -47,7 +47,7 @@ describe("useWcBindable onUpdate", () => {
       return h(TAG, { ref } as Record<string, unknown>);
     }
 
-    const { container } = render(h(App));
+    const { container } = render(h(App, null));
     const el = container.querySelector(TAG)!;
     updates.length = 0;
     seenByEffect.length = 0;
@@ -74,7 +74,7 @@ describe("useWcBindable onUpdate", () => {
       return h(TAG, { ref } as Record<string, unknown>);
     }
 
-    const { container } = render(h(App));
+    const { container } = render(h(App, null));
     const el = container.querySelector(TAG)!;
     updates.length = 0;
     seenByEffect.length = 0;
@@ -94,7 +94,7 @@ describe("useWcBindable onUpdate", () => {
       return h(TAG, { ref } as Record<string, unknown>);
     }
 
-    render(h(App));
+    render(h(App, null));
 
     expect(updates).toEqual([["message", "initial"], ["connected", false]]);
   });
@@ -107,7 +107,7 @@ describe("useWcBindable onUpdate", () => {
       return h(TAG, { ref } as Record<string, unknown>);
     }
 
-    const { container } = render(h(App));
+    const { container } = render(h(App, null));
     const el = container.querySelector(TAG)!;
     updates.length = 0;
 
@@ -153,13 +153,13 @@ describe("useWcBindable onUpdate", () => {
       return h(TAG, { ref, "data-message": String((values as { message?: unknown }).message) } as Record<string, unknown>);
     }
 
-    const { container, rerender } = render(h(App, {}));
+    const { container, rerender } = render(h(App, { onUpdate: undefined }));
     const el = container.querySelector(TAG)!;
 
     await act(() => { emit(el, "nobody listening"); });
     rerender(h(App, { onUpdate: callback }));
     await act(() => { emit(el, "heard"); });
-    rerender(h(App, {}));
+    rerender(h(App, { onUpdate: undefined }));
     await act(() => { emit(el, "nobody again"); });
 
     expect(callback.mock.calls).toEqual([["message", "heard"]]);
@@ -175,7 +175,7 @@ describe("useWcBindable onUpdate", () => {
       return h(TAG, { ref } as Record<string, unknown>);
     }
 
-    const { container, unmount } = render(h(App));
+    const { container, unmount } = render(h(App, null));
     const el = container.querySelector(TAG)!;
     unmount();
     callback.mockClear();
@@ -196,7 +196,7 @@ describe("useWcBindable element", () => {
       return h(TAG, { ref } as Record<string, unknown>);
     }
 
-    const { container } = render(h(App));
+    const { container } = render(h(App, null));
 
     expect(seen[0]).toBeNull();
     expect(seen.at(-1)).toBe(container.querySelector(TAG));
@@ -211,7 +211,7 @@ describe("useWcBindable element", () => {
       );
     }
 
-    const { container } = render(h(App));
+    const { container } = render(h(App, null));
     const el = container.querySelector(TAG) as Feed;
 
     await act(() => { container.querySelector("button")!.click(); });
@@ -240,7 +240,7 @@ describe("useWcBindable element", () => {
       return h(TAG, { ref, "data-keys": Object.keys(values).join(",") } as Record<string, unknown>);
     }
 
-    const { container } = render(h(App));
+    const { container } = render(h(App, null));
 
     expect(container.querySelector(TAG)).not.toBeNull();
   });

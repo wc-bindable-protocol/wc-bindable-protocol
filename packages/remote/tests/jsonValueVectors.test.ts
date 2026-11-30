@@ -431,7 +431,7 @@ describe("vector 41 — producer-side malformed / invalid inbound", () => {
     const core = new Core();
     const { send, logger, deliver } = recordingServer(core);
     deliver({ type: "sync" });
-    const sync = send.mock.calls[0][0] as { capabilities: Record<string, unknown> };
+    const sync = send.mock.calls[0][0] as unknown as { capabilities: Record<string, unknown> };
     expect(sync.capabilities).toEqual({ setAck: true, undefinedProperties: true, getterFailures: true });
     send.mockClear();
 
