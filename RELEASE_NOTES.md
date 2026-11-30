@@ -241,6 +241,10 @@ earlier release ([#46](https://github.com/wc-bindable-protocol/wc-bindable-proto
   security review closed, and the generated-sequence tests send names and ids
   that cannot be converted to a string
   ([#65](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/65)).
+- **A coverage floor per package** ([#56](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/56)). `coverage-thresholds.json`
+  holds the lowest accepted coverage of each package's source, at today's
+  figures less half a point, and CI fails below it. Every `v8 ignore` comment
+  says why its code cannot be reached.
 - **Both ends of every supported range**: the lowest version of each
   framework, the lowest and the newest TypeScript, and three browser engines.
   See "Supported environments" above.

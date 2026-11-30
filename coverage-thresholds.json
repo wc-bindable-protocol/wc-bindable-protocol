@@ -1,0 +1,122 @@
+{
+  "alpine": {
+    "lines": 99.5,
+    "branches": 88.3,
+    "functions": 99.5,
+    "statements": 99.5
+  },
+  "angular": {
+    "lines": 99.5,
+    "branches": 99.5,
+    "functions": 99.5,
+    "statements": 99.5
+  },
+  "composite": {
+    "lines": 96.5,
+    "branches": 91.1,
+    "functions": 95.8,
+    "statements": 95.7
+  },
+  "core": {
+    "lines": 98.2,
+    "branches": 96.1,
+    "functions": 96.2,
+    "statements": 96.5
+  },
+  "lit": {
+    "lines": 99.5,
+    "branches": 78.4,
+    "functions": 99.5,
+    "statements": 99.5
+  },
+  "marko": {
+    "lines": 99.5,
+    "branches": 99.5,
+    "functions": 99.5,
+    "statements": 99.5
+  },
+  "mithril": {
+    "lines": 99.5,
+    "branches": 81.3,
+    "functions": 85.2,
+    "statements": 92.3
+  },
+  "mobx": {
+    "lines": 99.5,
+    "branches": 90.4,
+    "functions": 99.5,
+    "statements": 99.5
+  },
+  "preact": {
+    "lines": 99.5,
+    "branches": 99.5,
+    "functions": 99.5,
+    "statements": 99.5
+  },
+  "qwik": {
+    "lines": 99.5,
+    "branches": 99.5,
+    "functions": 99.5,
+    "statements": 99.5
+  },
+  "react": {
+    "lines": 99.5,
+    "branches": 99.5,
+    "functions": 99.5,
+    "statements": 99.5
+  },
+  "remote": {
+    "lines": 98.1,
+    "branches": 95.9,
+    "functions": 98.9,
+    "statements": 97.5
+  },
+  "riot": {
+    "lines": 99.5,
+    "branches": 84.1,
+    "functions": 85.2,
+    "statements": 99.5
+  },
+  "rxjs": {
+    "lines": 99.5,
+    "branches": 91.8,
+    "functions": 99.5,
+    "statements": 99.5
+  },
+  "signals": {
+    "lines": 99.5,
+    "branches": 91.8,
+    "functions": 99.5,
+    "statements": 99.5
+  },
+  "solid": {
+    "lines": 99.5,
+    "branches": 99.5,
+    "functions": 99.5,
+    "statements": 99.5
+  },
+  "stencil": {
+    "lines": 99.5,
+    "branches": 78.4,
+    "functions": 99.5,
+    "statements": 99.5
+  },
+  "svelte": {
+    "lines": 99.5,
+    "branches": 74.5,
+    "functions": 99.5,
+    "statements": 88.3
+  },
+  "vanjs": {
+    "lines": 99.5,
+    "branches": 91.8,
+    "functions": 99.5,
+    "statements": 99.5
+  },
+  "vue": {
+    "lines": 99.5,
+    "branches": 82.8,
+    "functions": 99.5,
+    "statements": 91.1
+  }
+}

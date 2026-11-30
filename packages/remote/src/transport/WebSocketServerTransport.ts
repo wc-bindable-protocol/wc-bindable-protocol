@@ -87,7 +87,7 @@ function frameByteLength(data: unknown): number {
     if (typeof TextEncoder !== "undefined") {
       return new TextEncoder().encode(data).byteLength;
     }
-    /* v8 ignore next 2 */
+    /* v8 ignore next 2 -- every supported runtime has Buffer or TextEncoder; this sizes a string where neither exists */
     return data.length; // pessimistic but bounded
   }
   if (typeof Buffer !== "undefined" && Buffer.isBuffer(data)) {

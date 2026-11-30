@@ -63,7 +63,7 @@ function frameByteLength(data: unknown): number {
     if (typeof TextEncoder !== "undefined") {
       return new TextEncoder().encode(data).byteLength;
     }
-    /* v8 ignore next 2 */
+    /* v8 ignore next 2 -- every supported runtime has Buffer or TextEncoder; this sizes a string where neither exists */
     return data.length;
   }
   if (typeof Buffer !== "undefined" && Buffer.isBuffer(data)) {
@@ -73,7 +73,7 @@ function frameByteLength(data: unknown): number {
     if (data instanceof ArrayBuffer) return data.byteLength;
     if (ArrayBuffer.isView(data)) return data.byteLength;
   }
-  /* v8 ignore next */
+  /* v8 ignore next -- a payload that is neither text nor bytes has no size to check; the parse step refuses it */
   return 0;
 }
 
