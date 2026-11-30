@@ -59,7 +59,7 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every pull req
 
 ## Releasing
 
-The release checklist is [.claude/skills/release/SKILL.md](.claude/skills/release/SKILL.md), loaded as the `release` skill. **Follow it from the first step of a release** — the version bump and the release notes — not only when it is time to publish. `node scripts/check-release.mjs` checks what the checklist asks for: without arguments that the packages are in lockstep (CI runs this), with a version that the tree is that release, and with `--published` that every package is on the registry, which is the condition for pushing the tag. `npm publish` is run by the human operator, never by Claude.
+The release checklist is [.claude/skills/release/SKILL.md](.claude/skills/release/SKILL.md), loaded as the `release` skill. **Follow it from the first step of a release** — the version bump and the release notes — not only when it is time to publish. `node scripts/check-release.mjs` checks what the checklist asks for: without arguments that the packages are in lockstep (CI runs this), with a version that the tree is that release, and with `--published` that every package is on the registry, which is the condition for pushing the tag. `npm publish` is run by the human operator, never by Claude, from their own checkout at the release tag: every package's `prepublishOnly` runs [scripts/check-publish.mjs](scripts/check-publish.mjs), which refuses unless HEAD is the commit of `v<version>`, the tree is clean, and the last root `npm run build` was made at that commit. 0.12.0 was published from a checkout of an unreleased branch, which is why the guard exists and why 0.12.1 re-released it.
 
 ## Architecture
 

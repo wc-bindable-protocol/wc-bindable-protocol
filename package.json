@@ -7,7 +7,7 @@
     "examples/stencil/components"
   ],
   "scripts": {
-    "build": "npm run build --workspace @wc-bindable/core && npm run build --workspaces",
+    "build": "npm run build --workspace @wc-bindable/core && npm run build --workspaces && node scripts/stamp-build.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:types": "node scripts/typecheck-tests.mjs",
