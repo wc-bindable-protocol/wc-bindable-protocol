@@ -30,6 +30,10 @@ A change to a lifecycle table of SPEC-extensions.md also changes the formal mode
 | Clarification | **SPEC-extensions.md § Stability at 1.0** (new) states, for the core protocol, each extension and each hint, whether it is stable, informational or experimental at 1.0. Extension 4's tier T3 is experimental: it has no implementation. The section lists the open questions and whether each can be answered additively after 1.0. No requirement changes. |
 | Clarification | **SPEC.md § Versioning** says that everything in SPEC.md is stable at 1.0, and that version `1` is the specification as released at 1.0: the additions made before 1.0 are part of version `1`, and the bump rules apply to the revisions after it. |
 
+## 0.12.1
+
+No change to the normative documents. 0.12.1 re-released 0.12.0, whose packages on npm had been published from the wrong source tree.
+
 ## 0.12.0
 
 The release that completed the lifecycle of Extension 2. Every conformance vector got a test, the lifecycle tables were checked against a formal model, and the rules below were added where either of them found the text silent. Details: [RELEASE_NOTES.md § v0.12.0](RELEASE_NOTES.md#v0120), "Spec & conformance".
