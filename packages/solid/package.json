@@ -1,6 +1,6 @@
 {
   "name": "@wc-bindable/solid",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "Solid adapter for wc-bindable protocol",
   "type": "module",
   "main": "dist/index.js",
@@ -18,10 +18,11 @@
   ],
   "scripts": {
     "build": "tsc",
-    "dev": "tsc --watch"
+    "dev": "tsc --watch",
+    "prepublishOnly": "node ../../scripts/check-publish.mjs"
   },
   "dependencies": {
-    "@wc-bindable/core": "^0.12.0"
+    "@wc-bindable/core": "^0.12.1"
   },
   "peerDependencies": {
     "solid-js": ">=1.0.0"
