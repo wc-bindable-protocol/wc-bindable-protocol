@@ -26,7 +26,10 @@
     "@wc-bindable/core": "^0.12.0"
   },
   "peerDependencies": {
-    "mobx": ">=6"
+    "mobx": ">=6.0.0"
+  },
+  "engines": {
+    "node": ">=22"
   },
   "repository": {
     "type": "git",

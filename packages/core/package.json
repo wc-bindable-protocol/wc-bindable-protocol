@@ -21,6 +21,9 @@
     "dev": "tsc --watch",
     "test:integration": "playwright test"
   },
+  "engines": {
+    "node": ">=22"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/wc-bindable-protocol/wc-bindable-protocol.git",

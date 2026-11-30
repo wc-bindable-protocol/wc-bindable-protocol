@@ -23,7 +23,10 @@
     "@wc-bindable/core": "^0.12.0"
   },
   "peerDependencies": {
-    "alpinejs": ">=3"
+    "alpinejs": ">=3.11.0"
+  },
+  "engines": {
+    "node": ">=22"
   },
   "repository": {
     "type": "git",

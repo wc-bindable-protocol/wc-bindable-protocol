@@ -31,12 +31,15 @@
     "@wc-bindable/core": "^0.12.0"
   },
   "peerDependencies": {
-    "lit": ">=2"
+    "lit": ">=2.0.0"
   },
   "peerDependenciesMeta": {
     "lit": {
       "optional": true
     }
+  },
+  "engines": {
+    "node": ">=22"
   },
   "repository": {
     "type": "git",

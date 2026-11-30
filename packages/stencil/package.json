@@ -24,7 +24,10 @@
     "@wc-bindable/core": "^0.12.0"
   },
   "peerDependencies": {
-    "@stencil/core": ">=3"
+    "@stencil/core": ">=3.0.0"
+  },
+  "engines": {
+    "node": ">=22"
   },
   "repository": {
     "type": "git",

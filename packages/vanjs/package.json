@@ -26,7 +26,10 @@
     "@wc-bindable/core": "^0.12.0"
   },
   "peerDependencies": {
-    "vanjs-core": ">=1.5"
+    "vanjs-core": ">=1.5.0"
+  },
+  "engines": {
+    "node": ">=22"
   },
   "repository": {
     "type": "git",

@@ -1,0 +1,107 @@
+{
+  "//": "The lowest version of each framework that an adapter supports, and what to install to test it. scripts/test-peer-minimum.mjs installs each set and runs the adapter's unit tests; with --check it compares each package's peer range with `minimum`. The lower bound of a peer range is what is tested here; raise both together.",
+  "alpine": {
+    "peer": "alpinejs",
+    "minimum": "3.11.0",
+    "install": ["alpinejs@3.11.0"],
+    "note": "The adapter needs Alpine.$data, which 3.4.0 does not have. The tests need Alpine.destroyTree: they fail on 3.10.0 and pass on 3.11.0."
+  },
+  "angular": {
+    "peer": "@angular/core",
+    "minimum": "17.0.0",
+    "install": [
+      "@angular/core@17.0.0",
+      "@angular/common@17.0.0",
+      "@angular/compiler@17.0.0",
+      "@angular/platform-browser@17.0.0",
+      "@angular/platform-browser-dynamic@17.0.0",
+      "zone.js@0.14.2"
+    ],
+    "note": "The integration suite of the package builds a real application at this version as well."
+  },
+  "composite": {
+    "peer": "lit",
+    "minimum": "2.0.0",
+    "install": ["lit@2.0.0"],
+    "note": "Optional peer: only the /lit entry point uses it."
+  },
+  "lit": {
+    "peer": "lit",
+    "minimum": "2.0.0",
+    "install": ["lit@2.0.0"]
+  },
+  "marko": {
+    "peer": "marko",
+    "minimum": "5.0.0",
+    "install": ["marko@5.0.0"]
+  },
+  "mithril": {
+    "peer": "mithril",
+    "minimum": "2.0.1",
+    "install": ["mithril@2.0.1"],
+    "note": "2.0.1 is the first 2.x release on npm; there is no 2.0.0."
+  },
+  "mobx": {
+    "peer": "mobx",
+    "minimum": "6.0.0",
+    "install": ["mobx@6.0.0"]
+  },
+  "preact": {
+    "peer": "preact",
+    "minimum": "10.5.0",
+    "install": ["preact@10.5.0"],
+    "note": "The tests fail on 10.4.0 and pass on 10.5.0. On 10.0.0 Node cannot resolve preact/hooks as an ES module."
+  },
+  "qwik": {
+    "peer": "@builder.io/qwik",
+    "minimum": "1.0.0",
+    "install": ["@builder.io/qwik@1.0.0"],
+    "note": "The /v2 entry point is experimental and pins one beta of @qwik.dev/core."
+  },
+  "react": {
+    "peer": "react",
+    "minimum": "18.0.0",
+    "install": ["react@18.0.0", "react-dom@18.0.0"]
+  },
+  "riot": {
+    "peer": "riot",
+    "minimum": "9.0.0",
+    "install": ["riot@9.0.0", "@riotjs/compiler@9.0.0"]
+  },
+  "rxjs": {
+    "peer": "rxjs",
+    "minimum": "7.0.0",
+    "install": ["rxjs@7.0.0"]
+  },
+  "signals": {
+    "peer": "signal-polyfill",
+    "minimum": "0.2.0",
+    "install": ["signal-polyfill@0.2.0"]
+  },
+  "solid": {
+    "peer": "solid-js",
+    "minimum": "1.0.0",
+    "install": ["solid-js@1.0.0"]
+  },
+  "stencil": {
+    "peer": "@stencil/core",
+    "minimum": "3.0.0",
+    "install": ["@stencil/core@3.0.0"]
+  },
+  "svelte": {
+    "peer": "svelte",
+    "minimum": "4.0.0",
+    "install": ["svelte@4.0.0", "@sveltejs/vite-plugin-svelte@3.0.0"]
+  },
+  "vanjs": {
+    "peer": "vanjs-core",
+    "minimum": "1.5.0",
+    "install": ["vanjs-core@1.5.0"]
+  },
+  "vue": {
+    "peer": "vue",
+    "minimum": "3.2.13",
+    "install": ["vue@3.2.13"],
+    "note": "The test tooling needs @vue/server-renderer and vue/compiler-sfc from a plain vue install. The tests cannot start on 3.2.0 and pass on 3.2.13."
+  }
+}

@@ -189,6 +189,44 @@ All 20 packages below are published on npm at the same lockstep version, and eac
 | [@wc-bindable/composite](packages/composite/) | Composition profile — expose many wc-bindable targets as one, with headless, declarative custom-element, and Lit authoring APIs | Stable. Implements tiers T1 and T2 of the profile; T3 is not implemented |
 | [@wc-bindable/remote](packages/remote/) | Remote proxy — connect Core and Shell over a network via WebSocket or custom transport | Stable |
 
+## Supported environments
+
+What the packages are released for, and what CI runs to keep it true.
+
+| | Supported | Tested in CI |
+|---|---|---|
+| Node.js | 22 and later (`engines`) | 22, 24 and 26: the unit tests and the build |
+| Browsers | Any browser with ES2020 and custom elements | Current Chromium, Firefox and WebKit: the browser suites of `core`, `remote`, `composite`, `alpine`, and every other adapter on an element defined after it has mounted |
+| TypeScript | 5.0 and later | 5.0.4 and 7.0.2: a consumer of the published types of `core`, `remote` and `composite`. The packages are built with 5.9. An adapter's types also need what its framework's types need |
+| Frameworks | From the version in the table below | The lowest version, with each adapter's unit tests, and the newest one, with everything |
+
+<!-- supported-frameworks:start -->
+| Package | Framework | Lowest supported | Newest tested |
+|---|---|---|---|
+| `@wc-bindable/alpine` | `alpinejs` | 3.11.0 | 3.15.8 |
+| `@wc-bindable/angular` | `@angular/core` | 17.0.0 | 21.2.1 |
+| `@wc-bindable/composite` | `lit` | 2.0.0 | 3.3.2 |
+| `@wc-bindable/lit` | `lit` | 2.0.0 | 3.3.2 |
+| `@wc-bindable/marko` | `marko` | 5.0.0 | 5.38.39 |
+| `@wc-bindable/mithril` | `mithril` | 2.0.1 | 2.3.8 |
+| `@wc-bindable/mobx` | `mobx` | 6.0.0 | 6.15.3 |
+| `@wc-bindable/preact` | `preact` | 10.5.0 | 10.29.0 |
+| `@wc-bindable/qwik` | `@builder.io/qwik` | 1.0.0 | 1.19.2 |
+| `@wc-bindable/react` | `react` | 18.0.0 | 19.2.4 |
+| `@wc-bindable/riot` | `riot` | 9.0.0 | 10.1.4 |
+| `@wc-bindable/rxjs` | `rxjs` | 7.0.0 | 7.8.2 |
+| `@wc-bindable/signals` | `signal-polyfill` | 0.2.0 | 0.2.2 |
+| `@wc-bindable/solid` | `solid-js` | 1.0.0 | 1.9.11 |
+| `@wc-bindable/stencil` | `@stencil/core` | 3.0.0 | 4.43.4 |
+| `@wc-bindable/svelte` | `svelte` | 4.0.0 | 5.53.7 |
+| `@wc-bindable/vanjs` | `vanjs-core` | 1.5.0 | 1.6.0 |
+| `@wc-bindable/vue` | `vue` | 3.2.13 | 3.5.29 |
+<!-- supported-frameworks:end -->
+
+A peer range has no upper bound. A new major version of a framework is expected to work; it is added to the table once it is in the lockfile and tested. The Angular adapter is also built into a real application at both ends of its range. `@wc-bindable/qwik/v2` (experimental) pins one beta of `@qwik.dev/core` and is not in the table.
+
+The packages run in a browser, and `engines` is about the Node.js they are tested and built on, which is also where `@wc-bindable/remote` runs a server.
+
 ## Quick start
 
 ```bash
