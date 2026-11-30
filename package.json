@@ -11,6 +11,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:types": "node scripts/typecheck-tests.mjs",
+    "test:adapters": "playwright test --config integration/adapters/playwright.config.ts",
     "test:coverage": "npm run test:coverage --workspaces --if-present",
     "build:stencil-examples": "npm run build --workspace examples-stencil-components",
     "examples": "npm run build:stencil-examples && vite --config examples/vite.config.ts"

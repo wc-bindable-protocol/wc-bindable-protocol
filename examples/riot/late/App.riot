@@ -1,0 +1,26 @@
+<late-app>
+  <my-late id="target"></my-late>
+  <span id="out">{ state.shown }</span>
+
+  <script>
+    import { createWcBindable } from "@wc-bindable/riot";
+    import { ready, shown } from "../../late-fixture.ts";
+
+    export default {
+      onBeforeMount() {
+        this.binder = createWcBindable(
+          {},
+          { update: () => this.update({ shown: shown(this.binder.values.value) }) },
+        );
+        this.state = { shown: "" };
+      },
+      onMounted() {
+        this.binder.bind(this.$("my-late"));
+        ready();
+      },
+      onBeforeUnmount() {
+        this.binder.unbind();
+      },
+    };
+  </script>
+</late-app>
