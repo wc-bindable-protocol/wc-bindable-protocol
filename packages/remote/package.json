@@ -1,6 +1,6 @@
 {
   "name": "@wc-bindable/remote",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "Remote proxy for wc-bindable protocol — connect Core and Shell over a network",
   "type": "module",
   "main": "dist/index.js",
@@ -21,10 +21,11 @@
     "test": "vitest run tests",
     "test:watch": "vitest tests",
     "test:coverage": "vitest run tests --coverage --coverage.include=src/**/*.ts --coverage.exclude=src/types.ts --coverage.exclude=src/index.ts --coverage.exclude=src/transport/index.ts",
-    "test:integration": "playwright test"
+    "test:integration": "playwright test",
+    "prepublishOnly": "node ../../scripts/check-publish.mjs"
   },
   "dependencies": {
-    "@wc-bindable/core": "^0.12.0"
+    "@wc-bindable/core": "^0.12.1"
   },
   "repository": {
     "type": "git",

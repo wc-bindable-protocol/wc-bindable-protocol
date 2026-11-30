@@ -8,3 +8,4 @@ test-results/
 .npmrc
 *.tsbuildinfo
 .claude/settings.local.json
+.build-stamp.json
