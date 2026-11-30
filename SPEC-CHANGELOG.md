@@ -32,6 +32,10 @@ A change to a lifecycle table of SPEC-extensions.md also changes the formal mode
 | Clarification | **§ Design invariants, invariant 3** (informative part): the reference implementation applies its nesting-depth limit to the values it receives as well as to the ones it sends, with the same default on both sides. The requirement itself, a SHOULD for implementations at an untrusted boundary, is unchanged. **§ Remote Security Profile** names the reference implementation's bound on the producer's pending calls. |
 | Clarification | **SPEC.md § Versioning** says that everything in SPEC.md is stable at 1.0, and that version `1` is the specification as released at 1.0: the additions made before 1.0 are part of version `1`, and the bump rules apply to the revisions after it. |
 
+## 0.12.1
+
+No change to the normative documents. 0.12.1 re-released 0.12.0, whose packages on npm had been published from the wrong source tree.
+
 ## 0.12.0
 
 The release that completed the lifecycle of Extension 2. Every conformance vector got a test, the lifecycle tables were checked against a formal model, and the rules below were added where either of them found the text silent. Details: [RELEASE_NOTES.md § v0.12.0](RELEASE_NOTES.md#v0120), "Spec & conformance".
