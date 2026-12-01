@@ -111,9 +111,6 @@ export interface RemoteRequestOptions {
   timeoutMs?: number;
 }
 
-/** @deprecated Use RemoteRequestOptions. */
-export type RemoteInvokeOptions = RemoteRequestOptions;
-
 /**
  * Transport interface for the client (Shell) side.
  *

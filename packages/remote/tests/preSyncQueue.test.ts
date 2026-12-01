@@ -6,8 +6,8 @@ import { deliverSync, TestCore } from "./_helpers.js";
 
 // SPEC-extensions.md § Pre-sync call state machine (CONFORMANCE.md vectors 16
 // and 17): before the first `sync` response, `set` / `setWithAck` / `invoke`
-// wait on one queue and reach the wire in caller order afterwards. This is
-// the default; `preSyncBehavior: "eager"` keeps the legacy immediate send.
+// wait on one queue and reach the wire in caller order afterwards. There is
+// no option that sends them earlier: `preSyncBehavior` was removed for 1.0.
 
 type Coded = Error & { code?: unknown };
 
@@ -62,8 +62,10 @@ describe("pre-sync queue is the default", () => {
     expect(wire()).toEqual(["sync", "set url +id", "cmd doFetch +id"]);
   });
 
-  it("falls back to the queue for an unrecognized preSyncBehavior value", () => {
-    const { proxy, wire } = setup({ preSyncBehavior: "Eager" as never });
+  it("ignores the removed preSyncBehavior option: \"eager\" no longer sends before the sync response", () => {
+    const { proxy, wire } = setup({ preSyncBehavior: "eager" } as never);
+    proxy.set("url", "/a");
+    void proxy.setWithAck("url", "/b").catch(() => {});
     void proxy.invoke("doFetch").catch(() => {});
 
     expect(wire()).toEqual(["sync"]);
@@ -76,14 +78,6 @@ describe("pre-sync queue is the default", () => {
       .toThrow(/maxPreSyncQueue must be a positive integer/);
   });
 
-  it("sends at once in eager mode", () => {
-    const { proxy, wire } = setup({ preSyncBehavior: "eager" });
-    proxy.set("url", "/a");
-    void proxy.setWithAck("url", "/b").catch(() => {});
-    void proxy.invoke("doFetch").catch(() => {});
-
-    expect(wire()).toEqual(["sync", "set url", "set url +id", "cmd doFetch +id"]);
-  });
 });
 
 describe("fire-and-forget set() before the sync response (vector 17, default profile)", () => {

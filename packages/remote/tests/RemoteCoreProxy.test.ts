@@ -200,29 +200,6 @@ describe("RemoteCoreProxy", () => {
     await expect(pending).resolves.toBeUndefined();
   });
 
-  it("eager mode: an already-sent setWithAck() rejects with a protocol error once the sync response is refused", async () => {
-    const send = vi.fn();
-    let handler: ((msg: ServerMessage) => void) | null = null;
-    const client: ClientTransport = {
-      send,
-      onMessage: (h) => { handler = h; },
-    };
-
-    const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, { preSyncBehavior: "eager" });
-    const pending = proxy.setWithAck("url", "/api/eager");
-    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "set", name: "url" }));
-
-    // A response without the wire baseline: no capabilities, no fingerprint.
-    handler!({ type: "sync", values: { value: "snapshot" } } as unknown as ServerMessage);
-
-    await expect(pending).rejects.toMatchObject({ code: "WC_BINDABLE_PROTOCOL_ERROR" });
-
-    const pendingMap = Reflect.getOwnPropertyDescriptor(proxy, "_pending")?.value as Map<string, unknown>;
-    expect(pendingMap.size).toBe(0);
-    // The snapshot of the refused response was not applied.
-    expect("value" in proxy).toBe(false);
-  });
-
   it("setWithAck() rejects on throw response", async () => {
     const send = vi.fn();
     let handler: ((msg: ServerMessage) => void) | null = null;
@@ -814,10 +791,29 @@ describe("RemoteCoreProxy", () => {
 
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
 
-    await expect(proxy.invokeWithOptions("doFetch", { signal: controller.signal })).rejects.toMatchObject({
+    await expect(proxy.invokeWithOptions("doFetch", [], { signal: controller.signal })).rejects.toMatchObject({
       name: "AbortError",
     });
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects the removed invokeWithOptions(name, options, ...args) form: the second argument is the argument array", async () => {
+    const send = vi.fn();
+    let handler: ((msg: ServerMessage) => void) | null = null;
+    const client: ClientTransport = {
+      send,
+      onMessage: (h) => { handler = h; },
+    };
+    const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
+    deliverSync(handler);
+    send.mockClear();
+
+    const legacy = proxy.invokeWithOptions as unknown as (name: string, options: object, ...args: unknown[]) => Promise<unknown>;
+    await expect(legacy.call(proxy, "doFetch", { timeoutMs: 25 }, "arg1")).rejects.toMatchObject({
+      code: "WC_BINDABLE_INVALID_JSON_VALUE",
+      message: expect.stringContaining("args is not an array"),
+    });
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("supports invokeWithOptions(name, args, options) to avoid options/args ambiguity", async () => {
@@ -853,7 +849,7 @@ describe("RemoteCoreProxy", () => {
 
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
     deliverSync(handler);
-    const pendingInvoke = proxy.invokeWithOptions("doFetch", { signal: controller.signal });
+    const pendingInvoke = proxy.invokeWithOptions("doFetch", [], { signal: controller.signal });
 
     controller.abort();
 
@@ -876,7 +872,7 @@ describe("RemoteCoreProxy", () => {
 
       const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
       deliverSync(handler);
-      const pendingInvoke = expect(proxy.invokeWithOptions("doFetch", { timeoutMs: 25 })).rejects.toMatchObject({
+      const pendingInvoke = expect(proxy.invokeWithOptions("doFetch", [], { timeoutMs: 25 })).rejects.toMatchObject({
         name: "TimeoutError",
         message: 'RemoteCoreProxy: invoke("doFetch") timed out after 25ms',
       });
@@ -905,7 +901,7 @@ describe("RemoteCoreProxy", () => {
     // invokeWithOptions and setWithAckOptions must surface invalid timeoutMs
     // as an async rejection — callers chain .catch() on the returned Promise
     // and would miss a synchronous throw.
-    const invokePromise = proxy.invokeWithOptions("doFetch", { timeoutMs: -1 });
+    const invokePromise = proxy.invokeWithOptions("doFetch", [], { timeoutMs: -1 });
     expect(invokePromise).toBeInstanceOf(Promise);
     await expect(invokePromise).rejects.toBeInstanceOf(RangeError);
 
@@ -1223,7 +1219,7 @@ describe("RemoteCoreProxy", () => {
 
     (globalThis as { DOMException?: typeof DOMException }).DOMException = undefined;
     try {
-      await expect(proxy.invokeWithOptions("doFetch", { signal })).rejects.toMatchObject({
+      await expect(proxy.invokeWithOptions("doFetch", [], { signal })).rejects.toMatchObject({
         name: "AbortError",
         code: "WC_BINDABLE_ABORTED",
         message: 'RemoteCoreProxy: invoke("doFetch") was aborted',
@@ -2005,9 +2001,7 @@ describe("RemoteCoreProxy", () => {
       };
 
       try {
-        const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, {
-          preSyncBehavior: "queue",
-        });
+        const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
         const pending = proxy.setWithAck("url", "/api");
 
         // Server advertises a different `protocol` identifier — breaking
@@ -2118,11 +2112,10 @@ describe("RemoteCoreProxy", () => {
     });
   });
 
-  describe("pre-sync queue (preSyncBehavior: 'queue')", () => {
+  describe("pre-sync queue", () => {
     // High #1: SPEC-extensions.md § Pre-sync call state machine + CONFORMANCE.md
-    // vector 16. When opted into the conformant `"queue"` behavior, pre-sync
-    // setWithAck / invoke MUST queue and replay in caller order after the
-    // first sync response.
+    // vector 16. Pre-sync setWithAck / invoke MUST queue and replay in caller
+    // order after the first sync response.
     it("queues setWithAck before sync arrives and dispatches after drain (setAck supported)", async () => {
       const send = vi.fn();
       let handler: ((msg: ServerMessage) => void) | null = null;
@@ -2131,9 +2124,7 @@ describe("RemoteCoreProxy", () => {
         onMessage: (h) => { handler = h; },
       };
 
-      const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, {
-        preSyncBehavior: "queue",
-      });
+      const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
       const pending = proxy.setWithAck("url", "/queued");
 
       // Only the initial sync should have been sent — the setWithAck is queued.
@@ -2159,9 +2150,7 @@ describe("RemoteCoreProxy", () => {
         onMessage: (h) => { handler = h; },
       };
 
-      const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, {
-        preSyncBehavior: "queue",
-      });
+      const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
       const pending = proxy.setWithAck("url", "/queued");
 
       handler!(baselineSync(TestCore.wcBindable, {}, { capabilities: {} }));
@@ -2181,9 +2170,7 @@ describe("RemoteCoreProxy", () => {
         onMessage: (h) => { handler = h; },
       };
 
-      const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, {
-        preSyncBehavior: "queue",
-      });
+      const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
       const setPending = proxy.setWithAck("url", "/first");
       const invokePending = proxy.invoke("doFetch");
 
@@ -2214,7 +2201,6 @@ describe("RemoteCoreProxy", () => {
       };
 
       const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, {
-        preSyncBehavior: "queue",
         maxPreSyncQueue: 2,
       });
       const p1 = proxy.setWithAck("url", "a");
@@ -2238,9 +2224,7 @@ describe("RemoteCoreProxy", () => {
         onClose: (h) => { closeHandler = h; },
       };
 
-      const proxy = createRemoteCoreProxy(TestCore.wcBindable, client, {
-        preSyncBehavior: "queue",
-      });
+      const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
       const p1 = proxy.setWithAck("url", "/queued");
       const p2 = proxy.invoke("doFetch");
 

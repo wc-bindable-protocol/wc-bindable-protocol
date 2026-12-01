@@ -53,31 +53,9 @@ export interface RemoteCoreProxyOptions {
    * error and the in-queue entries are NOT evicted; a fire-and-forget
    * `set` that would exceed it throws the same error synchronously. Defaults
    * to `DEFAULT_MAX_PRE_SYNC_QUEUE` (1 024). MUST be a positive integer if
-   * provided. Only used when `preSyncBehavior` is `"queue"` (the default).
+   * provided.
    */
   maxPreSyncQueue?: number;
-  /**
-   * **Conformance switch — what a call made before the first `sync`
-   * response does.**
-   *
-   * - `"queue"` (the default; SPEC-extensions.md § Pre-sync call state
-   *   machine): `set` / `setWithAck` / `invoke` are held on one queue and
-   *   sent in caller order once the `sync` response has been processed.
-   *   Nothing reaches a producer whose `sync` response the proxy refuses.
-   *   The wait is bounded by `syncTimeoutMs`, the queue by
-   *   `maxPreSyncQueue`.
-   * - `"eager"` (**non-conformant**, kept for callers that depend on the
-   *   pre-0.11 behavior): every call is sent at once, before the proxy has
-   *   seen the `sync` response. A call sent this way to a producer whose
-   *   `sync` response the proxy then refuses rejects with
-   *   `WC_BINDABLE_PROTOCOL_ERROR` — after the producer may already have
-   *   applied it.
-   *
-   * `"eager"` and this option are scheduled for removal in 1.0. Say which
-   * mode you chose in any public API surface that wraps
-   * `createRemoteCoreProxy`.
-   */
-  preSyncBehavior?: "queue" | "eager";
   /**
    * Wall-clock deadline, in milliseconds, for the producer's `sync` response
    * (SPEC-extensions.md § Message types — client → server → "Consumer-side
@@ -519,20 +497,13 @@ export class RemoteCoreProxy extends EventTarget {
    * response is awaited (it arrived, or the transport is gone).
    */
   private _syncTimer: ReturnType<typeof setTimeout> | null = null;
-  /**
-   * When `"queue"` (default), pre-sync `set` / `setWithAck` / `invoke`
-   * queue per SPEC-extensions.md § Pre-sync call state machine. When
-   * `"eager"`, they skip the queue and are sent at once (legacy behavior).
-   */
-  private _preSyncBehavior: "queue" | "eager";
   private _logger: Logger;
   /**
    * True between transport attach and the first received `sync` response on
-   * that transport. Reset to true on every reconnect. While true — and
-   * unless `preSyncBehavior` is `"eager"` — `set` / `setWithAck` /
-   * `setWithAckOptions` / `invoke` / `invokeWithOptions` queue onto
-   * `_preSyncQueue` instead of issuing wire traffic immediately, per
-   * SPEC-extensions.md § Pre-sync call state machine.
+   * that transport. Reset to true on every reconnect. While true, `set` /
+   * `setWithAck` / `setWithAckOptions` / `invoke` / `invokeWithOptions`
+   * queue onto `_preSyncQueue` instead of issuing wire traffic immediately,
+   * per SPEC-extensions.md § Pre-sync call state machine.
    */
   private _isPreSync = false;
   /**
@@ -569,10 +540,6 @@ export class RemoteCoreProxy extends EventTarget {
     this._maxPreSyncQueue = normalizePreSyncQueueLimit(options.maxPreSyncQueue);
     this._syncTimeoutMs = normalizeSyncTimeoutMs(options.syncTimeoutMs);
     this._maxDepth = normalizeMaxDepth(options.maxDepth, "RemoteCoreProxy");
-    // "queue" is the conformant behavior (SPEC-extensions.md § Pre-sync call
-    // state machine). Anything other than an explicit "eager" gets it, so a
-    // misspelled option cannot silently select the non-conformant path.
-    this._preSyncBehavior = options.preSyncBehavior === "eager" ? "eager" : "queue";
     this._logger = resolveLogger(options.logger);
     this._localFingerprint = buildDeclarationFingerprint(declaration);
 
@@ -598,7 +565,7 @@ export class RemoteCoreProxy extends EventTarget {
     // now would put it on the wire ahead of a `setWithAck` / `invoke` the
     // caller issued before it. Both validations above have already run, so a
     // bad name or value still throws here and is never queued.
-    if (this._isPreSync && this._preSyncBehavior === "queue") {
+    if (this._isPreSync) {
       if (this._preSyncQueue.length >= this._maxPreSyncQueue) {
         throw createPreSyncQueueFullError(this._maxPreSyncQueue);
       }
@@ -646,8 +613,7 @@ export class RemoteCoreProxy extends EventTarget {
     const wireValue = checked.value;
     // Before the `sync` response the call is queued (§ Pre-sync call state
     // machine): nothing is sent to a producer whose response has not been
-    // checked against the wire baseline yet. `preSyncBehavior: "eager"` opts
-    // out and sends at once.
+    // checked against the wire baseline yet.
     return this._startCall<void>("set-ack", options, context, (id) => ({ type: "set", name, value: wireValue, id }));
   }
 
@@ -675,35 +641,14 @@ export class RemoteCoreProxy extends EventTarget {
     return this._invoke(name, args);
   }
 
-  /** Invoke a command on the remote Core with explicit wire arguments and lifecycle options. */
-  invokeWithOptions(name: string, args: unknown[], options?: RemoteRequestOptions): Promise<unknown>;
-
   /**
-   * @deprecated Scheduled for removal in v1.0. Use the explicit form
-   * `invokeWithOptions(name, args, options)` instead.
-   *
-   * This legacy `invokeWithOptions(name, options, ...args)` overload is kept
-   * only so existing 0.x callers do not break. It cannot disambiguate a first
-   * wire argument that is itself an array — the runtime branches on
-   * `Array.isArray(optionsOrArgs)`, so `invokeWithOptions("save", [1, 2, 3])`
-   * is always interpreted as `args = [1, 2, 3]`, never as
-   * `options = [1, 2, 3]`. New code must use the explicit form.
-   *
-   * Migration: pass wire args as a single array and options as the last
-   * argument, e.g. `invokeWithOptions("save", [[1, 2, 3]], { timeoutMs: 0 })`.
+   * Invoke a command on the remote Core with explicit wire arguments and
+   * lifecycle options. `args` is the array of wire arguments, so a command
+   * that takes one array is called as `invokeWithOptions("save", [[1, 2, 3]])`.
+   * Anything but an array rejects with `WC_BINDABLE_INVALID_JSON_VALUE`.
    */
-  invokeWithOptions(name: string, options: RemoteRequestOptions, ...args: unknown[]): Promise<unknown>;
-
-  invokeWithOptions(
-    name: string,
-    optionsOrArgs: RemoteRequestOptions | unknown[],
-    ...argsOrOptions: unknown[]
-  ): Promise<unknown> {
-    if (Array.isArray(optionsOrArgs)) {
-      return this._invoke(name, optionsOrArgs, argsOrOptions[0] as RemoteRequestOptions | undefined);
-    }
-
-    return this._invoke(name, argsOrOptions, optionsOrArgs);
+  invokeWithOptions(name: string, args: unknown[], options?: RemoteRequestOptions): Promise<unknown> {
+    return this._invoke(name, args, options);
   }
 
   private _invoke(name: string, args: unknown[], options?: RemoteRequestOptions): Promise<unknown> {
@@ -774,7 +719,7 @@ export class RemoteCoreProxy extends EventTarget {
       // is not reported as a full queue. Queue entries are never evicted to
       // make room (§ Pre-sync call state machine → "Pre-sync queue depth
       // bound (MUST)").
-      const queued = this._isPreSync && this._preSyncBehavior === "queue";
+      const queued = this._isPreSync;
       if (queued) {
         if (this._preSyncQueue.length >= this._maxPreSyncQueue) {
           reject(createPreSyncQueueFullError(this._maxPreSyncQueue));
@@ -1154,9 +1099,9 @@ export class RemoteCoreProxy extends EventTarget {
     this._transport = transport;
     this._connectionError = null;
     this._fingerprintMismatchWarned = false;
-    // Fresh transport → fresh PreSync window. Unless the proxy is in
-    // "eager" mode, any set / setWithAck / invoke called between now and
-    // the first received `sync` response on this transport is queued onto
+    // Fresh transport → fresh PreSync window. Any set / setWithAck / invoke
+    // called between now and the first received `sync` response on this
+    // transport is queued onto
     // `_preSyncQueue` (or refused with WC_BINDABLE_PRE_SYNC_QUEUE_FULL when
     // the bound is reached).
     this._isPreSync = true;

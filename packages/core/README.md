@@ -66,7 +66,6 @@ if (isWcBindable(element)) {
 | `UnbindFn` | `() => void` — the cleanup function returned by `bind()`. |
 | `BindOptions` | Options object for `bind()`. |
 | `MIN_COMPATIBLE_VERSION` | Lowest protocol version any declaration may carry (fixed at `1`). See [SPEC.md § Versioning](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC.md#versioning). |
-| `SUPPORTED_PROTOCOL_VERSION` | Deprecated alias for `MIN_COMPATIBLE_VERSION`. Removed in v1.0. |
 
 The normative TypeScript surface lives in [SPEC.md § Normative TypeScript surface](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC.md#typescript-support). The exports above match it 1:1; the names here are authoritative when reading the implementation.
 

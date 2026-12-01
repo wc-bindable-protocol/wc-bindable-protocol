@@ -2416,15 +2416,10 @@ describe("vector 47: a `sync` response that answers no request, and an `update` 
       expect(calls).toEqual([["value", "after"], ["value", "later"]]);
     });
 
-    it("a reply that arrives before the response is still delivered: only `update` waits for the snapshot", async () => {
-      const { proxy, transport } = open(declaration, { preSyncBehavior: "eager" });
-      const pending = watch(proxy.invoke("run")); // sent at once in this mode
-
-      transport.emitInbound({ type: "return", id: cmds(transport).at(-1)!.id, value: "early reply" });
-      await flush();
-
-      expect(pending).toMatchObject({ state: "resolved", value: "early reply" });
-    });
+    // The vector's control — a `return` that arrives before the response
+    // settles its pending entry — needs a consumer that sends calls before
+    // the response. This one holds every call until then, so it has no
+    // pending entry for such a reply to settle.
   });
 });
 

@@ -11,7 +11,6 @@
  * - Log output. Almost every logging rule is a SHOULD.
  * - TransientFailure. A transport that masks an outage looks, from the proxy,
  *   like one that is slow.
- * - `preSyncBehavior: "eager"`, which is documented as non-conformant.
  * - Calls made from inside a `bind()` callback (re-entrancy).
  *
  * Where the spec leaves a choice open, the model takes the one named here:
