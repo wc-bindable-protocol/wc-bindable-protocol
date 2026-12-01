@@ -3,6 +3,10 @@
 Changes since v0.12.1. The release commit sets the version and the package
 table.
 
+**Upgrading from 0.x to 1.0:** [MIGRATION.md](MIGRATION.md) says what to
+change, with an example before and after each change that needs code. This
+release carries every breaking change of 1.0.
+
 ## Security: `@wc-bindable/remote` reviewed against its threat model
 
 The package was reviewed as a whole against the threat model of

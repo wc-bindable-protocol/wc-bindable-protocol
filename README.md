@@ -164,7 +164,7 @@ This protocol intentionally does **not** cover:
 
 ## Packages
 
-Every package below is published on npm at the same lockstep version, and each has its own test suite that runs as part of the workspace `npm test`. Until 1.0 every package is pre-1.0: its API is stable within a `0.x.y` line, per the [release notes](RELEASE_NOTES.md). They reach 1.0 together, and the **Stability** column says what each is released as then. *Stable* means the package's public API and behavior change only in a new major version; *experimental* means that part may still change in a minor one. For the specification itself, see [SPEC-extensions.md § Stability at 1.0](SPEC-extensions.md#stability-at-10).
+Every package below is published on npm at the same lockstep version, and each has its own test suite that runs as part of the workspace `npm test`. Until 1.0 every package is pre-1.0: its API is stable within a `0.x.y` line, per the [release notes](RELEASE_NOTES.md). They reach 1.0 together, and the **Stability** column says what each is released as then. To upgrade from 0.x, follow [MIGRATION.md](MIGRATION.md): it says what to change, with an example before and after each change that needs code. *Stable* means the package's public API and behavior change only in a new major version; *experimental* means that part may still change in a minor one. For the specification itself, see [SPEC-extensions.md § Stability at 1.0](SPEC-extensions.md#stability-at-10).
 
 | Package | Description | Stability |
 |---|---|---|
