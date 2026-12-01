@@ -289,7 +289,7 @@ export interface BindOptions {
    * absence of a deferral), and unrecognized entries are ignored the same
    * way an unrecognized bare string is.
    */
-  syncOn?: SyncOnMode | SyncOnMode[];
+  syncOn?: SyncOnMode | readonly SyncOnMode[];
 }
 
 /** A single `BindOptions.syncOn` mode. See {@link BindOptions.syncOn}. */

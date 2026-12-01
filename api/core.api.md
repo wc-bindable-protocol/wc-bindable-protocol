@@ -9,7 +9,7 @@ A change here is a change to what callers can import: review it as one.
 
 ```ts
 export interface BindOptions {
-    syncOn?: SyncOnMode | SyncOnMode[];
+    syncOn?: SyncOnMode | readonly SyncOnMode[];
 }
 ```
 

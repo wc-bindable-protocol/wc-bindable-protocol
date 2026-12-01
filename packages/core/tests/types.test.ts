@@ -54,7 +54,9 @@ describe("types of @wc-bindable/core", () => {
 
   it("syncOn takes one mode or a list of them", () => {
     expectTypeOf<SyncOnMode>().toEqualTypeOf<"call" | "connect" | "define">();
-    expectTypeOf<BindOptions["syncOn"]>().toEqualTypeOf<SyncOnMode | SyncOnMode[] | undefined>();
+    expectTypeOf<BindOptions["syncOn"]>().toEqualTypeOf<SyncOnMode | readonly SyncOnMode[] | undefined>();
+    // A list written `as const` is accepted.
+    expectTypeOf<{ syncOn: readonly ["define", "connect"] }>().toMatchTypeOf<BindOptions>();
   });
 
   it("the discovery helpers narrow", () => {

@@ -659,6 +659,22 @@ describe("vector 12: hostile discovery — accessors that throw return undefined
 
 // ---------------------------------------------------------------------------
 
+/** A late-definable class with two readable properties; each read is recorded. */
+function twoProperties(reads: string[]) {
+  return class extends HTMLElement {
+    static wcBindable = {
+      protocol: "wc-bindable",
+      version: 1,
+      properties: [
+        { name: "a", event: "t:a" },
+        { name: "b", event: "t:b" },
+      ],
+    };
+    get a(): unknown { reads.push("a"); return "A"; }
+    get b(): unknown { reads.push("b"); return "B"; }
+  };
+}
+
 describe("vector 13: deferred initial sync — pre-connection events deliver before the deferred sync", () => {
   function createUnconnected(): WithValue {
     class T extends HTMLElement {
@@ -725,6 +741,51 @@ describe("vector 13: deferred initial sync — pre-connection events deliver bef
       ]);
     } finally {
       unbind();
+      target.remove();
+    }
+  });
+
+  it("re-entrant teardown: an onUpdate that unbinds at the first property ends the deferred sync, and no listener is left", async () => {
+    const tag = uniqueTag("t-connect-reentrant");
+    const reads: string[] = [];
+    customElements.define(tag, twoProperties(reads));
+    const target = document.createElement(tag);
+    const listeners = recordListeners(target);
+    const calls: Update[] = [];
+    let unbind: Unbind | undefined;
+    unbind = bind(target, (name, value) => { calls.push([name, value]); unbind!(); }, { syncOn: "connect" });
+
+    try {
+      document.body.appendChild(target);
+      await nextMacrotask();
+      target.dispatchEvent(new CustomEvent("t:b", { detail: "after" }));
+
+      expect(calls).toEqual([["a", "A"]]);
+      expect(reads).toEqual(["a"]);
+      expect(listeners.removed.slice().sort()).toEqual(["t:a", "t:b"]);
+    } finally {
+      target.remove();
+    }
+  });
+
+  it("re-entrant teardown: an onUpdate that unbinds and then throws removes each listener once, and the throw is an uncaught error", async () => {
+    const tag = uniqueTag("t-connect-reentrant-throw");
+    customElements.define(tag, twoProperties([]));
+    const target = document.createElement(tag);
+    const listeners = recordListeners(target);
+    let unbind: Unbind | undefined;
+    unbind = bind(target, () => { unbind!(); throw new Error("after unbind"); }, { syncOn: "connect" });
+    const errors = captureAsyncErrors();
+
+    try {
+      document.body.appendChild(target);
+      await nextMacrotask();
+
+      expect(errors.uncaught.map(messageOf)).toEqual(["after unbind"]);
+      expect(errors.rejections).toEqual([]);
+      expect(listeners.removed.slice().sort()).toEqual(["t:a", "t:b"]); // once each, not twice
+    } finally {
+      errors.stop();
       target.remove();
     }
   });
@@ -1250,6 +1311,23 @@ describe("vector 38: syncOn define — a late definition completes the bind", ()
     expect(listeners.removed).toEqual(["t:value-changed"]);
     target.dispatchEvent(new CustomEvent("t:value-changed", { detail: "again" }));
     expect(seen).toEqual(["arrived"]);
+  });
+
+  it("re-entrant teardown: with two properties, an onUpdate that unbinds at the first receives nothing more", async () => {
+    const tag = uniqueTag("t-late-reentrant-two");
+    const reads: string[] = [];
+    const target = document.createElement(tag);
+    const listeners = recordListeners(target);
+    const seen: unknown[] = [];
+    let unbind: Unbind | undefined;
+    unbind = bind(target, (_name, value) => { seen.push(value); unbind!(); }, { syncOn: "define" });
+
+    defineUpgrading(tag, twoProperties(reads), target);
+    await nextMacrotask();
+
+    expect(seen).toEqual(["A"]);
+    expect(reads).toEqual(["a"]);
+    expect(listeners.removed.slice().sort()).toEqual(["t:a", "t:b"]);
   });
 });
 

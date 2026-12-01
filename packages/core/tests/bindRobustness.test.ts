@@ -1,13 +1,14 @@
 /**
  * bind() against hostile input and re-entrant teardown: the cases an
  * implementation written from SPEC.md alone handled and the reference
- * implementation did not (1.0 gate C3, #60). Each is a MUST of SPEC.md:
+ * implementation did not (1.0 gate C3, #60). Each is a rule of SPEC.md. The
+ * re-entrant teardown cases are under vectors 13 and 38 in conformance.test.ts.
  *
  *   - a malformed `syncOn` value MUST NOT throw (§ Composing `syncOn` modes);
  *   - an install-time throw tears down every listener before it propagates
  *     (§ Teardown Contract);
- *   - the cleanup runs exactly once (§ Teardown Contract, § Deferring
- *     Discovery Until Definition);
+ *   - the descriptors a binding uses are the ones read at registration
+ *     (§ Discovery Contract);
  *   - a non-conformant registry does not make bind() throw (§ Deferring
  *     Discovery Until Definition).
  *
@@ -56,24 +57,10 @@ function countListeners(target: EventTarget) {
   return counts;
 }
 
-/** Collect what reaches Node's uncaughtException while `run` is awaited. */
-async function uncaughtDuring(run: () => Promise<void>): Promise<unknown[]> {
-  const uncaught: unknown[] = [];
-  const onUncaught = (error: unknown) => { uncaught.push(error); };
-  process.on("uncaughtException", onUncaught);
-  try {
-    await run();
-  } finally {
-    process.off("uncaughtException", onUncaught);
-  }
-  return uncaught;
-}
-
 /** An element class whose three properties are read in declaration order. */
-function threeProperties(reads: string[], { throwOn }: { throwOn?: string } = {}) {
+function threeProperties(reads: string[]) {
   const read = (name: string, value: string) => {
     reads.push(name);
-    if (name === throwOn) throw new Error(`reading ${name}`);
     return value;
   };
   return class extends HTMLElement {
@@ -155,63 +142,6 @@ describe("bind(): a throw from the target while deciding whether to defer tears 
 
     expect(counts.added).toBe(3);
     expect(counts.removed).toBe(3);
-  });
-});
-
-describe("bind(): an onUpdate that unbinds during a deferred initial sync", () => {
-  it("syncOn \"connect\": the sync ends, nothing more is delivered, and no listener remains", async () => {
-    const tag = uniqueTag("t-connect-reentrant");
-    const reads: string[] = [];
-    customElements.define(tag, threeProperties(reads));
-    const el = document.createElement(tag);
-    const counts = countListeners(el);
-    const updates: Update[] = [];
-    let unbind: (() => void) | undefined;
-    unbind = bind(el, (name, value) => { updates.push([name, value]); unbind!(); }, { syncOn: "connect" });
-
-    document.body.appendChild(el);
-    await nextMacrotask();
-
-    expect(updates).toEqual([["a", "A"]]);
-    expect(reads).toEqual(["a"]);
-    expect(counts.removed).toBe(counts.added);
-    el.remove();
-  });
-
-  it("syncOn \"connect\": an onUpdate that unbinds and then throws runs the cleanup once", async () => {
-    const tag = uniqueTag("t-connect-reentrant-throw");
-    customElements.define(tag, threeProperties([]));
-    const el = document.createElement(tag);
-    const counts = countListeners(el);
-    let unbind: (() => void) | undefined;
-    unbind = bind(el, () => { unbind!(); throw new Error("after unbind"); }, { syncOn: "connect" });
-
-    const uncaught = await uncaughtDuring(async () => {
-      document.body.appendChild(el);
-      await nextMacrotask();
-    });
-
-    expect(uncaught.map((error) => (error as Error).message)).toEqual(["after unbind"]);
-    expect(counts.added).toBe(3);
-    expect(counts.removed).toBe(3); // not 6
-    el.remove();
-  });
-
-  it("syncOn \"define\": the sync ends, nothing more is delivered, and no listener remains", async () => {
-    const tag = uniqueTag("t-define-reentrant");
-    const reads: string[] = [];
-    const el = document.createElement(tag);
-    const updates: Update[] = [];
-    let unbind: (() => void) | undefined;
-    unbind = bind(el, (name, value) => { updates.push([name, value]); unbind!(); }, { syncOn: "define" });
-    const counts = countListeners(el);
-
-    defineUpgrading(tag, threeProperties(reads), el);
-    await nextMacrotask();
-
-    expect(updates).toEqual([["a", "A"]]);
-    expect(reads).toEqual(["a"]);
-    expect(counts.removed).toBe(counts.added);
   });
 });
 
