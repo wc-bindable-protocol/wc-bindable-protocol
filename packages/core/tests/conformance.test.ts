@@ -1171,19 +1171,15 @@ describe("vector 38: syncOn define — a late definition completes the bind", ()
     }
   });
 
-  it("release on cancel: N deferred binds on one undefined tag arm a single whenDefined() wait", async () => {
+  it("release on cancel: N deferred binds on one undefined tag all register when the tag is defined", async () => {
     const tag = uniqueTag("t-late-pooled");
     const elements = [0, 1, 2].map(() => document.createElement(tag));
-    const whenDefined = vi.spyOn(customElements, "whenDefined");
     const delivered: string[] = [];
 
     const unbinds = elements.map((el, index) =>
       bind(el, (name, value) => { delivered.push(`${index}:${name}=${String(value)}`); }, { syncOn: "define" }));
 
-    expect(whenDefined).toHaveBeenCalledTimes(1);
-    expect(whenDefined).toHaveBeenCalledWith(tag);
-
-    // Pooled or not, every bind still registers on its own.
+    // Pooled or not, every bind registers on its own.
     defineUpgrading(tag, lateBindable("arrived").T, ...elements);
     await nextMacrotask();
     expect(delivered).toEqual(["0:value=arrived", "1:value=arrived", "2:value=arrived"]);
@@ -1194,7 +1190,6 @@ describe("vector 38: syncOn define — a late definition completes the bind", ()
     const tag = uniqueTag("t-late-rearm");
     const early = [document.createElement(tag), document.createElement(tag)];
     const late = document.createElement(tag) as WithValue;
-    const whenDefined = vi.spyOn(customElements, "whenDefined");
     const onEarly = vi.fn();
     const calls: Update[] = [];
 
@@ -1209,9 +1204,26 @@ describe("vector 38: syncOn define — a late definition completes the bind", ()
 
     expect(calls).toEqual([["value", "arrived"], ["value", "next"]]);
     expect(onEarly).not.toHaveBeenCalled();
+    unbindLate();
+  });
+
+  // The vector's two retention proxies, as a pooling implementation meets them.
+  // The vector says that an implementation which releases a cancelled bind's
+  // target by other means is conformant and MAY fail them; the behavior every
+  // implementation owes is in the two tests above.
+  it("the one-wait-per-tag proxy (pooling implementations only): N binds and a re-arm after a drain share one whenDefined() call", async () => {
+    const tag = uniqueTag("t-late-proxy");
+    const whenDefined = vi.spyOn(customElements, "whenDefined");
+
+    const first = [0, 1, 2].map(() => bind(document.createElement(tag), () => {}, { syncOn: "define" }));
+    expect(whenDefined).toHaveBeenCalledTimes(1);
+    expect(whenDefined).toHaveBeenCalledWith(tag);
+
+    first.forEach((unbind) => unbind());
+    const again = bind(document.createElement(tag), () => {}, { syncOn: "define" });
     // The drained wait was reused rather than replaced by a second one.
     expect(whenDefined).toHaveBeenCalledTimes(1);
-    unbindLate();
+    again();
   });
 
   it("re-entrant teardown: an onUpdate that unbinds itself during the deferred initial sync leaves no listener", async () => {
@@ -1341,9 +1353,15 @@ describe("vector 39: syncOn define — the non-deferral matrix", () => {
       defineUpgrading(tag, Plain, target);
       await nextMacrotask();
 
-      expect(declarationReads).toBe(1); // discovery re-ran exactly once
+      // Discovery re-ran. How often it reads the declaration while it runs is
+      // the implementation's to choose (§ Discovery model: discovery re-reads
+      // what it needs); that it does not run a second time is what counts.
+      expect(declarationReads).toBeGreaterThan(0);
+      const readsOfTheReRun = declarationReads;
       expect(onUpdate).not.toHaveBeenCalled();
       expect(listeners.added).toEqual([]);
+      await nextMacrotask();
+      expect(declarationReads).toBe(readsOfTheReRun); // no retry
 
       // Its answer is final: the class becoming bindable later changes nothing.
       Object.defineProperty(Plain, "wcBindable", {
