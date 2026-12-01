@@ -164,30 +164,30 @@ This protocol intentionally does **not** cover:
 
 ## Packages
 
-All 20 packages below are published on npm at the same lockstep version, each has its own test suite that runs as part of the workspace `npm test`, and all are at the same maturity baseline (pre-1.0, API stable within a `0.x.y` line per the [release notes](RELEASE_NOTES.md)). One sub-feature is explicitly tagged as experimental in its row: Qwik 2.x via `/v2` — the Qwik 1.x main export is stable.
+All 20 packages below are published on npm at the same lockstep version, and each has its own test suite that runs as part of the workspace `npm test`. Until 1.0 every package is pre-1.0: its API is stable within a `0.x.y` line, per the [release notes](RELEASE_NOTES.md). They reach 1.0 together, and the **Stability** column says what each is released as then. *Stable* means the package's public API and behavior change only in a new major version; *experimental* means that part may still change in a minor one. For the specification itself, see [SPEC-extensions.md § Stability at 1.0](SPEC-extensions.md#stability-at-10).
 
-| Package | Description |
-|---|---|
-| [@wc-bindable/core](packages/core/) | Protocol type definitions, `bind()` utility, `getWcBindableDeclaration()` and `isWcBindable()` discovery primitives |
-| [@wc-bindable/react](packages/react/) | React hook — `useWcBindable()` |
-| [@wc-bindable/vue](packages/vue/) | Vue.js composable — `useWcBindable()` |
-| [@wc-bindable/angular](packages/angular/) | Angular directive — `wcBindable` |
-| [@wc-bindable/svelte](packages/svelte/) | Svelte action — `use:wcBindable` |
-| [@wc-bindable/alpine](packages/alpine/) | Alpine.js plugin — `x-wc-bindable` directive |
-| [@wc-bindable/lit](packages/lit/) | Lit ReactiveController — `WcBindableController` |
-| [@wc-bindable/marko](packages/marko/) | Marko helper — `wcBindable()` (Marko 5 + 6) |
-| [@wc-bindable/mithril](packages/mithril/) | Mithril.js helper — `wcBindable()` / `createWcBindable()` |
-| [@wc-bindable/preact](packages/preact/) | Preact hook — `useWcBindable()` |
-| [@wc-bindable/qwik](packages/qwik/) | Qwik composable — `useWcBindable()` (Qwik 1.x; Qwik 2.x via `/v2`, experimental) |
-| [@wc-bindable/riot](packages/riot/) | Riot.js helper — `wcBindable()` / `createWcBindable()` |
-| [@wc-bindable/solid](packages/solid/) | SolidJS primitive — `createWcBindable()` / `use:wcBindable` |
-| [@wc-bindable/stencil](packages/stencil/) | Stencil controller — `WcBindableController` |
-| [@wc-bindable/vanjs](packages/vanjs/) | VanJS helper — `wcBindable()` / `createWcBindable()` |
-| [@wc-bindable/mobx](packages/mobx/) | MobX helper — `wcBindable()` / `createWcBindable()` |
-| [@wc-bindable/rxjs](packages/rxjs/) | RxJS helper — `wcBindable()` / `createWcBindable()` (one `BehaviorSubject` per property) |
-| [@wc-bindable/signals](packages/signals/) | TC39 Signals (`signal-polyfill`) helper — `wcBindable()` / `createWcBindable()` |
-| [@wc-bindable/composite](packages/composite/) | Composition profile — expose many wc-bindable targets as one, with headless, declarative custom-element, and Lit authoring APIs |
-| [@wc-bindable/remote](packages/remote/) | Remote proxy — connect Core and Shell over a network via WebSocket or custom transport |
+| Package | Description | Stability |
+|---|---|---|
+| [@wc-bindable/core](packages/core/) | Protocol type definitions, `bind()` utility, `getWcBindableDeclaration()` and `isWcBindable()` discovery primitives | Stable |
+| [@wc-bindable/react](packages/react/) | React hook — `useWcBindable()` | Stable |
+| [@wc-bindable/vue](packages/vue/) | Vue.js composable — `useWcBindable()` | Stable |
+| [@wc-bindable/angular](packages/angular/) | Angular directive — `wcBindable` | Stable |
+| [@wc-bindable/svelte](packages/svelte/) | Svelte action — `use:wcBindable` | Stable |
+| [@wc-bindable/alpine](packages/alpine/) | Alpine.js plugin — `x-wc-bindable` directive | Stable |
+| [@wc-bindable/lit](packages/lit/) | Lit ReactiveController — `WcBindableController` | Stable |
+| [@wc-bindable/marko](packages/marko/) | Marko helper — `wcBindable()` (Marko 5 + 6) | Stable |
+| [@wc-bindable/mithril](packages/mithril/) | Mithril.js helper — `wcBindable()` / `createWcBindable()` | Stable |
+| [@wc-bindable/preact](packages/preact/) | Preact hook — `useWcBindable()` | Stable |
+| [@wc-bindable/qwik](packages/qwik/) | Qwik composable — `useWcBindable()` (Qwik 1.x; Qwik 2.x via `/v2`, experimental) | Stable; the `/v2` entry point is experimental |
+| [@wc-bindable/riot](packages/riot/) | Riot.js helper — `wcBindable()` / `createWcBindable()` | Stable |
+| [@wc-bindable/solid](packages/solid/) | SolidJS primitive — `createWcBindable()` / `use:wcBindable` | Stable |
+| [@wc-bindable/stencil](packages/stencil/) | Stencil controller — `WcBindableController` | Stable |
+| [@wc-bindable/vanjs](packages/vanjs/) | VanJS helper — `wcBindable()` / `createWcBindable()` | Stable |
+| [@wc-bindable/mobx](packages/mobx/) | MobX helper — `wcBindable()` / `createWcBindable()` | Stable |
+| [@wc-bindable/rxjs](packages/rxjs/) | RxJS helper — `wcBindable()` / `createWcBindable()` (one `BehaviorSubject` per property) | Stable |
+| [@wc-bindable/signals](packages/signals/) | TC39 Signals (`signal-polyfill`) helper — `wcBindable()` / `createWcBindable()` | Stable |
+| [@wc-bindable/composite](packages/composite/) | Composition profile — expose many wc-bindable targets as one, with headless, declarative custom-element, and Lit authoring APIs | Stable. Implements tiers T1 and T2 of the profile; T3 is not implemented |
+| [@wc-bindable/remote](packages/remote/) | Remote proxy — connect Core and Shell over a network via WebSocket or custom transport | Stable |
 
 ## Quick start
 
