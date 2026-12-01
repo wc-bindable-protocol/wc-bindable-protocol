@@ -252,6 +252,49 @@ From the same review
 | A source list that repeats an id. | It is rejected. Give each source an id of its own. |
 | A source whose declaration core's discovery refuses. | The declarative paths reject it. Fix the declaration. |
 
+## `@wc-bindable/core`: an implementation written from the specification alone
+
+([#60](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/60)) An implementation of `bind()`,
+`getWcBindableDeclaration()` and `isWcBindable()` was written from SPEC.md
+alone, without the package's source, and passed all 110 core conformance
+tests on its first run. Where it had to choose because the text did not say,
+it recorded the choice: 24 of them. Each is now settled in SPEC.md, and five
+showed the reference implementation breaking a rule the text already had or
+now states:
+
+- **An options object whose `syncOn` accessor throws, or a revoked `Proxy` as
+  `syncOn`, made `bind()` throw.** A malformed `syncOn` must not. `syncOn` is
+  now read once, when `bind()` is called.
+- **A target whose `isConnected` read throws** (a `Proxy`) left the listeners
+  attached under `syncOn: "connect"`: the decision to defer was taken outside
+  the guard that tears them down.
+- **Under `syncOn: "connect"`, an `onUpdate` that unbinds and then throws ran
+  the cleanup twice.**
+- **A registry whose `whenDefined()` returns no promise** made `bind()` throw,
+  and left behind a wait that later binds on the same tag joined and never
+  left.
+- **A declaration changed while a binding was live** made `unbind()` remove a
+  listener under the new event name and leave the original one attached.
+  Each descriptor is now read once, when its property is registered.
+
+And one change of behavior, which the specification now requires:
+
+| What to check | Why |
+|---|---|
+| An `onUpdate` that calls its own `unbind()` during a deferred initial sync (`syncOn: "connect"` or `"define"`) | It no longer receives the remaining properties of that sync. Nothing is delivered after the cleanup has been called. |
+| Code that changes a declaration's descriptors while a binding is live, expecting the binding to follow | The binding keeps what it read when it registered. Bind again to pick up a new declaration. |
+| Code that changes `options.syncOn` after calling `bind()` | The bind keeps the modes it was called with. |
+
+`BindOptions.syncOn` also accepts a `readonly` array, so `{ syncOn: ["define",
+"connect"] as const }` type-checks.
+
+SPEC.md's JavaScript reference block, run as it is against the conformance
+suite, passes all of it; it now carries the same fixes, and is stated to be
+informative. Two tests asked for more than the specification: the
+one-wait-per-tag check of vector 38, which the vector itself calls optional,
+and a test that counted reads of the declaration where the specification
+allows re-reading. Both now test only what is required.
+
 ## Spec & conformance
 
 - **The review notes of TODO.md are closed**

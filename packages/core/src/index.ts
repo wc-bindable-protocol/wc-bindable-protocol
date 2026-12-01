@@ -289,31 +289,53 @@ export interface BindOptions {
    * absence of a deferral), and unrecognized entries are ignored the same
    * way an unrecognized bare string is.
    */
-  syncOn?: SyncOnMode | SyncOnMode[];
+  syncOn?: SyncOnMode | readonly SyncOnMode[];
 }
 
 /** A single `BindOptions.syncOn` mode. See {@link BindOptions.syncOn}. */
 export type SyncOnMode = "call" | "connect" | "define";
 
+/** The deferrals a caller's `syncOn` requests. */
+interface SyncModes {
+  /** Defer discovery until the tag is defined. */
+  define: boolean;
+  /** Defer the initial sync until the element is connected. */
+  connect: boolean;
+}
+
 /**
- * Does the caller's `syncOn` request `mode`?
- *
- * Accepts the bare-string and array forms, and — like every other input
- * `bind()` takes — MUST NOT throw on a malformed value: an unrecognized
- * string, an array holding unrecognized entries, a non-string non-array,
- * and a `Proxy`-wrapped array whose index reads throw all resolve to
- * "this mode was not requested", i.e. the `"call"` default. See SPEC.md
- * § Deferring the Initial Sync Until Connection (unknown-value rule).
+ * Does `syncOn` request `mode`? Accepts the bare-string and array forms.
+ * Each mode is searched on its own, so a hostile array whose reads raise
+ * fails only the search that hit the throw.
  */
-function wantsSyncMode(options: BindOptions | undefined, mode: SyncOnMode): boolean {
-  const syncOn = options?.syncOn;
+function requestsMode(syncOn: unknown, mode: SyncOnMode): boolean {
   if (syncOn === mode) return true;
-  if (!Array.isArray(syncOn)) return false;
   try {
-    return syncOn.includes(mode);
+    return Array.isArray(syncOn) && syncOn.includes(mode);
   } catch {
     return false;
   }
+}
+
+/**
+ * Read the caller's `syncOn` once, when `bind()` is called.
+ *
+ * Like every other input `bind()` takes, it MUST NOT throw on a malformed
+ * value: an unrecognized string, an array holding unrecognized entries, a
+ * non-string non-array, a `Proxy`-wrapped array whose reads throw (a
+ * revoked one included), and an options object whose `syncOn` accessor
+ * throws all resolve to "this mode was not requested", i.e. the `"call"`
+ * default. See SPEC.md § Deferring the Initial Sync Until Connection
+ * (unknown-value rule).
+ */
+function readSyncModes(options: BindOptions | undefined): SyncModes {
+  let syncOn: unknown;
+  try {
+    syncOn = options?.syncOn;
+  } catch {
+    return { define: false, connect: false };
+  }
+  return { define: requestsMode(syncOn, "define"), connect: requestsMode(syncOn, "connect") };
 }
 
 // DOM globals are accessed through these locals so that the module
@@ -374,6 +396,9 @@ export function bind(
   if (typeof onUpdate !== "function") {
     throw new TypeError("bind: onUpdate must be a function");
   }
+  // Read once, here: a deferred bind keeps the modes it was called with,
+  // whatever happens to the options object later.
+  const modes = readSyncModes(options);
   // Discovery performs the full schema validation (descriptor shapes,
   // name-uniqueness within properties/inputs/commands). A declaration that
   // survives this check is protocol-valid and accepted by bind() without
@@ -381,17 +406,17 @@ export function bind(
   // true but bind() silently no-ops on the same target. "Protocol-valid"
   // is not a security predicate (see SPEC.md § Trust Boundaries).
   const decl = getWcBindableDeclaration(target);
-  if (decl !== undefined) return bindDeclared(target, decl, onUpdate, options);
+  if (decl !== undefined) return bindDeclared(target, decl, onUpdate, modes.connect);
 
   // Discovery failed. Under the default `"call"` (and under `"connect"`
   // alone, and under any unrecognized value per the unknown-syncOn
   // fallback) that is terminal — return the historical no-op. Only
   // `"define"` asks us to distinguish "not bindable" from "not upgraded
   // yet".
-  if (!wantsSyncMode(options, "define")) return () => {};
+  if (!modes.define) return () => {};
   const tag = pendingCustomElementTag(target);
   if (tag === undefined) return () => {};
-  return bindWhenDefined(target, tag, onUpdate, options);
+  return bindWhenDefined(target, tag, onUpdate, modes.connect);
 }
 
 /**
@@ -436,10 +461,13 @@ function addDefinitionWaiter(tag: string, waiter: () => void): boolean {
   let pending: Promise<unknown>;
   try {
     pending = customElementsRef!.whenDefined(tag);
+    // A registry whose whenDefined() throws synchronously, or returns
+    // something that is not a promise, is non-conformant (the DOM spec
+    // mandates a promise), but bind()'s MUST-NOT-throw-on-invalid-input
+    // posture applies here too. Checked before the pool entry exists, so
+    // a failed wait leaves none behind for later binds to join.
+    if (typeof (pending as { then?: unknown } | null)?.then !== "function") return false;
   } catch {
-    // A registry whose whenDefined() throws synchronously is non-conformant
-    // (the DOM spec mandates a rejected promise), but bind()'s MUST-NOT-
-    // throw-on-invalid-input posture applies here too.
     return false;
   }
 
@@ -497,7 +525,7 @@ function bindWhenDefined(
   target: unknown,
   tag: string,
   onUpdate: (name: string, value: unknown) => void,
-  options?: BindOptions,
+  deferUntilConnected: boolean,
 ): UnbindFn {
   let disposed = false;
   let inner: UnbindFn | undefined;
@@ -521,7 +549,10 @@ function bindWhenDefined(
     // discovery failure would have.
     if (decl === undefined) return;
     try {
-      inner = bindDeclared(target, decl, onUpdate, options);
+      // `() => disposed`: an unbind made from onUpdate during the initial
+      // sync below reaches this closure, not the one bindDeclared() is
+      // about to return, so the sync is told to stop through it.
+      inner = bindDeclared(target, decl, onUpdate, deferUntilConnected, () => disposed);
       // Unlike the synchronous path, the caller ALREADY holds this
       // closure's unbind function while the deferred initial sync runs —
       // so an `onUpdate` that tears itself down re-enters the cleanup
@@ -562,7 +593,8 @@ function bindDeclared(
   target: unknown,
   decl: WcBindableDeclaration,
   onUpdate: (name: string, value: unknown) => void,
-  options?: BindOptions,
+  deferUntilConnected: boolean,
+  cancelled: () => boolean = () => false,
 ): UnbindFn {
   // After the discovery guard, `target` is known to expose
   // addEventListener / removeEventListener (the helper's EventTarget
@@ -583,24 +615,38 @@ function bindDeclared(
   // the consumer's `onUpdate` callback can throw). Without this wrapper,
   // a throw at registration leaves N-1 listeners attached without ever
   // returning the unbind function to the caller — a permanent leak.
+  //
+  // The cleanups run at most once per bind: a deferred initial sync can be
+  // unbound from its own onUpdate (which runs them) and throw afterwards.
   const runOrCleanup = (fn: () => void) => {
     try {
       fn();
     } catch (err) {
-      disposed = true;
-      cleanups.forEach((c) => {
-        try { c(); } catch { /* swallow secondary errors during cleanup */ }
-      });
+      if (!disposed) {
+        disposed = true;
+        cleanups.forEach((c) => {
+          try { c(); } catch { /* swallow secondary errors during cleanup */ }
+        });
+      }
       throw err;
     }
   };
 
+  // Each descriptor is read once, at registration: the listener uses the
+  // name and getter read here, its removal the event name read here, and
+  // the initial sync walks the names read here. A declaration that changes
+  // while the binding is live is not observed by it, and cannot make the
+  // removal miss the listener the registration added.
+  const names: string[] = [];
   runOrCleanup(() => {
     for (const prop of properties) {
+      const name = prop.name;
+      const eventName = prop.event;
       const getter = prop.getter ?? DEFAULT_GETTER;
-      const handler = (event: Event) => onUpdate(prop.name, getter(event));
-      et.addEventListener(prop.event, handler);
-      cleanups.push(() => et.removeEventListener(prop.event, handler));
+      const handler = (event: Event) => onUpdate(name, getter(event));
+      et.addEventListener(eventName, handler);
+      cleanups.push(() => et.removeEventListener(eventName, handler));
+      names.push(name);
     }
   });
 
@@ -612,14 +658,16 @@ function bindDeclared(
   // listeners and any deferred-sync observer are torn down before the
   // error reaches the caller.
   const initialSync = () => {
-    if (disposed) return;
-    for (const prop of properties) {
+    for (const name of names) {
+      // Checked before every property: an onUpdate that unbinds ends the
+      // sync, and nothing more is delivered to it.
+      if (disposed || cancelled()) return;
       // Use `in` so that a property whose current value is `undefined` is
       // still observable on first sync — distinguishing "value is undefined"
       // from "property is not exposed on the target".
-      if (prop.name in et) {
-        const current = (et as unknown as Record<string, unknown>)[prop.name];
-        onUpdate(prop.name, current);
+      if (name in et) {
+        const current = (et as unknown as Record<string, unknown>)[name];
+        onUpdate(name, current);
       }
     }
   };
@@ -633,19 +681,30 @@ function bindDeclared(
   // include the observer.disconnect() — i.e. NOT a no-op.
   //
   // Reached both from bind() directly and from the deferred-discovery path,
-  // which forwards the caller's original options — so `["define",
+  // which forwards the modes read at the bind() call — so `["define",
   // "connect"]` still defers the initial sync here after the definition
   // arrives.
-  const canDefer =
-    wantsSyncMode(options, "connect") &&
-    properties.length > 0 &&
+  //
+  // The reads of the target (`instanceof`, `isConnected`) run inside
+  // runOrCleanup: the listeners are attached by now, and a Proxy target's
+  // traps can throw here.
+  let deferral: { ObserverCtor: typeof MutationObserver; observed: Document } | undefined;
+  if (
+    deferUntilConnected &&
+    names.length > 0 &&
     HTMLElementCtor !== undefined &&
-    et instanceof HTMLElementCtor &&
-    !et.isConnected &&
     documentRef !== undefined &&
-    MutationObserverCtor !== undefined;
+    MutationObserverCtor !== undefined
+  ) {
+    const ElementCtor = HTMLElementCtor;
+    const found = { ObserverCtor: MutationObserverCtor, observed: documentRef };
+    runOrCleanup(() => {
+      if (et instanceof ElementCtor && !et.isConnected) deferral = found;
+    });
+  }
 
-  if (canDefer) {
+  if (deferral !== undefined) {
+    const { ObserverCtor, observed } = deferral;
     // Observe document mutations until the target becomes connected, then
     // run the initial sync once. The observer is also torn down by unbind().
     // NOTE: MutationObserver does not traverse shadow roots; see
@@ -677,13 +736,13 @@ function bindDeclared(
     };
     cleanups.push(disposeObserver);
     runOrCleanup(() => {
-      observer = new MutationObserverCtor(() => {
+      observer = new ObserverCtor(() => {
         if (htmlTarget.isConnected) {
           disposeObserver();
           runOrCleanup(initialSync);
         }
       });
-      observer.observe(documentRef, { childList: true, subtree: true });
+      observer.observe(observed, { childList: true, subtree: true });
     });
   } else {
     runOrCleanup(initialSync);

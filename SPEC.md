@@ -44,6 +44,20 @@ The protocol requires no library dependencies and relies solely on standard plat
 
 ---
 
+## Non-goals
+
+The protocol does not:
+
+- **Synchronize in both directions on its own.** `inputs` and `commands` are declarations. Setting an input and invoking a command are always explicit actions of the consumer.
+- **Integrate with forms** (`FormData`, form-associated custom elements), or address server-side rendering and hydration.
+- **Validate values for the application.** Values reach the consumer as they are, and checking their types is the consumer's job. Extension 2 validates the shape of what crosses a wire, not what it means.
+- **Make the initial sync transactional** ([§ Teardown Contract](#teardown-contract)), or own a host lifecycle ([§ Deferring the Initial Sync Until Connection](#deferring-the-initial-sync-until-connection)).
+- **Provide security.** The declaration and the target are trusted code ([§ Trust Boundaries](#trust-boundaries)), and Extension 2 is a protocol layer, not a security boundary ([SPEC-extensions.md § Threat model](SPEC-extensions.md#threat-model-shared-by-extensions-1-and-2)).
+
+README.md § Non-goals restates the first three for readers new to the protocol.
+
+---
+
 ## Protocol Model and Assumptions
 
 This section names the load-bearing model choices the rest of the spec depends on. Every later rule presupposes them, so re-stating them once in one place makes the chain of derivations explicit and lets readers locate the right normative section quickly.
@@ -65,6 +79,22 @@ The separation lets the core protocol stay narrow (observation only) while exten
 ### Role model — Producer target vs Consumer-side bind target
 
 The two roles introduced in § Overview are the central model split: a **producer target** dispatches events; a **consumer-side bind target** observes them. They share the `add` / `removeEventListener` surface but a consumer-side target is NOT required to expose `dispatchEvent`. A relay wrapper, remote proxy, or test double that re-emits events through an internal channel is a valid bind target even when it deliberately hides `dispatchEvent`. This is why `bind()` works transparently against `RemoteCoreProxy` despite the proxy not being a literal event source.
+
+### Terms
+
+| Term | Meaning in this document |
+|---|---|
+| **Producer target** | The object whose constructor carries `wcBindable` and which dispatches the change events. A headless one, an `EventTarget` that holds the state, is often called a **Core**. |
+| **Consumer-side bind target** | Anything passed to `bind()`: a producer target, a remote proxy, a relay, a test double. |
+| **`bind()` implementation** | The code that performs discovery, registration, the initial sync and teardown: the subject of facet 1O and of Level 2. Where this document says **adapter** without a qualifier, it means a `bind()` implementation. |
+| **Framework adapter** | A library that wraps `bind()` for one framework. It is not a conformance subject; a rule that applies to one says so. |
+| **Shell** | An `HTMLElement` that exposes a Core to the DOM (§ Web Component). Not to be confused with a producer-side shell. |
+| **Consumer-side proxy** | A bind target that stands for a producer elsewhere, such as Extension 2's remote proxy. |
+| **Producer-side shell** | The code that exposes a producer target over a transport and forwards its changes, in [SPEC-extensions.md § Extension 2](SPEC-extensions.md#extension-2--wire-format-remote-proxying). |
+| **Transport adapter** | The code that carries Extension 2's messages between a consumer-side proxy and a producer-side shell. |
+| **Applier** | Code that applies `set` / `invoke` to a live target ([SPEC-extensions.md § Applier profile](SPEC-extensions.md#applier-profile)). |
+| **Composed shell** | A target that exposes the members of several sources under one declaration ([SPEC-extensions.md § Extension 4](SPEC-extensions.md#extension-4--composition)). |
+| **Layer 1 / 2 / 3** | Local observation, interface declaration, and the remote transport profile, as README.md § The protocol in three layers names them. |
 
 ### Trust model — the declaration is executable, not inert metadata
 
@@ -264,7 +294,7 @@ Any object an adapter is asked to bind against MUST therefore expose a `construc
   - **Version reporting.** The wrapper MUST report the same `version` integer that the wrapped target's declaration carries. The wrapper does NOT need to verify or "match" the version against anything before reporting it — the [Versioning](#versioning) policy guarantees every adapter on either side accepts every integer `>= 1`, so wrappers simply propagate the value faithfully. (Reporting fidelity is required; a separate matching/checking step is not.)
 - Implementations that wrap one declaration per instance (i.e. multiple wrapped targets coexisting on the same page) MUST give each instance an **isolated** `constructor.wcBindable` — sharing a single constructor across instances with different declarations would break `isWcBindable()` and `bind()` for every instance after the first declaration write. The typical pattern is to synthesize a unique subclass per wrapped target.
 
-Adapters MUST NOT cache the declaration across binds — re-read `target.constructor.wcBindable` on each `bind()` call so that proxies whose declaration changes on reconnect are observed correctly.
+Adapters MUST NOT cache the declaration across binds: each `bind()` call runs discovery on the target as it is then, and two binds of the same target are independent. Within one binding, `bind()` reads each property descriptor once, when it registers the property — its `name`, its `event` and its `getter` — and the listener, its removal and the initial sync use what it read then. A declaration that changes while a binding is live is not observed by that binding. A target that needs a different declaration is a different target (compare [SPEC-extensions.md Extension 4 § 11](SPEC-extensions.md#11-dynamic-reconfiguration)).
 
 ### Discovery API
 
@@ -272,12 +302,16 @@ Implementations **MUST** expose two discovery primitives whose contracts are obs
 
 | Function | Returns | Contract |
 |---|---|---|
-| `getWcBindableDeclaration(target)` | `WcBindableDeclaration \| undefined` | Resolves the declaration via the rule above and **fully validates** it. Returns `undefined` if any of the following hold: `target` does not satisfy the minimum EventTarget capability (`typeof target.addEventListener !== "function"` or `typeof target.removeEventListener !== "function"`); `target.constructor.wcBindable` is missing; `protocol !== "wc-bindable"`; `version` is not an integer `>= 1`; `properties` is not an array; `inputs` or `commands` is present (anything but `undefined`) and is not an array; any property descriptor is missing a non-empty string `name` or `event`, or has a non-function `getter`; any input or command descriptor is missing a non-empty string `name`, has a non-string `attribute`, has a non-boolean `async`, or has a `requires` that is not an array of non-empty strings; any `name` is duplicated within `properties`, within `inputs`, or within `commands`. MUST NOT throw. MUST NOT consult any source other than `target.constructor.wcBindable` (and the EventTarget-capability test on `target` itself). The validation covers every Schema-typed field, including the optional hint fields (`attribute`, `async`, `requires`) that core does not interpret — type-checking them here keeps the "discovery succeeded ⇒ Schema is well-formed" guarantee honest for extension consumers that DO interpret them. |
+| `getWcBindableDeclaration(target)` | `WcBindableDeclaration \| undefined` | Resolves the declaration via the rule above and **fully validates** it. Returns `undefined` if any of the following hold: `target` does not satisfy the minimum EventTarget capability (`typeof target.addEventListener !== "function"` or `typeof target.removeEventListener !== "function"`); `target.constructor.wcBindable` is missing; `protocol !== "wc-bindable"`; `version` is not an integer `>= 1`; `properties` is not an array; `inputs` or `commands` is present (anything but `undefined`) and is not an array; any property descriptor is missing a non-empty string `name` or `event`, or has a non-function `getter`; any input or command descriptor is missing a non-empty string `name`; any input descriptor has a non-string `attribute`; any command descriptor has a non-boolean `async`, or a `requires` that is not an array of non-empty strings (each hint is checked on the descriptor kind that defines it; on the other kind it is an unknown field, and unknown fields are ignored); any `name` is duplicated within `properties`, within `inputs`, or within `commands`. MUST NOT throw. MUST NOT consult any source other than `target.constructor.wcBindable` (and the EventTarget-capability test on `target` itself). The validation covers every Schema-typed field, including the optional hint fields (`attribute`, `async`, `requires`) that core does not interpret — type-checking them here keeps the "discovery succeeded ⇒ Schema is well-formed" guarantee honest for extension consumers that DO interpret them. |
 | `isWcBindable(target)` | `boolean` | A type guard that is exactly equivalent to `getWcBindableDeclaration(target) !== undefined`. Implementations MAY (and SHOULD) implement it as that one-line forward. |
+
+**Absent, `undefined` and `null`.** An optional field whose value is `undefined` is absent: a descriptor with `getter: undefined` uses the default getter, and a declaration with `inputs: undefined` has no inputs. `null` is a value, not an absence, and a `null` in an optional field makes the declaration invalid like any other value of the wrong type.
+
+**Shapes.** `target` is an object or a function; a primitive is not bindable, whatever its prototype provides. Every descriptor is an object, and not a function. Every element of a list is a descriptor: a hole in an array reads as `undefined` and makes the list invalid. The declaration itself is checked through its fields.
 
 **Discovery is bindability — for `bind()` from `@wc-bindable/core`.** Because `getWcBindableDeclaration()` performs the complete schema validation (including the duplicate-name rule that invalidates a declaration per § Property Descriptor / § Input Descriptor / § Command Descriptor), a declaration that survives this filter is accepted by `bind()` as valid; whether listeners are installed depends on whether `properties` is non-empty (see § Property Descriptor for the empty-array case). The **malformed-declaration silent fallback to the non-bindable no-op path** that an earlier draft permitted is now impossible: discovery either rejects the target (and `bind()` returns the same non-bindable `() => {}` no-op) or accepts it (and `bind()` installs the declared listeners, or returns a functional no-op cleanup when `properties` is legitimately empty). The two no-op shapes are observationally identical at the cleanup callsite — by design, per § Property Descriptor — but they are produced by structurally different paths (`isWcBindable() === false` vs `=== true` with empty properties), and that distinction is what gates downstream logic. Consumers can therefore use `isWcBindable()` as the single decision point for "will `bind()` accept this target as a valid wc-bindable target and return a valid cleanup?" — **not** as a literal "will listeners be installed?" predicate. An empty `properties: []` is a valid declaration (see § Property Descriptor) describing a command-only target; `isWcBindable()` returns `true` for it and `bind()` accepts it, but no listeners are installed and no initial-sync event is delivered because there is nothing to observe — the cleanup is a functional no-op. The equivalence is between "passes discovery" and "is a valid bindable target", not "passes discovery" and "drives event listeners". This distinction matters for conformance tests that gate on `isWcBindable` and then assert listener-related side effects. (For why the discovery and bindability checks are unified rather than split, see [§ Appendix: Design rationale notes](#appendix-design-rationale-notes).)
 
-The "discovery is bindability" equivalence assumes the target's declaration is **stable for the duration of the bind**: it relies on the fact that the schema `getWcBindableDeclaration()` validated is the same schema `bind()` walks a few statements later. A hostile target whose accessor properties or `Proxy` traps return different values on successive reads can present a valid schema to discovery and an invalid one to `bind()` (or vice versa). This is outside the spec's threat model — see [§ Trust Boundaries](#trust-boundaries) — but third-party implementers writing against the equivalence should know the implicit assumption.
+The "discovery is bindability" equivalence assumes the target's declaration is **stable between discovery and registration**: it relies on the fact that the schema `getWcBindableDeclaration()` validated is the same schema `bind()` reads a few statements later, when it registers each property ([§ Discovery Contract](#discovery-contract)). A hostile target whose accessor properties or `Proxy` traps return different values on successive reads can present a valid schema to discovery and an invalid one to `bind()` (or vice versa). This is outside the spec's threat model — see [§ Trust Boundaries](#trust-boundaries) — but third-party implementers writing against the equivalence should know the implicit assumption.
 
 > **Discovery is a validation gate, not a normalized-snapshot factory.** `getWcBindableDeclaration()` returns either the live declaration object as it exists on `target.constructor.wcBindable` (when every Schema-typed field is well-formed) or `undefined` (otherwise). It does NOT freeze, deep-clone, or otherwise hand `bind()` an immutable snapshot — both discovery and `bind()` re-read the underlying descriptors when they need them. This is a deliberate model choice: the protocol's trust model assumes the target is consumer-loaded code, so the cost of normalizing a snapshot (allocation, deep-equality comparison, deciding what "frozen" means for a `getter` function) is paid every `bind()` call without buying anything against the threats the spec actually defends against. A future revision MAY change this if the trust model widens, but the current contract is **live reference + per-read validation**, not snapshot. See the Discovery model bullet in [§ Protocol Model and Assumptions](#protocol-model-and-assumptions) for the model-level statement and [§ Trust Boundaries](#trust-boundaries) for the explicit non-extension of snapshotting across the validator → `bind()` pipeline.
 
@@ -314,7 +348,7 @@ When `getter` is omitted, the protocol defines the default getter as:
 (e) => e.detail
 ```
 
-Reactivity system adapters **MUST** implement this default. Component authors **SHOULD** dispatch `CustomEvent` with the new value set directly as `detail`:
+Reactivity system adapters **MUST** implement this default. A getter, the default one or a custom one, is called with the event as its only argument, and `onUpdate` with the property name and the value; neither is called with a particular `this`. A listener is added without options. Component authors **SHOULD** dispatch `CustomEvent` with the new value set directly as `detail`:
 
 ```javascript
 this.dispatchEvent(new CustomEvent('my-input:value-changed', { detail: this._value }));
@@ -362,9 +396,9 @@ A non-JS Level-3 implementation that is producer-only declares `{1P, 3-producer}
 |---|---|---|---|
 | **1** | **Protocol conformance** | Has two independently claimable facets — see § Level 1 facets below. | The names exported from the implementation; the wire format. |
 | **2** | **Core JS API compatibility** | The applicable Level 1 observer facet (**1O**; see § Level 1 facets), PLUS the three normatively-named exports: **`bind`**, **`getWcBindableDeclaration`**, **`isWcBindable`** (with the TypeScript surface and parameter shapes defined in [§ Normative TypeScript surface](#normative-typescript-surface), plus the runtime rule in [§ onUpdate validity](#onupdate-validity)). If the same implementation also ships producer targets or producer helpers, that producer surface MUST additionally satisfy 1P (see § Level 1 facets → "Facet implication for higher levels"). This is what makes a JavaScript reimplementation an import-line drop-in for `@wc-bindable/core` — every framework adapter does `import { bind } from "@wc-bindable/core"`, and a fork that exported `attach` instead would break every adapter even if it satisfied Level 1. | The remote wire format (Extension 2). |
-| **3** | **Remote wire conformance** | The applicable Level 1 facet **by role** — **1O** for a consumer-side remote proxy (the proxy is observed via `bind()` on the consumer) and **1P** for a producer-side remote shell (the shell dispatches change events for the wrapped Core); an implementation that ships both sides MUST satisfy both for the respective sides. See § Level 1 facets → "Facet implication for higher levels" for the role-split rule. PLUS the wire-format invariants in [SPEC-extensions.md § Extension 2](SPEC-extensions.md#extension-2--wire-format-remote-proxying) — message shapes, FIFO / JSON-shape / single-shell invariants, undefined enumeration, declaration fingerprint, transport adapter contract. A producer-side shell additionally MUST satisfy the Extension 1 applier profile as a relaying applier ([SPEC-extensions.md § Applier profile](SPEC-extensions.md#applier-profile)). An implementation that consumes or produces wc-bindable across a network MUST satisfy this. If the implementation also exposes JS bindings to local consumers, those bindings SHOULD additionally satisfy Level 2 for drop-in compatibility with the JS adapter ecosystem. | Application-specific transport choice; back-pressure policy beyond the spec minimums. |
+| **3** | **Remote wire conformance** | The applicable Level 1 facet **by role** — **1O** for a consumer-side remote proxy (the proxy is observed via `bind()` on the consumer) and **1P** for the target a producer-side remote shell exposes (the wrapped target dispatches the change events, and the shell forwards them); an implementation that ships both sides MUST satisfy both for the respective sides. See § Level 1 facets → "Facet implication for higher levels" for the role-split rule. PLUS the wire-format invariants in [SPEC-extensions.md § Extension 2](SPEC-extensions.md#extension-2--wire-format-remote-proxying) — message shapes, FIFO / JSON-shape / single-shell invariants, undefined enumeration, declaration fingerprint, transport adapter contract. A producer-side shell additionally MUST satisfy the Extension 1 applier profile as a relaying applier ([SPEC-extensions.md § Applier profile](SPEC-extensions.md#applier-profile)). An implementation that consumes or produces wc-bindable across a network MUST satisfy this. If the implementation also exposes JS bindings to local consumers, those bindings SHOULD additionally satisfy Level 2 for drop-in compatibility with the JS adapter ecosystem. | Application-specific transport choice; back-pressure policy beyond the spec minimums. |
 
-**Type names** (`OnUpdate`, `UnbindFn`, `BindOptions`, `WcBindableDeclaration`, ...) are NOT normatively named at any level — TypeScript users can re-import them under any local alias without breaking interop because the runtime call shape stays the same. **Constants** (`MIN_COMPATIBLE_VERSION`) are likewise not normatively named (per § Versioning); only their values are pinned. Level 2's identifier-name rule is intentionally narrow: only the three runtime entry points whose names cross the import boundary in the wild are pinned.
+**Type names** (`OnUpdate`, `UnbindFn`, `BindOptions`, `WcBindableDeclaration`, ...) are NOT normatively named at any level — TypeScript users can re-import them under any local alias without breaking interop because the runtime call shape stays the same. **Constants** (`MIN_COMPATIBLE_VERSION`) are likewise not normatively named (per § Versioning); only their values are pinned. Level 2's identifier-name rule is intentionally narrow: only the three runtime entry points whose names cross the import boundary in the wild are pinned. An implementation MAY export the types and the constant under the names this document uses, and need not export anything else; the reference code's `DEFAULT_GETTER` is internal.
 
 A non-JavaScript Level-1 implementation (for example, a Python sidecar that owns wc-bindable component instances inside a CPython runtime and exposes change events via a local socket) is a fully valid producer; it does not need to invent or expose anything called `bind`. If that same implementation also speaks the Extension 2 wire format to a JS consumer, it claims Level 1 + Level 3, not Level 2.
 
@@ -382,7 +416,7 @@ An implementation MAY claim 1P alone (typical: a non-JS server-side component im
 **Facet implication for higher levels.** Level 2 and Level 3 each pin a specific facet rather than mandating both. The rules are:
 
 - **Level 2 implies Level 1O.** The three normatively-named exports (`bind`, `getWcBindableDeclaration`, `isWcBindable`) are observer-side surfaces, so a Level 2 claim MUST satisfy 1O. If the same implementation also provides producer targets or producer helpers (component base classes, declaration generators, etc.), that producer surface MUST additionally satisfy 1P; an observer-only library (e.g. a third-party `bind()` reimplementation that ships no component authoring helpers) is Level 2 conformant on 1O alone.
-- **Level 3 splits by role.** A consumer-side remote proxy claiming Level 3 MUST satisfy 1O for its local bind-target surface (the proxy is observed via `bind()` on the consumer). A producer-side remote shell claiming Level 3 MUST satisfy 1P for the target it exposes (it dispatches change events for the wrapped Core). An implementation that ships both sides (the common case for `@wc-bindable/remote` and its eventual peers) MUST satisfy both 1O and 1P for the respective sides; an implementation that ships only one side (a non-JS sidecar that is producer-only, or a thin observer-only client) is Level 3 conformant on the matching facet alone.
+- **Level 3 splits by role.** A consumer-side remote proxy claiming Level 3 MUST satisfy 1O for its local bind-target surface (the proxy is observed via `bind()` on the consumer). A producer-side remote shell claiming Level 3 MUST expose a target that satisfies 1P: the wrapped target dispatches the change events, and the shell forwards them. A producer that is not written in JavaScript satisfies 1P through what a consumer can observe of it: the declaration it advertises is valid under [§ Schema](#schema), and it reports every change to a declared property (in Extension 2, as an `update`). An implementation that ships both sides (the common case for `@wc-bindable/remote` and its eventual peers) MUST satisfy both 1O and 1P for the respective sides; an implementation that ships only one side (a non-JS sidecar that is producer-only, or a thin observer-only client) is Level 3 conformant on the matching facet alone.
 
 ---
 
@@ -392,12 +426,11 @@ A reactivity system that supports this protocol should:
 
 1. Read `target.constructor.wcBindable`
 2. Verify `protocol === "wc-bindable"` and `version` is an integer `>= 1` (see [Versioning](#versioning))
-3. For each property descriptor:
-   a. Attach an event listener for subsequent changes
-   b. Perform the initial-value synchronization (see below)
-4. Return a function that removes every listener registered above (the **teardown contract**, see below)
+3. Attach an event listener for subsequent changes, for each property descriptor
+4. Perform the initial-value synchronization for each of them (see below), after every listener is attached
+5. Return a function that removes every listener registered above (the **teardown contract**, see below)
 
-> **This 4-step list is a simplification.** The full, normative validation that `bind()` MUST perform — descriptor-shape checks (non-empty string `name` / `event`, function-or-undefined `getter`), name-uniqueness within `properties` / `inputs` / `commands`, the EventTarget-capability check on `target` itself, and the MUST-NOT-throw guard for pathological constructors — is specified in [§ Discovery API](#discovery-api). The reference implementation that follows this guide routes the validation through `getWcBindableDeclaration()`, which performs all of the above; if you re-implement `bind()` from scratch following only the 4 steps above, you will reproduce the "isWcBindable returns true but bind silently no-ops" footgun that the discovery-is-bindability rule exists to prevent. Always consult § Discovery API for the complete check set.
+> **This 5-step list is a simplification.** The full, normative validation that `bind()` MUST perform — descriptor-shape checks (non-empty string `name` / `event`, function-or-undefined `getter`), name-uniqueness within `properties` / `inputs` / `commands`, the EventTarget-capability check on `target` itself, and the MUST-NOT-throw guard for pathological constructors — is specified in [§ Discovery API](#discovery-api). The reference implementation that follows this guide routes the validation through `getWcBindableDeclaration()`, which performs all of the above; if you re-implement `bind()` from scratch following only the 5 steps above, you will reproduce the "isWcBindable returns true but bind silently no-ops" footgun that the discovery-is-bindability rule exists to prevent. Always consult § Discovery API for the complete check set.
 
 The `target` parameter accepts any **consumer-side bind target** — anything that exposes `addEventListener` / `removeEventListener` plus a valid `constructor.wcBindable` declaration. `HTMLElement` instances and headless `EventTarget` subclasses are the common cases; relay proxies that satisfy the consumer-side capability set without literally extending `EventTarget` are also valid. See [§ Overview](#overview) for the producer-vs-consumer capability split.
 
@@ -407,7 +440,7 @@ The `target` parameter accepts any **consumer-side bind target** — anything th
 
 The throw timing is split by conformance level:
 
-- **Level 2 (Core JS API compatibility):** `bind()` **MUST** throw a `TypeError` synchronously at call time, before discovery. The recommended pattern is `if (typeof onUpdate !== "function") throw new TypeError(...)` at the top of `bind()`. Deferring detection is non-conformant at Level 2 because for an empty-`properties` target (legitimate per § Property Descriptor) the deferred path never fires and the bug is silent — and Level 2 is the drop-in compatibility layer where surprise-silent behavior is precisely what breaks interop across framework adapters.
+- **Level 2 (Core JS API compatibility):** `bind()` **MUST** throw a `TypeError` synchronously at call time, before discovery. The recommended pattern is `if (typeof onUpdate !== "function") throw new TypeError(...)` at the top of `bind()`. Only the type is pinned; the message is implementation-defined. Deferring detection is non-conformant at Level 2 because for an empty-`properties` target (legitimate per § Property Descriptor) the deferred path never fires and the bug is silent — and Level 2 is the drop-in compatibility layer where surprise-silent behavior is precisely what breaks interop across framework adapters.
 - **Level 1O (observer-only conformance, no Level 2 claim):** `bind()` SHOULD throw a `TypeError` synchronously, MAY defer to the first attempted invocation. The MAY is preserved here only for minimal Layer-1 conceptual implementations that are not trying to be drop-in `@wc-bindable/core` replacements; any implementation a framework adapter imports as `bind` from `@wc-bindable/core` is at Level 2 and bound by the MUST above.
 
 The reference implementation throws synchronously regardless of which level a caller is targeting, because the cost (one `typeof` check) is negligible and the silent-bug failure mode is the same across both.
@@ -475,10 +508,12 @@ interface WcBindableElement {
   readonly constructor: WcBindableConstructor;
 }
 
-/** Companion type on `WcBindableElement.constructor`: a constructor whose
- *  produced instances are `EventTarget`s carrying a valid declaration on
- *  the `wcBindable` static field. Exposed so type-narrowing helpers and
- *  framework adapters can reference the constructor side directly. */
+/** Companion type on `WcBindableElement.constructor`: a constructor
+ *  carrying a valid declaration on the `wcBindable` static field. Exposed
+ *  so type-narrowing helpers and framework adapters can reference the
+ *  constructor side directly. Its instances are typed `EventTarget`, as a
+ *  producer target is; a bind target narrowed by `isWcBindable()` is only
+ *  promised the two listener methods of `WcBindableElement`. */
 type WcBindableConstructor = (new (...args: unknown[]) => EventTarget) & {
   wcBindable: WcBindableDeclaration;
 };
@@ -489,7 +524,7 @@ type OnUpdate = (name: string, value: unknown) => void;
 type UnbindFn = () => void;
 
 interface BindOptions {
-  syncOn?: SyncOnMode | SyncOnMode[];  // default: "call"
+  syncOn?: SyncOnMode | readonly SyncOnMode[];  // default: "call"
 }
 
 type SyncOnMode = "call" | "connect" | "define";
@@ -529,6 +564,8 @@ function bind(
 Third-party adapters that re-export `bind()` MUST preserve this signature, including the optional third argument. Higher-level binder layers (framework adapters that wrap `bind()` to drive React state, Vue refs, Angular outputs, etc.) MAY re-pack the callback into a framework-idiomatic shape — for example, the Angular adapter dispatches a single-argument `{ name, value }` event on a Subject because Angular outputs are single-argument. Re-packing at the framework layer is permitted; **changing the positional signature of the protocol-level `bind()` callback is not.** Additional optional fields on `BindOptions` MAY be added in later spec revisions; older implementations MUST ignore unrecognized fields rather than throw.
 
 The discovery primitives' parameter type is `unknown` deliberately: both `getWcBindableDeclaration` and `isWcBindable` are required to accept any input (a stray `null`, a plain object, a `Map` — anything callers might pass while probing for support) and return cleanly without throwing. Implementations that type the parameter more narrowly than `unknown` are non-conformant.
+
+**The JavaScript block below is reference code, not a further rule.** It implements the prose of this document and is kept in step with `@wc-bindable/core`. It is informative: where it and the prose differ, the prose decides. Where the prose leaves a choice open — how a cancelled `"define"` wait releases its target, the order of teardown, the identity of a no-op cleanup — the block shows one conforming choice without making it the only one.
 
 ```javascript
 const DEFAULT_GETTER = (e) => e.detail;
@@ -600,21 +637,11 @@ function isValidNamedList(list, isValidEntry) {
   if (!Array.isArray(list)) return false;
   const seen = new Set();
   for (const entry of list) {
-    // Snapshot `entry.name` ONCE WITHIN THIS FUNCTION so the uniqueness
-    // gate (`seen.has` / `seen.add`) reads the same value the type check
-    // a few lines below it reads — a hostile accessor on a Proxy-wrapped
-    // descriptor that returns a different string on successive reads
-    // would otherwise allow the second read to dodge the first read's
-    // gate. NOTE: this only locks the uniqueness gate to ONE read inside
-    // this function; it does NOT guarantee that downstream consumers
-    // (isValidEntry's own re-reads, the later bind() registration loop,
-    // initial-sync property access) observe the same value. Full read
-    // consistency across the discovery → bind() pipeline would require
-    // discovery to hand bind() a normalized snapshot of the declaration
-    // rather than re-walking the live target; this implementation does
-    // not do that because the spec's threat model (target is trusted —
-    // see § Trust Boundaries) considers the additional hardening
-    // unnecessary.
+    // `entry.name` is read again here, after isValidEntry() has read it.
+    // An accessor that answers differently on successive reads could make
+    // the two reads disagree; that is outside the threat model (the target
+    // is trusted — see § Trust Boundaries), so the validators do not
+    // snapshot what they read.
     if (!isValidEntry(entry)) return false;
     const name = entry.name;
     if (typeof name !== "string" || seen.has(name)) return false;
@@ -624,11 +651,8 @@ function isValidNamedList(list, isValidEntry) {
 }
 function isValidPropertyDescriptor(p) {
   if (!p || typeof p !== "object") return false;
-  // Same single-read rule as isValidNamedList, with the same scope
-  // caveat: this protects the type checks WITHIN this function from
-  // seeing different values across the three `typeof` reads, but
-  // bind() still re-reads `prop.name` / `prop.event` / `prop.getter`
-  // independently. Threat-model-acceptable for trusted targets.
+  // Each field is read once within this function. bind() reads the
+  // descriptor again when it registers the property (see bindDeclared).
   const name = p.name;
   const event = p.event;
   const getter = p.getter;
@@ -665,6 +689,23 @@ function isValidCommandDescriptor(p) {
   return true;
 }
 
+// Read the caller's syncOn once, when bind() is called. MUST NOT throw on
+// a malformed value: an unrecognized string, an array of unrecognized
+// entries, a non-string non-array, a Proxy-wrapped array whose reads throw
+// (a revoked one included), and an options object whose syncOn accessor
+// throws all resolve to "not requested", i.e. the "call" default. Each
+// mode is looked up on its own, so a throwing array fails only the lookup
+// that hit the throw. See § Composing syncOn modes.
+function readSyncModes(options) {
+  let syncOn;
+  try { syncOn = options?.syncOn; } catch { return { define: false, connect: false }; }
+  return { define: requestsMode(syncOn, "define"), connect: requestsMode(syncOn, "connect") };
+}
+function requestsMode(syncOn, mode) {
+  if (syncOn === mode) return true;
+  try { return Array.isArray(syncOn) && syncOn.includes(mode); } catch { return false; }
+}
+
 // The gate for the `syncOn: "define"` deferral: return the tag name to
 // wait on when discovery failed but `target` may still be an un-upgraded
 // custom element, or undefined when there is nothing to wait for. A `-`
@@ -673,18 +714,6 @@ function isValidCommandDescriptor(p) {
 // resolve. MUST NOT throw on any input shape (a hostile Proxy can raise
 // from the instanceof check or the localName read), same posture as
 // getWcBindableDeclaration.
-// Does the caller's syncOn request `mode`? Accepts the bare-string and
-// array forms. MUST NOT throw on a malformed value — an unrecognized
-// string, an array of unrecognized entries, a non-string non-array, and a
-// Proxy-wrapped array whose reads throw all resolve to "not requested",
-// i.e. the "call" default. See § Composing syncOn modes.
-function wantsSyncMode(options, mode) {
-  const syncOn = options?.syncOn;
-  if (syncOn === mode) return true;
-  if (!Array.isArray(syncOn)) return false;
-  try { return syncOn.includes(mode); } catch { return false; }
-}
-
 function pendingCustomElementTag(target) {
   if (customElementsRef === undefined || HTMLElementCtor === undefined) return undefined;
   try {
@@ -707,22 +736,25 @@ function bind(target, onUpdate, options) {
   if (typeof onUpdate !== "function") {
     throw new TypeError("bind: onUpdate must be a function");
   }
+  // Read once, here: a deferred bind keeps the modes it was called with,
+  // whatever happens to the options object later.
+  const modes = readSyncModes(options);
   // Discovery == bindability: a declaration that survives this check is
   // protocol-valid and accepted by bind(). The version check above is
   // permissive (every integer >= 1) per § Versioning; no adapter-specific
   // upper bound exists. "Protocol-valid" is not a security predicate
   // (see § Trust Boundaries).
   const decl = getWcBindableDeclaration(target);
-  if (decl !== undefined) return bindDeclared(target, decl, onUpdate, options);
+  if (decl !== undefined) return bindDeclared(target, decl, onUpdate, modes.connect);
 
   // Discovery failed. Under "call" / "connect" — and under any
   // unrecognized value, per the unknown-syncOn fallback — that is
   // terminal. Only "define" asks us to distinguish "not bindable" from
   // "not upgraded yet". See § Deferring Discovery Until Definition.
-  if (!wantsSyncMode(options, "define")) return () => {};
+  if (!modes.define) return () => {};
   const tag = pendingCustomElementTag(target);
   if (tag === undefined) return () => {};
-  return bindWhenDefined(target, tag, onUpdate, options);
+  return bindWhenDefined(target, tag, onUpdate, modes.connect);
 }
 
 // Pending "define" waits, pooled per tag name. whenDefined() cannot be
@@ -744,10 +776,13 @@ function addDefinitionWaiter(tag, waiter) {
   let pending;
   try {
     pending = customElementsRef.whenDefined(tag);
+    // A registry whose whenDefined() throws synchronously, or returns
+    // something that is not a promise, is non-conformant (the DOM spec
+    // mandates a promise), but bind()'s MUST-NOT-throw-on-invalid-input
+    // posture applies here too. Checked before the pool entry exists, so
+    // a failed wait leaves none behind for later binds to join.
+    if (typeof pending?.then !== "function") return false;
   } catch {
-    // A registry whose whenDefined() throws synchronously is
-    // non-conformant (the DOM spec mandates a rejected promise), but
-    // bind()'s MUST-NOT-throw-on-invalid-input posture applies here too.
     return false;
   }
 
@@ -781,7 +816,7 @@ function addDefinitionWaiter(tag, waiter) {
   return true;
 }
 
-function bindWhenDefined(target, tag, onUpdate, options) {
+function bindWhenDefined(target, tag, onUpdate, deferUntilConnected) {
   let disposed = false;
   let inner;
 
@@ -797,7 +832,10 @@ function bindWhenDefined(target, tag, onUpdate, options) {
     // as the synchronous discovery failure would have.
     if (decl === undefined) return;
     try {
-      inner = bindDeclared(target, decl, onUpdate, options);
+      // `() => disposed`: an unbind made from onUpdate during the initial
+      // sync reaches this closure, not the one bindDeclared() is about to
+      // return, so the sync is told to stop through it.
+      inner = bindDeclared(target, decl, onUpdate, deferUntilConnected, () => disposed);
       // Unlike the synchronous path, the caller ALREADY holds this
       // closure's unbind while the deferred initial sync runs, so an
       // onUpdate that tears itself down re-enters the cleanup below while
@@ -826,7 +864,7 @@ function bindWhenDefined(target, tag, onUpdate, options) {
   };
 }
 
-function bindDeclared(target, decl, onUpdate, options) {
+function bindDeclared(target, decl, onUpdate, deferUntilConnected, cancelled = () => false) {
   // After the discovery guard, `target` is known to expose
   // addEventListener / removeEventListener (the helper's consumer-side
   // capability check — see WcBindableElement in § Normative TypeScript
@@ -853,29 +891,44 @@ function bindDeclared(target, decl, onUpdate, options) {
   // leak — tear down every cleanup recorded to date and rethrow. The
   // registration loop is wrapped because a Proxy-wrapped relay target
   // (permitted by § Overview) may have an `addEventListener` whose `get`
-  // trap throws on the Nth iteration. See § Teardown Contract.
+  // trap throws on the Nth iteration. See § Teardown Contract. The
+  // cleanups run at most once per bind: a deferred initial sync can be
+  // unbound from its own onUpdate, which runs them, and throw afterwards.
   const runOrCleanup = (fn) => {
     try { fn(); } catch (err) {
-      disposed = true;
-      cleanups.forEach((c) => { try { c(); } catch {} });
+      if (!disposed) {
+        disposed = true;
+        cleanups.forEach((c) => { try { c(); } catch {} });
+      }
       throw err;
     }
   };
 
+  // Each descriptor is read once, at registration: the listener uses the
+  // name and getter read here, its removal the event name read here, and
+  // the initial sync walks the names read here. A declaration that changes
+  // while the binding is live is not observed by it.
+  const names = [];
   runOrCleanup(() => {
     for (const prop of decl.properties) {
+      const name = prop.name;
+      const eventName = prop.event;
       const getter = prop.getter ?? DEFAULT_GETTER;
-      const handler = (event) => onUpdate(prop.name, getter(event));
-      et.addEventListener(prop.event, handler);
-      cleanups.push(() => et.removeEventListener(prop.event, handler));
+      const handler = (event) => onUpdate(name, getter(event));
+      et.addEventListener(eventName, handler);
+      cleanups.push(() => et.removeEventListener(eventName, handler));
+      names.push(name);
     }
   });
 
   // Initial value synchronization — use `in` so that an explicitly-undefined
-  // property is still reported on first sync.
+  // property is still reported on first sync. Disposal is checked before
+  // every property: an onUpdate that unbinds ends the sync, and nothing
+  // more is delivered to it.
   const initialSync = () => {
-    for (const prop of decl.properties) {
-      if (prop.name in et) onUpdate(prop.name, et[prop.name]);
+    for (const name of names) {
+      if (disposed || cancelled()) return;
+      if (name in et) onUpdate(name, et[name]);
     }
   };
 
@@ -883,17 +936,21 @@ function bindDeclared(target, decl, onUpdate, options) {
   // path has nothing to do, and installing a MutationObserver here would
   // violate the "empty properties returns a real no-op cleanup" rule.
   // Reached from bind() directly AND from the deferred-discovery path,
-  // which forwards the caller's original options — so ["define",
+  // which forwards the modes read at the bind() call — so ["define",
   // "connect"] still defers the initial sync here after the definition
-  // arrives.
-  const canDefer =
-    wantsSyncMode(options, "connect") &&
-    decl.properties.length > 0 &&
+  // arrives. The reads of the target (`instanceof`, `isConnected`) run
+  // inside runOrCleanup: the listeners are attached by now, and a Proxy
+  // target's traps can throw here.
+  let canDefer = false;
+  if (
+    deferUntilConnected &&
+    names.length > 0 &&
     HTMLElementCtor !== undefined &&
-    et instanceof HTMLElementCtor &&
-    !et.isConnected &&
     documentRef !== undefined &&
-    MutationObserverCtor !== undefined;
+    MutationObserverCtor !== undefined
+  ) {
+    runOrCleanup(() => { canDefer = et instanceof HTMLElementCtor && !et.isConnected; });
+  }
 
   if (canDefer) {
     // Observer setup is wrapped in runOrCleanup so a throw from the
@@ -942,13 +999,15 @@ function bindDeclared(target, decl, onUpdate, options) {
 
 ### Teardown Contract
 
-`bind()` **MUST** return a function that, when called, removes every event listener (and any other resource — e.g. `MutationObserver`) the adapter installed during the call. This applies whether or not the target was actually bindable: a no-op cleanup function (`() => {}`) is the correct return value for non-`wc-bindable` targets.
+`bind()` **MUST** return a function that, when called, removes every event listener (and any other resource — e.g. `MutationObserver`) the adapter installed during the call. The order in which it removes them is not specified. This applies whether or not the target was actually bindable: a no-op cleanup function (`() => {}`) is the correct return value for non-`wc-bindable` targets, and whether each call returns a new function or a shared one is not specified.
 
 The returned cleanup function MUST be **idempotent** — calling it more than once MUST be a safe no-op on subsequent calls. The conforming way to satisfy this is a **re-entry guard inside the returned closure** (a `disposed` flag that the closure sets on first call and checks on every entry), so the idempotency MUST hold unconditionally rather than depending on each constituent cleanup being idempotent in isolation. The cleanups the adapter records internally (typically `removeEventListener` and `MutationObserver.disconnect()` invocations) happen to be idempotent in the browser standard library, but a hostile target — for instance a `Proxy`-wrapped relay whose `removeEventListener` raises or counts each call — is exactly the kind of bind target this spec accepts elsewhere; the closure-level guard makes the idempotency rule symmetric with the registration-side defensive wrapping in the reference implementation.
 
+**Nothing is delivered after the cleanup has been called.** Once the returned cleanup has been called, `bind()` MUST NOT call `onUpdate` again for that binding — not from a listener, and not for the remaining properties of an initial sync in progress — and MUST NOT run any cleanup a second time. This matters on the deferred paths, where the caller holds the cleanup while the initial sync runs: an `onUpdate` that unbinds can be called with the rest of the sync still to come, and an install-time throw can follow it.
+
 The `disposed` flag is also set by `runOrCleanup`'s catch path on **every** install-time throw, not only on the deferred path: a synchronous install-time throw (a hostile `addEventListener` failing on the Nth iteration during the registration loop, or a getter throwing during the synchronous initial sync) also marks the closure as already-disposed before re-throwing. Because the caller in the synchronous-throw case never receives the unbind function (the rethrow happens before `bind()` returns), the disposed flag in that case is unobservable from outside — but maintaining the invariant uniformly across both paths keeps the closure's idempotency rule trivially provable and avoids per-path special-casing inside the returned closure. The deferred-path observability is described below.
 
-**If anything inside `bind()` throws while installing resources** — including the listener-registration loop (e.g. a `Proxy`-wrapped relay target's `addEventListener` throws via a `get` trap on the Nth iteration), the synchronous initial-sync step (a property's `in` trap throws, a property getter throws on read, the consumer's `onUpdate` callback throws), or the deferred-sync observer's setup — the adapter **MUST** tear down every listener and observer it installed earlier in the same `bind()` call before letting the error propagate. Without this, the caller never receives the unbind function and the listener set leaks. This applies to **every** install-time throw, not only the initial-sync read. Cleanup callbacks that themselves throw during this fallback path SHOULD be swallowed; surfacing a cleanup-time secondary error in place of the original error is more confusing than useful.
+**If anything inside `bind()` throws while installing resources** — including the listener-registration loop (e.g. a `Proxy`-wrapped relay target's `addEventListener` throws via a `get` trap on the Nth iteration), the synchronous initial-sync step (a property's `in` trap throws, a property getter throws on read, the consumer's `onUpdate` callback throws), the reads of the target that decide whether to defer the initial sync (an `instanceof` or an `isConnected` read through a `Proxy`), or the deferred-sync observer's setup — the adapter **MUST** tear down every listener and observer it installed earlier in the same `bind()` call before letting the error propagate. Without this, the caller never receives the unbind function and the listener set leaks. This applies to **every** install-time throw, not only the initial-sync read. Cleanup callbacks that themselves throw during this fallback path SHOULD be swallowed; surfacing a cleanup-time secondary error in place of the original error is more confusing than useful.
 
 > **Partial-delivery state at the consumer.** Initial-sync delivers properties in declaration order. If `properties[0..k-1]` succeed but `properties[k]` throws, the consumer has already received `onUpdate(name, value)` calls for every successful property — those calls are observable and **final**. The adapter does NOT (and cannot) roll back consumer state on a subsequent throw. After `bind()` rethrows, the consumer therefore holds a partially-populated view of the target: keys it observed via successful `onUpdate` calls have real values, keys after the failure point have whatever default the consumer initialized with (typically nothing). Consumers that need all-or-nothing initial-sync semantics MUST snapshot their state before calling `bind()` and restore on caught exception themselves; the protocol does not provide a transactional initial sync.
 
@@ -958,7 +1017,7 @@ The `disposed` flag is also set by `runOrCleanup`'s catch path on **every** inst
 
 > **`whenDefined()`'s own rejection is not an adapter error.** `customElements.whenDefined()` rejects with a `SyntaxError` when the name is not a valid custom element name — the reserved hyphenated names (`font-face`, `annotation-xml`, `missing-glyph`, …) satisfy the `-` gate yet can never be defined. That rejection MUST be absorbed by the implementation (it carries no information the consumer can act on and the bind is simply a permanent no-op), and absorbing it MUST NOT also absorb a throw from the registration path above. The conformant shape is a two-argument `.then(onFulfilled, onRejected)` rather than a trailing `.catch()`, so that only the `whenDefined()` rejection reaches the handler while a registration throw propagates on the derived promise.
 
-**If `onUpdate` throws on a post-initial-sync event** — i.e. after `bind()` has returned and a normal change event fires the registered listener — the error propagates out of the event listener via the standard DOM dispatch path (i.e. it becomes an unhandled error on the dispatching event-loop turn). The listener remains attached; the adapter does NOT auto-unbind on consumer throws, and subsequent events continue to fire normally. Consumers that want fail-fast teardown on their own throws are responsible for calling the returned unbind from a catch in their `onUpdate`.
+**If `onUpdate` or a getter throws in an event listener** — at any time after `bind()` has returned, whether before a deferred initial sync or after it — the error propagates out of the event listener via the standard DOM dispatch path (i.e. it becomes an unhandled error on the dispatching event-loop turn). The listener remains attached; the adapter does NOT auto-unbind on consumer throws, and subsequent events continue to fire normally. Consumers that want fail-fast teardown on their own throws are responsible for calling the returned unbind from a catch in their `onUpdate`.
 
 **If a cleanup callback itself throws during the consumer-invoked unbind** — for example, a `Proxy`-wrapped target whose `removeEventListener` raises, or an overridden `observer.disconnect()` — the adapter **MUST** continue running the remaining cleanup callbacks instead of aborting. Without this, a single misbehaving cleanup at the head of the list would orphan every later listener and observer the same `bind()` installed, contradicting the "MUST remove every listener" rule. The conformant pattern is to wrap each cleanup invocation in `try { ... } catch {}` and swallow secondary errors; teardown is best-effort, not error-reporting. (Same rationale and shape as the synchronous initial-sync throw path described above.)
 
@@ -970,6 +1029,8 @@ Initial value synchronization is a **required** part of the protocol (not merely
 
 - If `prop.name in target` is `true`, the adapter **MUST** read `target[prop.name]` and deliver the value (including when it is `undefined`) to the consumer.
 - If `prop.name in target` is `false` (the property does not exist on the target), the adapter **MUST** skip the initial synchronization for that property. This is not an error.
+
+A `bind()` call attaches the listeners of all declared properties before it reads the first one for the initial sync, in every `syncOn` mode.
 
 The `in` operator is mandated specifically so that `undefined` can be distinguished from "property not declared on target". (For why, see [§ Appendix: Design rationale notes](#appendix-design-rationale-notes).)
 
@@ -991,14 +1052,14 @@ In `syncOn: "call"` the **event payload is authoritative** in case the initial-s
 | Mode | Initial-sync timing | Pre-sync event delivery | Disagreement winner (event payload vs property read) |
 |---|---|---|---|
 | `syncOn: "call"` (default) | Inside the same synchronous `bind()` frame | Impossible by construction (listeners + sync delivered in-frame; the only window is consumer-initiated `dispatchEvent` re-entry during the initial-sync loop) | **Event payload** is authoritative (`getter(event)` value is what the consumer holds last) |
-| `syncOn: "connect"` (DOM-deferred) | After the first `MutationObserver`-observed connection | delivered to `onUpdate` in arrival order | **Deferred property read** is authoritative (the post-event deferred sync reads `target[prop.name]` and that read wins last) |
+| `syncOn: "connect"` (DOM-deferred) | After the first connection the implementation's detector observes (the reference implementation's is a `MutationObserver`) | delivered to `onUpdate` in arrival order | **Deferred property read** is authoritative (the post-event deferred sync reads `target[prop.name]` and that read wins last) |
 | `syncOn: "define"` (discovery-deferred) | Inside the same synchronous `bind()` frame when discovery already succeeds; otherwise inside the `whenDefined()` reaction, on `"call"` terms from that point on | Impossible by construction *within* the registration frame — but no listener exists at all before the definition arrives, so pre-definition events are not observed by this bind | **Event payload** is authoritative, same as `"call"` |
 
 The inversion of the "disagreement winner" axis between the two modes is the most-asked design question; see the paragraph above for the rationale (producers should not dispatch on unconnected elements, but when they do the sync-time property read is the better source-of-truth at the moment the consumer first becomes attentive). Consumers who want event-payload-wins semantics on an unconnected target should use `syncOn: "call"` from inside their own lifecycle hook (the normative form of this rule lives in the bullets above).
 
 #### Deferring the Initial Sync Until Connection
 
-> **`syncOn: "connect"` is a best-effort DOM-convenience fallback, not a host-lifecycle replacement.** The name suggests a first-class lifecycle hook; the implementation is a single document-wide `MutationObserver` that observes the first insertion and then disconnects. Concretely it does NOT traverse shadow roots, does NOT re-fire on disconnect → reconnect cycles, does NOT survive a connect-then-immediate-disconnect race within the same task, MUST silently fall back to `"call"` in non-browser runtimes, and installs one observer per deferred bind so bulk-binding many elements scales the observer count linearly. None of these are bugs — each is a documented consequence of "the protocol does not own a host lifecycle and is borrowing a `MutationObserver` as the closest standard primitive". **An adapter that holds a host-lifecycle reference (React `useEffect`, Vue `onMounted`, Stencil `componentDidLoad`, a custom element's own `connectedCallback`, etc.) MUST prefer `syncOn: "call"` from inside that hook.** `syncOn: "connect"` exists for imperative light-DOM construction patterns (VanJS / MobX / RxJS / Signals binders that hand the caller a binder which is then `appendChild`-ed separately) where no host lifecycle is available; outside that narrow case it is the inferior choice. The full caveat list — shadow-root non-traversal, connect-then-disconnect race, observer-per-bind cost, synthetic / proxy fall-back — lives in the prose and callouts below.
+> **`syncOn: "connect"` is a best-effort DOM-convenience fallback, not a host-lifecycle replacement.** The name suggests a first-class lifecycle hook; the reference implementation is a single document-wide `MutationObserver` that observes the first insertion and then disconnects. Concretely it does NOT traverse shadow roots, does NOT re-fire on disconnect → reconnect cycles, does NOT survive a connect-then-immediate-disconnect race within the same task, MUST silently fall back to `"call"` in non-browser runtimes, and installs one observer per deferred bind so bulk-binding many elements scales the observer count linearly. None of these are bugs — each is a documented consequence of "the protocol does not own a host lifecycle and is borrowing a `MutationObserver` as the closest standard primitive". **A framework adapter that holds a host-lifecycle reference (React `useEffect`, Vue `onMounted`, Stencil `componentDidLoad`, a custom element's own `connectedCallback`, etc.) SHOULD call `bind()` with `syncOn: "call"` from inside that hook.** `syncOn: "connect"` exists for imperative light-DOM construction patterns (VanJS / MobX / RxJS / Signals binders that hand the caller a binder which is then `appendChild`-ed separately) where no host lifecycle is available; outside that narrow case it is the inferior choice. The full caveat list — shadow-root non-traversal, connect-then-disconnect race, observer-per-bind cost, synthetic / proxy fall-back — lives in the prose and callouts below.
 
 When `target` is an `HTMLElement` and `bind()` is called before the element has been inserted into a document (so `connectedCallback` has not yet run), reading properties synchronously may observe pre-connection state. To address this, `bind()` accepts an optional third argument:
 
@@ -1008,13 +1069,13 @@ bind(target, onUpdate, { syncOn: "connect" })
 
 - `syncOn: "call"` (default): perform the initial sync synchronously inside `bind()`. Backward-compatible behavior. Also the fallback for any **unrecognized** value — see the unknown-value rule below.
 - `syncOn: "define"`: defers *discovery* rather than the initial sync, and is documented in [§ Deferring Discovery Until Definition](#deferring-discovery-until-definition). Once discovery succeeds it registers on `"call"` terms, so it never reaches the deferred-sync machinery described in this section.
-- `syncOn: "connect"`: if the target is an `HTMLElement` that is not yet connected, defer the initial sync until the element becomes connected **for the first time**. The reference implementation observes the top-level `document` via a `MutationObserver`. For headless `EventTarget`s and already-connected elements, behaves like `"call"`. The DOM globals (`HTMLElement`, `document`, `MutationObserver`) are referenced through `typeof` guards so that the reference implementation runs unmodified in non-browser runtimes where these globals are undefined — in that case `syncOn: "connect"` silently falls back to the `"call"` path. **Disconnect → reconnect cycles after the first connection do NOT re-trigger the initial sync** — the observer disconnects as soon as the deferred sync fires once. Consumers that need a fresh initial-sync on every re-attach should unbind and re-bind from their own lifecycle hook.
+- `syncOn: "connect"`: if the target is an `HTMLElement` that is not yet connected, defer the initial sync until the element becomes connected **for the first time**. How the connection is detected is implementation-defined and MUST be documented; the deferred initial sync MUST run no later than the first time the detector observes `target.isConnected === true`. The reference implementation observes the top-level `document` with a `MutationObserver` and tests `isConnected` at every mutation it is told of. With it, a connection made only inside a shadow tree, or in another document, is noticed at the next mutation of the observed document, if there is one. For headless `EventTarget`s and already-connected elements, behaves like `"call"`. The DOM globals (`HTMLElement`, `document`, `MutationObserver`) are referenced through `typeof` guards so that the reference implementation runs unmodified in non-browser runtimes where these globals are undefined — in that case `syncOn: "connect"` silently falls back to the `"call"` path. When the globals are sampled is implementation-defined: the reference implementation samples them once, when the module is evaluated, so a DOM installed after that is not seen by it. **Disconnect → reconnect cycles after the first connection do NOT re-trigger the initial sync** — the observer disconnects as soon as the deferred sync fires once. Consumers that need a fresh initial-sync on every re-attach should unbind and re-bind from their own lifecycle hook.
 
 **Unknown `syncOn` values MUST be treated as `"call"`.** TypeScript narrows the field to `SyncOnMode | SyncOnMode[]`, but JavaScript callers can pass any string, any array, or any value at all; the rule below applies to a bare value and to each array entry alike (see [§ Composing `syncOn` modes](#composing-syncon-modes)). An implementation MUST NOT throw on an unrecognized value; it MUST fall back to the synchronous default. This matches `bind()`'s overall "MUST NOT throw on invalid input" posture from [§ Normative TypeScript surface](#normative-typescript-surface) — `syncOn` is an input field like any other, and a typo (`"later"`, `"defer"`) is a programmer error best handled by a safe fallback that the consumer can notice via the observed behavior, not by a hard runtime throw. Future spec revisions MAY add new `syncOn` values; older implementations that pre-date those values will then behave as if the caller passed `"call"`, preserving forward compatibility.
 
 The returned unbind function tears down the `MutationObserver` as well, so cancelling a deferred bind is safe.
 
-> **Shadow DOM limitation.** A `MutationObserver` attached to `document` with `subtree: true` does **not** traverse shadow roots, so a target that is appended into another element's shadow tree will have `target.isConnected === true` without firing the observer — the deferred initial sync never runs. This is a structural limitation of `MutationObserver`, not a bug. Adapters that **own** the element (i.e. hold a ref to it via a framework lifecycle hook such as React `useEffect`, Vue `onMounted`, Stencil `componentDidLoad`, or a custom element's own `connectedCallback`) **SHOULD** call `bind(target, onUpdate)` (with the default `syncOn: "call"`) from inside that hook rather than relying on `syncOn: "connect"`. The deferred path is intended for callers who construct elements imperatively and append them into the light DOM in a separate step (e.g. the VanJS / MobX / RxJS / Signals binder pattern). Adapters that deferred-bind a large number of elements simultaneously should also be aware that each deferred bind installs one document-wide observer.
+> **Shadow DOM limitation.** A `MutationObserver` attached to `document` with `subtree: true` does **not** traverse shadow roots, so a target that is appended into another element's shadow tree will have `target.isConnected === true` without the observer being told of that insertion. The reference implementation then runs the deferred initial sync at the next mutation of the document it observes, which may come much later or not at all. This is a structural limitation of `MutationObserver`, not a bug. Adapters that **own** the element (i.e. hold a ref to it via a framework lifecycle hook such as React `useEffect`, Vue `onMounted`, Stencil `componentDidLoad`, or a custom element's own `connectedCallback`) **SHOULD** call `bind(target, onUpdate)` (with the default `syncOn: "call"`) from inside that hook rather than relying on `syncOn: "connect"`. The deferred path is intended for callers who construct elements imperatively and append them into the light DOM in a separate step (e.g. the VanJS / MobX / RxJS / Signals binder pattern). Adapters that deferred-bind a large number of elements simultaneously should also be aware that each deferred bind installs one document-wide observer.
 >
 > **Connect-then-disconnect race.** `MutationObserver` callbacks are delivered as microtasks, not synchronously. If the host appends the target and then synchronously detaches it again within the same task — for example, a transient mount inside a virtual-DOM diff — the observer callback runs after both mutations and observes `target.isConnected === false`. The reference implementation rechecks `isConnected` inside the callback, so it does NOT fire the initial sync in this case and the observer remains armed; a later re-attach will re-fire the observer and complete the sync. If the target is never re-attached, the observer is held alive until `unbind()` is called and never delivers the initial sync. This is an intentional consequence of "deferred until first real connection" — adapters that need a tighter binding to host lifecycle MUST use `syncOn: "call"` from their own lifecycle hook instead.
 
@@ -1028,15 +1089,17 @@ The returned unbind function tears down the `MutationObserver` as well, so cance
 bind(target, onUpdate, { syncOn: "define" })
 ```
 
-**Normative rule.** If `target` is an element whose tag name contains a `-` and whose constructor does not yet expose a valid wc-bindable declaration, `bind()` **MUST** defer discovery and listener registration until `customElements.whenDefined(tagName)` resolves, then perform the same registration and initial sync as `syncOn: "call"`. If the declaration is already readable, `bind()` **MUST** behave exactly as `syncOn: "call"` — same synchronous frame, same ordering guarantees, no observable difference whatsoever. The returned cleanup **MUST** be safe to call while the wait is pending: it cancels the wait and registers nothing, even if the tag is defined afterwards. Implementations without `customElements` (headless runtimes) **MUST** fall back to the synchronous `"call"` path rather than throwing.
+**Normative rule.** If `target` is an `HTMLElement` of the realm `bind()` runs in, whose tag name contains a `-` and whose constructor does not yet expose a valid wc-bindable declaration, `bind()` **MUST** defer discovery and listener registration until `customElements.whenDefined(tagName)` resolves, then perform the same registration and initial sync as `syncOn: "call"`. If the declaration is already readable, `bind()` **MUST** behave exactly as `syncOn: "call"` — same synchronous frame, same ordering guarantees, no observable difference whatsoever. The returned cleanup **MUST** be safe to call while the wait is pending: it cancels the wait and registers nothing, even if the tag is defined afterwards. Implementations without `customElements` (headless runtimes) **MUST** fall back to the synchronous `"call"` path rather than throwing.
 
 The remaining rules follow from that one:
 
-- **The `-` gate is the whole gate.** A dashless element, a synthetic `EventTarget`, a plain object, and `null` all fail it and take the immediate no-op path. Nothing is deferred for a target that could never become a custom element. The check MUST use the lowercase tag name (`localName`), since custom element names are lowercase and `whenDefined()` matches on that form.
+- **The `-` gate is the whole gate.** A dashless element, a synthetic `EventTarget`, a plain object, and `null` all fail it and take the immediate no-op path. Nothing is deferred for a target whose tag name rules out an autonomous custom element. A customized built-in element (`<button is="x-button">`) has no `-` in its tag name and is outside the gate, as is an element of another realm. The check MUST use the lowercase tag name (`localName`), since custom element names are lowercase and `whenDefined()` matches on that form.
+- **The registry is the global one.** The wait uses the global `customElements` registry. An element that a scoped custom element registry upgrades is defined through that registry, and the global `whenDefined()` may never resolve for its tag; such a bind stays pending until it is cancelled. An implementation MAY wait on, and upgrade through, the element's own registry where the platform exposes one, and MUST document which it does. The reference implementation uses the global registry.
+- **A registry that does not keep its contract arms no wait.** A `whenDefined()` that throws, or returns something that is not a promise, leaves the bind a no-op, as if `customElements` were absent. Nothing is left behind that a later bind could join.
 - **The element MUST be upgraded before the re-run.** `customElements.define()` upgrades elements that are already in a document, but a **detached** element is only upgraded on insertion — so a bind that waited on a detached target would resolve and *still* observe `constructor === HTMLElement`, silently reproducing the failure this mode exists to fix. Implementations therefore **MUST** attempt `customElements.upgrade(target)` (a no-op on an already-upgraded element) before re-running discovery, and MUST tolerate its absence in minimal registries.
 - **Discovery re-runs exactly once.** If the now-defined element is still not wc-bindable, the bind registers nothing and stays a no-op — that is case 1 (genuinely not bindable), arrived at one microtask late. There is no second wait and no retry.
 - **A rejected `whenDefined()` is absorbed, not reported.** See the callout in [§ Teardown Contract](#teardown-contract).
-- **Re-entrant teardown from the deferred initial sync MUST be honoured.** This mode is the first in which the caller holds the unbind function *before* the initial sync runs, so an `onUpdate` that tears its own binding down re-enters the cleanup at a moment when the registration is only half-recorded. Implementations MUST NOT leave the listeners installed during that reaction attached; the cleanup **MUST** end up running exactly once, whether the disposal request arrives before, during, or after the registration. (`syncOn: "connect"` has no equivalent case — its listeners are already recorded in the shared cleanup list before the deferred sync runs.)
+- **Re-entrant teardown from the deferred initial sync MUST be honoured.** This mode is the first in which the caller holds the unbind function *before* the initial sync runs, so an `onUpdate` that tears its own binding down re-enters the cleanup at a moment when the registration is only half-recorded. Implementations MUST NOT leave the listeners installed during that reaction attached; the cleanup **MUST** end up running exactly once, whether the disposal request arrives before, during, or after the registration. (Under `syncOn: "connect"` the listeners are already recorded in the shared cleanup list before the deferred sync runs, so the half-recorded case does not arise. The rule of [§ Teardown Contract](#teardown-contract) that nothing is delivered after the cleanup has been called, and that no cleanup runs twice, applies to both.)
 - **`"define"` alone syncs at definition time; combine it with `"connect"` to sync at connection time.** The two deferrals address different questions — "is the declaration readable?" and "has the element been connected?" — and they compose. `syncOn: ["define", "connect"]` waits for the definition, and then, if the now-upgraded element is still detached, defers the initial sync until connection under the ordinary `"connect"` rules. See [§ Composing `syncOn` modes](#composing-syncon-modes).
 
 > **What `"define"` does not do.** It is a one-shot wait on one standard promise, not a retry mechanism. It does not poll, does not observe the registry for unrelated definitions, does not re-discover on attribute or DOM changes, and does not address the **input** side of late definition — a property assigned to an element before upgrade becomes an own property that shadows the prototype accessor the upgrade installs, so the component's setter never runs. That is the element author's problem to solve (conventionally, by re-applying own properties from `connectedCallback`), and no `syncOn` value changes it.
@@ -1060,7 +1123,8 @@ bind(target, onUpdate, { syncOn: ["define", "connect"] })
 - `"call"` inside an array is **inert**: it names the *absence* of a deferral, so `["call", "connect"]` is `["connect"]` and `["call"]` is `"call"`. It is accepted rather than rejected so that a caller assembling the array programmatically does not need to special-case it.
 - **Unrecognized entries are ignored**, exactly as an unrecognized bare string collapses to `"call"` (see the unknown-value rule in [§ Deferring the Initial Sync Until Connection](#deferring-the-initial-sync-until-connection)). An array of only-unrecognized entries, and an empty array, therefore both behave as `"call"`.
 - **Duplicates are idempotent.** `["define", "define"]` is `["define"]`.
-- A `syncOn` that is neither a recognized string nor an array — a number, `null`, an object — behaves as `"call"`. As everywhere else in `bind()`, a malformed value **MUST NOT** throw, and that includes a hostile array whose element reads raise.
+- A `syncOn` that is neither a recognized string nor an array — a number, `null`, an object — behaves as `"call"`. As everywhere else in `bind()`, a malformed value **MUST NOT** throw: not a hostile array whose element reads raise, not a revoked `Proxy`, and not an options object whose `syncOn` accessor throws. Each of these reads as `"call"`. Each mode is looked up on its own, so an array whose reads throw part of the way through keeps the modes found before the throw.
+- `bind()` reads `options.syncOn` once, when it is called. A deferred bind keeps the modes it was called with, whatever happens to the options object afterwards.
 
 The combination exists for one concrete shape: an **imperative binder** that is handed a detached element and appends it later, built from a definition that may not have loaded yet. `"connect"` alone leaves it stuck at the discovery gate; `"define"` alone makes it read pre-`connectedCallback` state. The binders this repository ships for VanJS / MobX / RxJS / Signals are exactly that shape and pass both.
 
@@ -1096,7 +1160,7 @@ The observable transition rules in §§ [Discovery API](#discovery-api), [Teardo
 | State | Entry condition | Behavior in state | Permitted exits |
 |---|---|---|---|
 | **NonBindable** | `getWcBindableDeclaration(target)` returned `undefined` (target is `null`, schema-invalid, lacks consumer-side EventTarget capability, etc.) **and** the `syncOn: "define"` deferral did not apply | `bind()` returned a no-op cleanup (`() => {}`); no listeners installed, no initial sync attempted | → Disposed (cleanup invoked; observably a no-op) |
-| **AwaitingDefinition** | Discovery returned `undefined`, `syncOn: "define"`, and `target` is an element with a hyphenated tag name in a runtime that has `customElements` | Waiting on `customElements.whenDefined(tagName)`; nothing installed yet, no listeners, no initial sync | → InstallingListeners (definition arrived, `upgrade()` applied, re-run discovery succeeded) <br> → NonBindable (definition arrived but the target is still not wc-bindable; or `whenDefined()` rejected on a reserved name) <br> → Disposed (consumer calls cleanup before the definition arrives — the wait is marked dead and registers nothing thereafter) |
+| **AwaitingDefinition** | Discovery returned `undefined`, `syncOn: "define"`, and `target` is an element with a hyphenated tag name in a runtime that has `customElements` | Waiting on `customElements.whenDefined(tagName)`; nothing installed yet, no listeners, no initial sync | → InstallingListeners (definition arrived, `upgrade()` applied, re-run discovery succeeded) <br> → NonBindable (definition arrived but the target is still not wc-bindable; or `whenDefined()` rejected on a reserved name) <br> → Disposed (consumer calls cleanup before the definition arrives — the waiter is removed from the pending wait and registers nothing thereafter) |
 | **InstallingListeners** | Declaration valid; entered immediately after discovery — synchronously on the first attempt, or in the `whenDefined()` reaction when arriving from AwaitingDefinition | Registration loop attaches one listener per declared property; each cleanup pushed to the closure's cleanup list | → InitialSyncing (`syncOn: "call"` / `"define"`, or `"connect"` falling back to synchronous) <br> → AwaitingConnection (`syncOn: "connect"` on an unconnected `HTMLElement` in a DOM runtime) <br> → Disposed (install-time throw — cleanups run, error rethrown synchronously in the `"call"` path, surfaced as an unhandled rejection when arriving from AwaitingDefinition) |
 | **AwaitingConnection** | `syncOn: "connect"` deferred path armed; `MutationObserver` installed on `document` | No initial-sync `onUpdate` delivered yet, but subsequent change events DO fire normally and reach the consumer per the [Ordering vs subsequent events](#ordering-vs-subsequent-events) rule | → InitialSyncing (target observed as connected) <br> → Disposed (consumer calls cleanup before connection) |
 | **InitialSyncing** | All listeners installed; reading `target[name]` (gated by `in`) for each declared property and delivering `onUpdate` | Synchronous loop in `"call"` mode; runs inside the `MutationObserver` microtask in `"connect"` mode; runs inside the `whenDefined()` promise reaction for a deferred `"define"` bind | → Observing (initial sync completes) <br> → Disposed (sync throw — cleanups run; error rethrown synchronously in `"call"` mode, surfaced as an uncaught error on the microtask in `"connect"` mode, and as an unhandled rejection for a deferred `"define"` bind) |
@@ -1120,12 +1184,16 @@ The rules a *consumer-side* adapter must follow are scattered across § Discover
 A wc-bindable producer MUST:
 
 - **Make every declared `properties[i].name` readable for initial sync.** `bind()` reads `target[name]` (gated by the `in` operator) at sync time and delivers the value to the consumer, including when it is `undefined`. A `name` declared in `properties` but missing from the target instance silently skips initial sync — see [§ Initial Value Synchronization](#initial-value-synchronization). **This is a producer-conformance obligation, not an adapter-validation gate.** When a producer violates it, the adapter's observable behavior is the normal `in`-operator behavior (the property is skipped on initial sync rather than synthesized, defaulted, or surfaced as an error) — the adapter does NOT have a separate "did the producer fulfill its obligation?" check. The two layers are intentionally decoupled: the producer obligation tells component authors what they MUST expose; the adapter's `in`-operator behavior tells consumers what they will observe regardless of producer conformance, so a partially-non-conformant producer still produces deterministic, debuggable consumer state instead of an exception that breaks the host.
-- **Keep the property's current value and the corresponding event's payload (or `getter`-extracted value) representing the same logical state — the *Producer State Consistency Invariant*.** Formally: for each declared `properties[i].name N`, `target[N]` and the value extracted from its declared change event MUST represent the same logical state. This is the named load-bearing invariant for cross-impl interop — `bind()`'s initial sync reads `target[N]` while subsequent updates flow through `getter(event)`, and the two paths agreeing is what lets a consumer reconstruct producer state from either entry point. When they diverge, the event payload is authoritative for subsequent updates, and the consumer-side adapter is NOT required to detect, deduplicate, or repair the divergence — see [§ Event detail vs Property Read](#event-detail-vs-property-read). Reviews, test fixtures, and remote-side validation routines can refer to this rule by name (the "Producer State Consistency Invariant") rather than restating it.
-- **Avoid synchronously dispatching a wc-bindable change event from inside a declared property getter** (whether the getter is on the producer-side property descriptor or implicit via a Web Component attribute-backed read). Adapters attach listeners *before* performing the initial-sync read, so a getter that re-enters via `dispatchEvent` produces a double `onUpdate` whose second value is order-dependent. Conformant adapters are NOT required to detect, deduplicate, or repair this re-entrant case — see the producer-side rule paragraph in [§ Event detail vs Property Read](#event-detail-vs-property-read).
-- **Keep declared property getters side-effect-free with respect to wc-bindable change events.** A non-event side effect (e.g. a benign cache fill on first read) is permitted under the general "SHOULD be pure" guidance but is not the same relaxation — synchronously dispatching a declared change event during the read is the strong MUST NOT above. Unavoidable initialization side effects SHOULD happen at construction or in a dedicated initializer, NOT inside the getter.
-- **Allow `getter`-thrown errors to propagate.** The adapter contract requires consumers to NOT swallow getter throws — that error reporting is the producer's signal that its getter has a bug. See [§ Getter Errors](#getter-errors).
+- **Not dispatch a wc-bindable change event synchronously from inside a declared property getter** (whether the getter is on the producer-side property descriptor or implicit via a Web Component attribute-backed read). Adapters attach listeners *before* performing the initial-sync read, so a getter that re-enters via `dispatchEvent` produces a double `onUpdate` whose second value is order-dependent. Conformant adapters are NOT required to detect, deduplicate, or repair this re-entrant case — see the producer-side rule paragraph in [§ Event detail vs Property Read](#event-detail-vs-property-read).
 - **Dispatch through `dispatchEvent` (`CustomEvent` or a structurally compatible event)** for every change to a declared property. The protocol's observation guarantee depends on this; without it, the consumer never receives an update.
 - **Treat declared `name`s as the public interface.** Renaming a `name` in `properties` / `inputs` / `commands` is a breaking change for every consumer that bound against the old name. Versioning provides no recovery path; the consumer's `bind()` simply stops delivering that property.
+
+A wc-bindable producer SHOULD:
+
+- **Keep the property's current value and the corresponding event's payload (or `getter`-extracted value) representing the same logical state — the *Producer State Consistency Invariant*.** Formally: for each declared `properties[i].name N`, `target[N]` and the value extracted from its declared change event SHOULD represent the same logical state. This is the named load-bearing invariant for cross-impl interop — `bind()`'s initial sync reads `target[N]` while subsequent updates flow through `getter(event)`, and the two paths agreeing is what lets a consumer reconstruct producer state from either entry point. A consumer cannot detect a violation, which is why the rule is a SHOULD and not a MUST (see [§ Appendix: Design rationale notes](#appendix-design-rationale-notes)). When they diverge, the event payload is authoritative for subsequent updates, and the consumer-side adapter is NOT required to detect, deduplicate, or repair the divergence — see [§ Event detail vs Property Read](#event-detail-vs-property-read). Over Extension 2 the `sync` snapshot reads `target[N]` and an `update` carries the getter's value, so the two agree only as far as the producer keeps this invariant. Reviews, test fixtures, and remote-side validation routines can refer to this rule by name (the "Producer State Consistency Invariant") rather than restating it.
+- **Keep declared property getters pure.** A non-event side effect (e.g. a benign cache fill on first read) is permitted, but synchronously dispatching a declared change event during the read is the MUST NOT above. Unavoidable initialization side effects SHOULD happen at construction or in a dedicated initializer, NOT inside the getter.
+
+A producer does not need to do anything for a getter's throw to be reported: [§ Getter Errors](#getter-errors) requires the adapter to let it propagate.
 
 A producer that declares `inputs` SHOULD additionally follow P1–P4 — see [SPEC-extensions.md § Producer guidance for inputs](SPEC-extensions.md#producer-guidance-for-inputs).
 

@@ -641,6 +641,14 @@ await new Promise((resolve) => setTimeout(resolve, 0));
 
 The deferred-sync read winning over a (hypothetical) divergent pre-connection event payload is the **opposite** of the call-mode "event payload is authoritative" rule, and is intentional — see [SPEC.md § Initial Value Synchronization → Ordering vs subsequent events](SPEC.md#ordering-vs-subsequent-events). Producers that need event-payload-wins semantics on an unconnected target MUST use `syncOn: "call"` from a host lifecycle hook.
 
+**Re-entrant teardown sub-case.** The caller holds the cleanup while the deferred initial sync runs, so an `onUpdate` can unbind in the middle of it. Use a class that declares two properties, `a` and `b`, both readable, and an `onUpdate` that calls its own `unbind()` when it receives `a`. Append the target and wait as above.
+
+- The consumer receives `a` and nothing more. The initial sync ends at the unbind: `b` is neither read nor delivered.
+- No listener is left: each listener the bind added has been removed, and an event dispatched afterwards is not delivered.
+- With an `onUpdate` that calls `unbind()` and then throws, each listener is removed exactly once — not a second time by the throw path — and the throw is reported as in vector 33.
+
+Spec reference: [SPEC.md § Teardown Contract](SPEC.md#teardown-contract) ("Nothing is delivered after the cleanup has been called").
+
 ---
 
 ### 14. Teardown — a cleanup callback that throws does NOT abort the remaining cleanups
@@ -2102,6 +2110,8 @@ target.dispatchEvent(new CustomEvent("t:value-changed", { detail: "after" }));
 ```
 
 Expected: `seen` holds exactly the one initial-sync value; the post-teardown event is **not** delivered, i.e. the listener installed during that same reaction was actually removed. This case is unique to `"define"` — it is the first mode in which the caller holds the unbind function *before* the initial sync runs, so a naive implementation that records the inner cleanup only after registration completes re-enters its own teardown while the cleanup slot is still empty and leaks every listener it just installed. A second `unbind()` MUST remain a safe no-op.
+
+With a class that declares two properties, `a` and `b`, both readable, `seen` holds the initial value of `a` only. The binding was disposed while its initial sync was in progress, and nothing is delivered after the cleanup has been called ([SPEC.md § Teardown Contract](SPEC.md#teardown-contract)), the rest of the initial sync included.
 
 **Conformance interpretation.** This vector is what separates "this target is not wc-bindable" from "this custom element has not upgraded yet". Under every other `syncOn` value both cases produce the same silent no-op cleanup, which is correct but indistinguishable; `"define"` is the only mode in which a failed discovery is re-asked, and it is re-asked exactly once.
 
