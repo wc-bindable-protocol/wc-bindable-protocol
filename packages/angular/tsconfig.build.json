@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@wc-bindable/core": ["../core/dist/index.d.ts"]
+    }
+  }
+}

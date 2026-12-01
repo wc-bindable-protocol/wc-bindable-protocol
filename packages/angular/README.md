@@ -52,8 +52,21 @@ A standalone directive applied via the `wcBindable` attribute selector.
 This directive uses `@Output()` with `EventEmitter` rather than the newer `output()` function API (Angular 17.3+). Reasons:
 
 - **Broader compatibility** — works with Angular 17+ (matching the `peerDependencies` requirement).
-- **Testability** — `@Output()` does not require an injection context, so the directive can be instantiated directly in unit tests.
+- **Testability** — `@Output()` does not require an injection context, so the directive's own logic can be unit-tested by constructing it directly.
 - **Stability** — `EventEmitter` is a long-established, stable Angular API with no deprecation planned.
+
+## Compatibility
+
+The package is built with the Angular compiler in partial compilation mode (the Angular Package Format), so an application's build links the directive like any other Angular library. Nothing has to be configured.
+
+| Angular | How it is tested |
+|---|---|
+| 17.0.0, the lowest version the peer range admits | A real application, built with the Angular CLI and run in Chromium |
+| The version this repository is installed with (21.2) | The same |
+
+The application is the usage example above. The test builds it from the packed package, checks the package's `.d.ts` with the application (`skipLibCheck: false`, `strictTemplates`), and binds an element whose definition arrives after the application has started. It runs in CI with the other integration suites: `npm run test:integration --workspace @wc-bindable/angular`.
+
+Up to 0.12.1 the package was built with plain `tsc`, and an application that imported `WcBindableDirective` did not compile (`NG2012`). Use 0.13.0 or later.
 
 ## Late-defined elements
 

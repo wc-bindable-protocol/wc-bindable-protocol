@@ -17,8 +17,9 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsc",
-    "dev": "tsc --watch",
+    "build": "ngc -p tsconfig.build.json",
+    "dev": "ngc -p tsconfig.build.json --watch",
+    "test:integration": "playwright test",
     "prepublishOnly": "node ../../scripts/check-publish.mjs"
   },
   "dependencies": {

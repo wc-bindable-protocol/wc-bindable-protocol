@@ -31,6 +31,7 @@ npm run test:integration --workspace @wc-bindable/remote  # real WebSocket round
 npm run test:integration --workspace @wc-bindable/core    # real custom element upgrade
 npm run test:integration --workspace @wc-bindable/alpine  # real upgrade, through Alpine's scope tree
 npm run test:integration --workspace @wc-bindable/composite  # real upgrade of a composite element: inputs written beforehand, and what it carries before it connects
+npm run test:integration --workspace @wc-bindable/angular  # a real Angular application, built with the Angular CLI at the lowest supported Angular and at the workspace's; needs the network, about a minute per version
 npm run test:integration --workspaces --if-present       # every suite, as CI runs them
 ```
 
@@ -46,6 +47,7 @@ It has a CI workflow of its own ([model-check.yml](.github/workflows/model-check
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every pull request and on `main`: `npm ci --legacy-peer-deps`, `npm test` and `npm run build` on Node 22, 24 and 26, then every workspace's `test:integration` in Chromium. It starts from a clean checkout, which a local tree with a leftover `dist/` and `node_modules/` does not, so two things can pass locally and fail there:
 
+- **The Angular adapter is built with `ngc`, not `tsc`.** An Angular application reads a library's directives from metadata that only the Angular compiler writes (`compilationMode: "partial"` in [packages/angular/tsconfig.json](packages/angular/tsconfig.json)). Built with `tsc`, the directive passes its unit tests, which construct it by hand, and does not compile in any application; that shipped until 0.12.0. The integration suite of the package is what checks it. `@angular/compiler-cli` stays on the same version as `@angular/core` in the lockfile.
 - **Build order.** Every package's tsconfig references `core` and takes its types from `packages/core/dist`. A package built before core fails with TS6305, which is why `npm run build` builds `@wc-bindable/core` first. Keep it that way if the script changes.
 - **The lockfile must install with `npm ci`.** A lockfile written on one OS can lack another OS's optional packages; it lacked every non-Windows `@esbuild/*` build until this was fixed after v0.11.0. After changing dependencies, run `npm ci --legacy-peer-deps --dry-run` in a checkout that has no `node_modules/`.
 

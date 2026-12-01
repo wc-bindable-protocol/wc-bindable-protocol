@@ -80,7 +80,9 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       # Every workspace that defines test:integration: the Playwright suites
-      # (core, remote, alpine, composite) and marko's own config.
+      # (core, remote, alpine, composite), marko's own config, and angular,
+      # which installs Angular from the registry and builds an application
+      # per version.
       - run: npm run test:integration --workspaces --if-present
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
