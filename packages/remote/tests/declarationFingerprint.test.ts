@@ -150,7 +150,7 @@ describe("describeFingerprintDifference: what the mismatch warning names", () =>
     expect(describeFingerprintDifference(two, { ...two, inputs: ["a", "a", "b"] })).toBe(reported);
   });
 
-  it("bounds what it prints of the server's names: ten per side, each cut and JSON-quoted", () => {
+  it("bounds what it prints of the server's names: ten per side, each cut, quoted and escaped", () => {
     const many = Array.from({ length: 50_000 }, (_, index) => `p${index}`);
     const text = describeFingerprintDifference(local, {
       ...local,
@@ -160,7 +160,7 @@ describe("describeFingerprintDifference: what the mismatch warning names", () =>
 
     expect(text).toContain('properties: ["p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", and 49990 more] only on the server');
     expect(text).toContain(`"${"x".repeat(64)}…"`);
-    expect(text).toContain('"line\\nbreak\\u001b[31m"');
+    expect(text).toContain('"line\\u000abreak\\u001b[31m"');
     expect(text).not.toMatch(/[\n\u001b]/);
     expect(text.length).toBeLessThan(400);
   });

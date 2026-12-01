@@ -1,5 +1,6 @@
 import type { WcBindableDeclaration } from "@wc-bindable/core";
 import type { DeclarationFingerprint } from "./types.js";
+import { quotePeerText } from "./logger.js";
 
 /**
  * Build the canonical structural fingerprint of a wcBindable declaration.
@@ -57,8 +58,9 @@ const NAME_LENGTH_SHOWN = 64;
  * `remote` is peer data. It has been validated as the wire schema types it
  * (`version` a number, every list an array of strings), and what is printed
  * of it is bounded: at most NAMES_SHOWN names per side and list, each cut to
- * NAME_LENGTH_SHOWN characters and JSON-quoted, so that a name cannot put a
- * line break or a control sequence into the log.
+ * NAME_LENGTH_SHOWN characters and quoted with the characters that can shape
+ * a log escaped, so that a name cannot put a line break or a control sequence
+ * into the log (SPEC-extensions.md § Peer-supplied text).
  */
 export function describeFingerprintDifference(
   local: DeclarationFingerprint,
@@ -88,7 +90,7 @@ export function describeFingerprintDifference(
 function describeNames(names: readonly string[]): string {
   const shown = names
     .slice(0, NAMES_SHOWN)
-    .map((name) => JSON.stringify(name.length > NAME_LENGTH_SHOWN ? `${name.slice(0, NAME_LENGTH_SHOWN)}…` : name));
+    .map((name) => quotePeerText(name.length > NAME_LENGTH_SHOWN ? `${name.slice(0, NAME_LENGTH_SHOWN)}…` : name));
   const more = names.length - shown.length;
   return `[${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}]`;
 }

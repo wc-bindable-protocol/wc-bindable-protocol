@@ -93,8 +93,13 @@ const documentRef: Document | undefined = typeof document !== "undefined" ? docu
  * is lost (e.g. an HMR module re-evaluation, where the `CustomElementRegistry`
  * persists but module state resets), so it returns the existing constructor
  * idempotently instead of mistaking it for a foreign collision.
+ *
+ * The key is in this package's own namespace: `Symbol.for` keys that begin
+ * with `wc-bindable.` are reserved for the specification (SPEC.md
+ * § Versioning, "Reserved prefixes"). Releases up to 0.12 used
+ * `wc-bindable.composite.element`.
  */
-const COMPOSITE_ELEMENT_BRAND = Symbol.for("wc-bindable.composite.element");
+const COMPOSITE_ELEMENT_BRAND = Symbol.for("@wc-bindable/composite:element");
 
 /**
  * In-flight / settled registrations keyed by tag name. Populated synchronously

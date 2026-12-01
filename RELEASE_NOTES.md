@@ -295,6 +295,51 @@ one-wait-per-tag check of vector 38, which the vector itself calls optional,
 and a test that counted reads of the declaration where the specification
 allows re-reading. Both now test only what is required.
 
+## The specification reviewed layer by layer
+
+([#61](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/61)) SPEC.md and
+SPEC-extensions.md were reviewed in seven layers: the model and its
+assumptions, the state machines, the wire format, errors and recovery,
+versioning, security, and the normative language. No finding was fatal. Every
+finding whose later fix would have tightened a stable part is settled in this
+release; [SPEC-CHANGELOG.md](SPEC-CHANGELOG.md) lists each change, and seven
+findings that can be answered later by an addition are tracked as issues.
+
+What it changes in the packages:
+
+| What to check | Why |
+|---|---|
+| **Breaking.** Code that branches on `WC_BINDABLE_PROTOCOL_ERROR` to detect that the server never answered the handshake | The `sync` deadline now rejects with `WC_BINDABLE_SYNC_TIMEOUT`. `WC_BINDABLE_PROTOCOL_ERROR` stays for a `sync` response that arrived and was refused. Reconnect with a backoff after a timeout; after a refusal, not until one side has changed. |
+| A string, or an object key, with an unpaired surrogate (`"\uD800"`) | It is not a `JsonValue`: `set()` throws and `setWithAck()` / `invoke()` reject with `WC_BINDABLE_INVALID_JSON_VALUE`, and a received one is refused like any invalid value. A message whose `name` has one is answered with `WC_BINDABLE_PROTOCOL_ERROR`, and one whose `id` has one is dropped. |
+| A `sync` response that lists a name more than once across `values`, `undefinedProperties` and `getterFailures` | It is refused as malformed. |
+
+Two defects of `RemoteCoreProxy`, both reachable only from code that runs
+while the `sync` response is processed:
+
+- **An `update` delivered during the initial sync** — a transport may deliver
+  one synchronously, from code a `bind()` callback runs — was applied at once,
+  and the older value from the snapshot could then overwrite it. It is now
+  applied after the snapshot, before the queued calls are sent.
+- **A `bind()` callback that disposed the proxy, or closed its transport,**
+  did not stop the initial sync: the remaining events were dispatched, and the
+  released cache was written. Both stop now, and nothing queued is sent.
+
+A peer's text is now escaped — DEL, the C1 controls and the Unicode line
+separators included — in the fingerprint-mismatch warning, in the path of a
+value that fails validation, and in the errors for a `protocol` mismatch and a
+malformed `throw`. `@wc-bindable/composite` renames the internal brand of the
+element classes it generates to `Symbol.for("@wc-bindable/composite:element")`,
+because `Symbol.for` keys that begin with `wc-bindable.` are now reserved for
+the specification; a class defined by an earlier release in the same page is
+no longer recognized as one of the package's own. The README of
+`@wc-bindable/remote` gains the `WC_BINDABLE_SYNC_TIMEOUT` row and an `Origin`
+allow-list in its deployment checklist.
+
+New vectors: 60 (a transport refuses a frame over its limit before parsing it,
+for both bundled transports) and 61 (a later `version`, and keys this
+revision does not define, are accepted). Vectors 7, 20, 23, 26, 31, 36, 44,
+47, 48 and 54 are extended.
+
 ## Spec & conformance
 
 - **The review notes of TODO.md are closed**

@@ -66,10 +66,10 @@
     "statements": 99.5
   },
   "remote": {
-    "lines": 98.2,
-    "branches": 96.2,
+    "lines": 98.6,
+    "branches": 96.8,
     "functions": 99,
-    "statements": 97.7
+    "statements": 98
   },
   "riot": {
     "lines": 99.5,

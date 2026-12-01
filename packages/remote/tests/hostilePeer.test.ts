@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createRemoteCoreProxy, PENDING_LIMIT_ERROR_CODE, RemoteCoreProxy } from "../src/RemoteCoreProxy.js";
 import { MAX_ID_LENGTH, RemoteShellProxy, SHELL_PENDING_LIMIT_ERROR_CODE } from "../src/RemoteShellProxy.js";
 import { describePeerValue, PEER_WARNING_BUDGET } from "../src/logger.js";
+import { describeFingerprintDifference } from "../src/declarationFingerprint.js";
+import { describeNonJsonValue } from "../src/jsonValue.js";
 import type { ClientMessage, ClientTransport, ServerMessage, ServerTransport } from "../src/types.js";
 import { WebSocketClientTransport } from "../src/transport/WebSocketClientTransport.js";
 import { WebSocketServerTransport } from "../src/transport/WebSocketServerTransport.js";
@@ -145,6 +147,86 @@ describe("RemoteShellProxy: a message the handler must survive", () => {
   });
 });
 
+describe("RemoteShellProxy: a `name` or an `id` with an unpaired surrogate is malformed", () => {
+  it("drops a cmd whose `id` has one, without running or answering it", () => {
+    const { deliver, sent, logger, core } = shell();
+
+    deliver({ type: "cmd", id: "a\uD800", name: "run", args: [] });
+
+    expect(core.ran).toBe(0);
+    expect(sent).toEqual([]);
+    expect(lines(logger.warn).some((line) => line.includes("malformed id"))).toBe(true);
+  });
+
+  it("answers a cmd or an id-bearing set whose `name` has one with WC_BINDABLE_PROTOCOL_ERROR, and drops a fire-and-forget set", () => {
+    const { deliver, replyTo, logger, core } = shell();
+
+    deliver({ type: "cmd", id: "c", name: "run\uD800", args: [] });
+    deliver({ type: "set", id: "s", name: "x\uDC00", value: 1 });
+    deliver({ type: "set", name: "x\uDC00", value: 2 });
+
+    expect(replyTo("c")).toMatchObject({ type: "throw", error: { code: "WC_BINDABLE_PROTOCOL_ERROR" } });
+    expect(replyTo("s")).toMatchObject({ type: "throw", error: { code: "WC_BINDABLE_PROTOCOL_ERROR" } });
+    expect(lines(logger.warn).some((line) => line.includes("unpaired surrogate"))).toBe(true);
+    expect(core.ran).toBe(0);
+    expect(core.applied).toEqual([]);
+  });
+
+  it("accepts a name and an id that hold a surrogate pair", () => {
+    const { deliver, replyTo, core } = shell();
+
+    deliver({ type: "cmd", id: "\u{1F600}", name: "run", args: [] });
+
+    expect(core.ran).toBe(1);
+    expect(replyTo("\u{1F600}")).toMatchObject({ type: "return", value: "ok" });
+  });
+});
+
+describe("RemoteShellProxy: the order of producer-side checks (SPEC-extensions.md § Order of producer-side checks)", () => {
+  it("sends no reply to a message whose `id` is pending, whatever else is wrong with it", () => {
+    const { deliver, sent } = shell();
+    deliver({ type: "cmd", id: "p", name: "slow", args: [] });
+
+    deliver({ type: "cmd", id: "p", name: "undeclared", args: "not an array" });
+    deliver({ type: "set", id: "p", name: "__proto__" });
+
+    expect(sent.filter((message) => "id" in message && message.id === "p")).toEqual([]);
+  });
+
+  it("reports the name before the rest of the shape", () => {
+    const { deliver, replyTo } = shell();
+
+    deliver({ type: "cmd", id: "b", name: "undeclared", args: 5 });
+    deliver({ type: "set", id: "c", name: "__proto__" });
+    deliver({ type: "cmd", id: "d", name: "Constructor", args: [] });
+
+    expect(replyTo("b")).toMatchObject({ type: "throw", error: { code: "WC_BINDABLE_UNDECLARED_COMMAND" } });
+    expect(replyTo("c")).toMatchObject({ type: "throw", error: { code: "WC_BINDABLE_RESERVED_NAME" } });
+    // Case-sensitive: an ordinary name, and an undeclared one.
+    expect(replyTo("d")).toMatchObject({ type: "throw", error: { code: "WC_BINDABLE_UNDECLARED_COMMAND" } });
+  });
+
+  it("drops a message whose `id` is malformed, a reserved name notwithstanding", () => {
+    const { deliver, sent, logger } = shell();
+
+    deliver({ type: "cmd", id: "", name: "constructor", args: [] });
+
+    expect(sent).toEqual([]);
+    expect(logger.warn).toHaveBeenCalled();
+  });
+
+  it("validates the arguments before it applies the bound on pending calls", () => {
+    const { deliver, replyTo } = shell({ maxPendingCalls: 1 });
+    deliver({ type: "cmd", id: "held", name: "slow", args: [] });
+
+    deliver({ type: "cmd", id: "invalid", name: "run", args: [Number.NaN] });
+    deliver({ type: "cmd", id: "valid", name: "run", args: [] });
+
+    expect(replyTo("invalid")).toMatchObject({ type: "throw", error: { code: "WC_BINDABLE_INVALID_JSON_VALUE" } });
+    expect(replyTo("valid")).toMatchObject({ type: "throw", error: { code: SHELL_PENDING_LIMIT_ERROR_CODE } });
+  });
+});
+
 describe("RemoteShellProxy: bounds on what one peer can hold", () => {
   it("answers a call beyond maxPendingCalls at once and does not start it", async () => {
     const { deliver, replyTo, core } = shell({ maxPendingCalls: 2 });
@@ -225,7 +307,7 @@ describe("describePeerValue", () => {
   it.each([
     ["url", '"url"'],
     ['a"b\\c', '"a\\"b\\\\c"'],
-    ["line\nbreak sep\u0085nel\u007fdel", '"line\\u000abreak\\u2028sep\\u0085nel\\u007fdel"'],
+    ["line\nbreak\u2028sep\u0085nel\u007fdel", '"line\\u000abreak\\u2028sep\\u0085nel\\u007fdel"'],
     [null, "null"],
     [undefined, "undefined"],
     [7, "a number"],
@@ -413,6 +495,62 @@ describe("RemoteCoreProxy: what it accepts from a producer", () => {
   });
 });
 
+describe("peer text is escaped wherever it is quoted (SPEC-extensions.md § Peer-supplied text)", () => {
+  // A line separator, a C1 control, DEL and a newline: JSON.stringify leaves
+  // the first three as they are.
+  const nasty = "a\u2028b\u0085c\u007fd\ne";
+  const escaped = "a\\u2028b\\u0085c\\u007fd\\u000ae";
+  const raw = /[\u2028\u0085\u007f\n]/;
+
+  it("in a fingerprint difference", () => {
+    const text = describeFingerprintDifference(
+      { protocol: "wc-bindable", version: 1, properties: [], inputs: [], commands: [] },
+      { protocol: "wc-bindable", version: 1, properties: [nasty], inputs: [], commands: [] },
+    );
+
+    expect(text).toContain(`"${escaped}"`);
+    expect(text).not.toMatch(raw);
+  });
+
+  it("in the path of a value that is not a JsonValue, and in the key of an array", () => {
+    const reason = describeNonJsonValue({ [nasty]: Number.NaN })!;
+    const arrayReason = describeNonJsonValue(Object.assign([1], { [nasty]: 1 }))!;
+
+    expect(reason).toContain(`["${escaped}"]`);
+    expect(reason).not.toMatch(raw);
+    expect(arrayReason).toContain(`"${escaped}"`);
+    expect(arrayReason).not.toMatch(raw);
+  });
+
+  it("in the error for a `protocol` mismatch", async () => {
+    const { proxy, deliver } = consumer();
+    const call = caught(proxy.invoke("run"));
+
+    deliver(baselineSync(declaration, {}, {
+      declarationFingerprint: { protocol: nasty, version: 1, properties: ["other", "value"], inputs: ["x"], commands: ["run"] },
+    }));
+
+    const error = await call;
+    expect(error.code).toBe("WC_BINDABLE_PROTOCOL_ERROR");
+    expect(error.message).toContain(`remote="${escaped}"`);
+    expect(error.message).not.toMatch(raw);
+  });
+
+  it("in the error for a malformed `throw`", async () => {
+    const { proxy, sync, deliver, lastId } = consumer();
+    sync();
+    await flush();
+    const call = caught(proxy.invoke("run"));
+
+    deliver({ type: "throw", id: lastId(), error: { name: nasty, message: 7 } });
+
+    const error = await call;
+    expect(error.code).toBe("WC_BINDABLE_PROTOCOL_ERROR");
+    expect(error.message).toContain(`"${escaped}"`);
+    expect(error.message).not.toMatch(raw);
+  });
+});
+
 describe("RemoteCoreProxy: what a producer can write into the log", () => {
   it("quotes and cuts a peer-supplied id and name", () => {
     const { deliver, sync, logger } = consumer();
@@ -438,7 +576,7 @@ describe("RemoteCoreProxy: what a producer can write into the log", () => {
     close();
     let handler: ((message: ServerMessage) => void) | null = null;
     proxy.reconnect({ send: () => {}, onMessage: (next) => { handler = next; } });
-    handler!(baselineSync(declaration, { value: "v" }, { getterFailures: ["value"] }) as ServerMessage);
+    handler!(baselineSync(declaration, {}, { getterFailures: ["value"] }) as ServerMessage);
     expect(lines(logger.warn)).toHaveLength(PEER_WARNING_BUDGET + 2);
   });
 
@@ -515,7 +653,7 @@ describe("vector 54: an `id` is at most 256 UTF-16 code units", () => {
     expect(sent).toEqual([{ type: "return", id: "i".repeat(256), value: "ok" }]);
   });
 
-  it("the reference producer treats a longer id as malformed: the message is logged and dropped, and the Core is not touched", () => {
+  it("a producer treats a longer id as malformed: the message is logged and dropped, and the Core is not touched", () => {
     const { deliver, core, logger, sent } = shell();
 
     deliver({ type: "cmd", id: "i".repeat(257), name: "run", args: [] });

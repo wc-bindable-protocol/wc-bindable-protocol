@@ -309,11 +309,11 @@ from any conforming shell without per-implementation glue:
 >   names; an implementation MUST NOT repurpose a plain name for a different
 >   meaning.
 > - **Implementation-private fields** MAY be attached for vendor-specific
->   discovery metadata, but they MUST use an implementation namespace so they
->   cannot collide with a present or future profile-defined name — e.g.
->   `"myImpl:foo"` or a `vendor`-prefixed name like `vendorFoo`. Using a plain
->   (unprefixed) name for a private field is non-conformant precisely because a
->   future profile revision may reserve that plain name. A consumer that does not
+>   discovery metadata, but the name of each MUST contain `:` — e.g.
+>   `"myImpl:foo"` — which a profile-defined name never does, so the two cannot
+>   collide. A name without `:` is non-conformant for a private field precisely
+>   because a future profile revision may reserve that name; a `vendor`-prefixed
+>   name such as `vendorFoo` cannot be told apart from one. A consumer that does not
 >   recognize a (namespaced or plain) field ignores it per the rule above; the
 >   namespace requirement protects *future* profile fields, not present consumers.
 
@@ -2152,8 +2152,8 @@ vectors and MAY skip the [T2]-only ones.
     confirms the matching tier — `constructor.wcBindable` alone never reveals it.
     A consumer reads `version` before relying on other fields, ignores unknown
     fields, and a validator does not reject the object for carrying fields beyond
-    the required ones; an implementation-private field MUST use a namespaced /
-    vendor-prefixed key (a plain-named private field is non-conformant)
+    the required ones; an implementation-private field MUST use a key that
+    contains `:` (a private field whose name has no `:` is non-conformant)
     (§ Tier claim must be discoverable out-of-band).
 30. **[T3]** A T3 acknowledged call is backed by a shell-owned pending entry, and
     `abort` / `timeout` ownership follows the source kind (§ 12): for an

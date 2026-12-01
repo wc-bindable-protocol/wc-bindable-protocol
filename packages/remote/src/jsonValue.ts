@@ -14,6 +14,7 @@
  * - `describeNonJsonValue` / `isJsonValue` validate without copying, for
  *   receivers whose input was just produced by `JSON.parse`.
  */
+import { quotePeerText } from "./logger.js";
 
 export type JsonValue =
   | null
@@ -64,8 +65,9 @@ function formatSegment(segment: Segment): string {
   if (typeof segment === "number") return `[${segment}]`;
   if (IDENTIFIER.test(segment) && segment.length <= 64) return `.${segment}`;
   // Keys can come from an untrusted peer and end up in logs / `throw`
-  // messages, so cap their length.
-  return `[${JSON.stringify(segment.length > 64 ? `${segment.slice(0, 64)}…` : segment)}]`;
+  // messages, so cap their length, and escape what could shape a log line
+  // (SPEC-extensions.md § Peer-supplied text).
+  return `[${quotePeerText(segment.length > 64 ? `${segment.slice(0, 64)}…` : segment)}]`;
 }
 
 function formatPath(root: string, segments: readonly Segment[]): string {
@@ -116,6 +118,8 @@ class Walker {
   visit(value: unknown): unknown {
     switch (typeof value) {
       case "string":
+        if (hasUnpairedSurrogate(value)) this.fail("is a string with an unpaired surrogate");
+        return value;
       case "boolean":
         return value;
       case "number":
@@ -154,7 +158,9 @@ class Walker {
     const keys = Reflect.ownKeys(value);
     for (const key of keys) {
       if (typeof key === "symbol") this.fail(`has a symbol key ${String(key)} (rejected)`);
-      if (key !== "length" && !CANONICAL_INDEX.test(key)) this.fail(`has a non-index property ${JSON.stringify(key)}`);
+      if (key !== "length" && !CANONICAL_INDEX.test(key)) {
+        this.fail(`has a non-index property ${quotePeerText(key.length > 64 ? `${key.slice(0, 64)}…` : key)}`);
+      }
     }
     // Every own key is now "length" or a canonical index below `length`, so
     // a count short of length + 1 can only mean holes. Deciding from the
@@ -180,6 +186,7 @@ class Walker {
     for (const key of Reflect.ownKeys(value)) {
       if (typeof key === "symbol") this.fail(`has a symbol key ${String(key)} (rejected)`);
       this.segments.push(key);
+      if (hasUnpairedSurrogate(key)) this.fail("is a key with an unpaired surrogate");
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
       if (descriptor === undefined) this.fail("disappeared during validation");
       if (!("value" in descriptor)) this.fail("is an accessor property");
@@ -198,6 +205,25 @@ class Walker {
     }
     return out;
   }
+}
+
+/**
+ * A high surrogate not followed by a low one, or a low one not preceded by a
+ * high one. A string on the wire is a sequence of Unicode scalar values
+ * (SPEC-extensions.md § Design invariants, invariant 3; RFC 7493 § 2.1):
+ * `JSON.stringify` writes a lone surrogate as an escape, which some JSON
+ * parsers replace with U+FFFD and others refuse along with the whole frame.
+ */
+const UNPAIRED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/**
+ * Whether `text` holds a surrogate that is not part of a pair. Such a string
+ * is not a sequence of Unicode scalar values (RFC 7493 § 2.1): not a
+ * `JsonValue`, and as a `name` or an `id`, a malformed envelope
+ * (SPEC-extensions.md § Design invariants, invariant 3).
+ */
+export function hasUnpairedSurrogate(text: string): boolean {
+  return UNPAIRED_SURROGATE.test(text);
 }
 
 function isStackExhaustion(err: unknown): boolean {

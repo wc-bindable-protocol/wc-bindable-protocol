@@ -19,7 +19,7 @@ import { RemoteShellProxy, type RemoteShellProxyOptions } from "../src/RemoteShe
 import type { ClientMessage, ServerMessage, ServerTransport } from "../src/types.js";
 import { WebSocketClientTransport } from "../src/transport/WebSocketClientTransport.js";
 import { WebSocketServerTransport, type WebSocketLike } from "../src/transport/WebSocketServerTransport.js";
-import { MockBrowserWebSocket, createSyncTransportPair, flush } from "./_helpers.js";
+import { MockBrowserWebSocket, createSyncTransportPair, flush, vector61Declarations } from "./_helpers.js";
 
 const silentLogger = () => ({ warn: vi.fn(), error: vi.fn() });
 
@@ -1584,5 +1584,61 @@ describe("vector 59: an unknown field on a wire envelope is ignored, and the env
     expect(core.assigned).toEqual([{ future: 1, id: "not-an-id" }]);
     expect(core.runs).toEqual([[{ future: 1 }]]);
     expect(transport.repliesTo("c2")).toEqual([{ type: "return", id: "c2", value: "done" }]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 61: a later `version`, and keys this revision does not define, are accepted (producer side)", () => {
+  it.each(vector61Declarations())("vector 61: %s — the shell is constructed, and the fingerprint it sends carries that declaration's `version`", (_label, declaration) => {
+    class Core extends EventTarget {
+      static wcBindable = declaration;
+      value = "v0";
+      url = "/a";
+      fetch() {}
+    }
+    let created: ReturnType<typeof recordingShell> | undefined;
+
+    expect(() => { created = recordingShell(new Core()); }).not.toThrow();
+    created!.transport.emitInbound({ type: "sync" });
+
+    expect(created!.transport.sentMessages).toEqual([
+      expect.objectContaining({
+        type: "sync",
+        values: { value: "v0" },
+        declarationFingerprint: expect.objectContaining({ version: declaration.version }),
+      }),
+    ]);
+    expect(created!.logger.warn).not.toHaveBeenCalled();
+    expect(created!.logger.error).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 20: names on the wire (producer side)", () => {
+  it("vector 20: a `set` or a `cmd` whose `name` is an inherited member is answered as undeclared, and the Core is not touched", () => {
+    class Core extends EventTarget {
+      static wcBindable = {
+        protocol: "wc-bindable" as const,
+        version: 1 as const,
+        properties: [{ name: "v", event: "v-changed" }],
+        inputs: [{ name: "w" }],
+        commands: [{ name: "run" }],
+      };
+      v = 0;
+      w: unknown = undefined;
+      run() { return "ran"; }
+    }
+    const core = new Core();
+    const { transport } = recordingShell(core);
+
+    transport.emitInbound({ type: "set", name: "toString", value: 1, id: "t1" });
+    transport.emitInbound({ type: "cmd", name: "hasOwnProperty", id: "t2", args: [] });
+
+    expect(transport.repliesTo("t1")).toEqual([expect.objectContaining({ type: "throw", error: expect.objectContaining({ code: "WC_BINDABLE_UNDECLARED_INPUT" }) })]);
+    expect(transport.repliesTo("t2")).toEqual([expect.objectContaining({ type: "throw", error: expect.objectContaining({ code: "WC_BINDABLE_UNDECLARED_COMMAND" }) })]);
+    expect(Object.prototype.hasOwnProperty.call(core, "toString")).toBe(false);
+    expect(transport.sentMessages).toHaveLength(2);
   });
 });

@@ -59,6 +59,13 @@ const MUST_REJECT: [string, unknown][] = [
   ["hostile proxy", new Proxy({}, { ownKeys() { throw new Error("boom"); } })],
   ["throwing getPrototypeOf", new Proxy({}, { getPrototypeOf() { throw new Error("boom"); } })],
   ["key vanishing during validation", new Proxy({ a: 1 }, { getOwnPropertyDescriptor: () => undefined })],
+  // A string is a sequence of Unicode scalar values (RFC 7493 § 2.1).
+  ["lone high surrogate", "\ud800"],
+  ["lone low surrogate", "\udc00"],
+  ["surrogates in the wrong order", "\udc00\ud800"],
+  ["a high surrogate cut from its pair", "x\ud83d"],
+  ["a nested string with a lone surrogate", { list: ["ok", "\ud800"] }],
+  ["a key with a lone surrogate", { "\ud800": 1 }],
 ];
 
 const MUST_ACCEPT: [string, unknown][] = [
@@ -70,7 +77,8 @@ const MUST_ACCEPT: [string, unknown][] = [
   ["frozen", Object.freeze({ a: [1, 2] })],
   ["empty array", []],
   [`depth ${DEFAULT_WIRE_MAX_DEPTH}`, nest(DEFAULT_WIRE_MAX_DEPTH)],
-  ["lone surrogate string", "\ud800"],
+  ["a surrogate pair", "😀"],
+  ["a key holding a surrogate pair", { "😀": 1 }],
 ];
 
 describe("jsonValue", () => {

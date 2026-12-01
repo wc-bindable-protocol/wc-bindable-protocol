@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bind } from "@wc-bindable/core";
+import { bind, getWcBindableDeclaration, isWcBindable } from "@wc-bindable/core";
 import type { WcBindableDeclaration } from "@wc-bindable/core";
 import { createRemoteCoreProxy } from "../src/RemoteCoreProxy.js";
 import type { RemoteCoreProxy, RemoteCoreProxyOptions } from "../src/RemoteCoreProxy.js";
 import { WebSocketClientTransport } from "../src/transport/WebSocketClientTransport.js";
 import type { ClientMessage, ClientTransport, ServerMessage } from "../src/types.js";
-import { BASELINE_CAPABILITIES, MockBrowserWebSocket, baselineSync } from "./_helpers.js";
+import { BASELINE_CAPABILITIES, MockBrowserWebSocket, baselineSync, vector61Declarations } from "./_helpers.js";
 
 // CONFORMANCE.md vectors for the consumer-side proxy of @wc-bindable/remote:
 // 5, 6, 10, 16, 18, 23, 24, 25, 27, 28, 29, 31, 32, 34, 35, 36, 37, 46, 47, 48,
@@ -723,6 +723,9 @@ describe("vector 23: a malformed `sync` response puts the consumer in TerminalFa
     ["`capabilities` is not an object", malformed({ capabilities: "setAck" })],
     ["`getterFailures` is not an array of strings", malformed({ getterFailures: [1] })],
     ["`undefinedProperties` is not an array of strings", malformed({ undefinedProperties: "v" })],
+    ["a name in both `values` and `undefinedProperties`", malformed({ values: { v: 1 }, undefinedProperties: ["v"] })],
+    ["a name in both `undefinedProperties` and `getterFailures`", malformed({ undefinedProperties: ["v"], getterFailures: ["v"] })],
+    ["a name twice in `getterFailures`", malformed({ getterFailures: ["v", "v"] })],
   ];
   // Not in the vector's own list, which ends "any wire-shape rule violation on
   // the `sync` envelope follows this path"; named by the SPEC-extensions.md
@@ -1973,7 +1976,7 @@ describe("vector 35: a fingerprint `protocol` mismatch is always terminal", () =
   });
 });
 
-describe("vector 36: a `sync` response without a fingerprint that carries `protocol` is refused", () => {
+describe("vector 36: a `sync` response without a complete fingerprint is refused", () => {
   // The fingerprint is how a consumer learns the producer's protocol
   // identifier. Without it — or without `protocol` in it — the consumer cannot
   // tell a producer of another protocol from one of its own, so the handshake
@@ -1986,6 +1989,12 @@ describe("vector 36: a `sync` response without a fingerprint that carries `proto
     ["a fingerprint without `protocol`, the four other fields matching", withFingerprint(matching)],
     ["`protocol` is not a string", withFingerprint({ protocol: 1, ...matching })],
     ["`protocol` is null", withFingerprint({ protocol: null, ...matching })],
+    // The other four fields: a fingerprint that lacks one, or has one of the
+    // wrong type, cannot be compared field by field.
+    ["a fingerprint without `commands`", withFingerprint({ protocol: "wc-bindable", version: 1, properties: ["v"], inputs: ["flag", "url"] })],
+    ["`version` is a string", withFingerprint({ protocol: "wc-bindable", ...matching, version: "1" })],
+    ["`properties` is a string", withFingerprint({ protocol: "wc-bindable", ...matching, properties: "v" })],
+    ["`inputs` holds a number", withFingerprint({ protocol: "wc-bindable", ...matching, inputs: [1] })],
   ];
 
   for (const [harnessLabel, makeHarness] of HARNESSES) {
@@ -2421,10 +2430,97 @@ describe("vector 47: a `sync` response that answers no request, and an `update` 
       expect(calls).toEqual([["value", "after"], ["value", "later"]]);
     });
 
-    // The vector's control — a `return` that arrives before the response
-    // settles its pending entry — needs a consumer that sends calls before
-    // the response. This one holds every call until then, so it has no
-    // pending entry for such a reply to settle.
+    // The vector's control. A consumer that holds every call until the
+    // response has sent none, so a reply that arrives earlier names no entry.
+    it("vector 47: a `return` that arrives before the response names no entry — dropped with a warning; the queued call is sent later and settles on its own reply", async () => {
+      const { proxy, transport, log } = open(declaration);
+      const queued = watch(proxy.invoke("run"));
+
+      transport.emitInbound({ type: "return", id: "1", value: "not for anyone" });
+      await flush();
+
+      expect(queued.state).toBe("pending");
+      expect(log.warns).toHaveLength(1);
+      expect(cmds(transport)).toEqual([]);
+
+      transport.emitInbound(syncResponse(declaration));
+      await flush();
+      const sent = cmds(transport);
+      expect(sent).toHaveLength(1);
+      transport.emitInbound({ type: "return", id: sent[0].id, value: "done" });
+      await flush();
+      expect(queued).toMatchObject({ state: "resolved", value: "done" });
+    });
+  });
+
+  describe("an `update` that arrives while the `sync` response is processed", () => {
+    // A transport that delivers synchronously can hand one over from inside
+    // a bind() callback: here the producer changes `other` when the consumer
+    // reacts to `value`. It was sent after the snapshot, so it is newer than
+    // the snapshot's value for `other`.
+    it("vector 47: is applied after the snapshot, not overwritten by it, and before the queue is replayed", async () => {
+      const { proxy, transport } = open(declaration);
+      const queued = watch(proxy.invoke("run"));
+      const calls: Array<[string, unknown, number]> = [];
+      let delivered = false;
+      bind(proxy, (name, value) => {
+        calls.push([name, value, cmds(transport).length]);
+        if (name === "value" && !delivered) {
+          delivered = true;
+          transport.emitInbound({ type: "update", name: "other", value: "newer" });
+        }
+      });
+
+      transport.emitInbound(syncResponse(declaration, { value: 1, other: "from the snapshot" }));
+      await flush();
+
+      expect(calls).toEqual([["value", 1, 0], ["other", "from the snapshot", 0], ["other", "newer", 0]]);
+      expect(read(proxy, "other")).toBe("newer");
+      expect(cmds(transport)).toHaveLength(1);
+      expect(queued.state).toBe("pending");
+    });
+
+    it("is dropped with the rest of the processing when a bind() callback disposes the proxy first", async () => {
+      const { proxy, transport } = open(declaration);
+      const calls: Array<[string, unknown]> = [];
+      bind(proxy, (name, value) => {
+        calls.push([name, value]);
+        if (name === "value") {
+          transport.emitInbound({ type: "update", name: "other", value: "newer" });
+          proxy.dispose();
+        }
+      });
+
+      transport.emitInbound(syncResponse(declaration, { value: 1, other: "from the snapshot" }));
+      await flush();
+
+      expect(calls).toEqual([["value", 1]]);
+    });
+
+    it.each([
+      ["the first", [["value", 1], ["other", "first"]]],
+      ["the last", [["value", 1], ["other", "first"], ["other", "second"]]],
+    ] as Array<[string, Array<[string, unknown]>]>)("stops at a held update whose bind() callback disposes the proxy — %s of two: nothing after it, nothing replayed", async (which, expected) => {
+      const { proxy, transport } = open(declaration);
+      const queued = watch(proxy.invoke("run"));
+      const calls: Array<[string, unknown]> = [];
+      const disposeAt = which === "the first" ? "first" : "second";
+      bind(proxy, (name, value) => {
+        calls.push([name, value]);
+        if (name === "value" && value === 1) {
+          transport.emitInbound({ type: "update", name: "other", value: "first" });
+          transport.emitInbound({ type: "update", name: "other", value: "second" });
+        }
+        if (value === disposeAt) proxy.dispose();
+      });
+
+      transport.emitInbound(syncResponse(declaration, { value: 1 }));
+      await flush();
+
+      expect(calls).toEqual(expected);
+      expect(queued.error).toMatchObject({ code: DISPOSED });
+      expect(cmds(transport)).toEqual([]);
+    });
   });
 });
 
@@ -2541,6 +2637,53 @@ describe("vector 48: `dispose()` and a transport close — whichever comes first
     expect(w1.error).toMatchObject({ code: DISPOSED });
     expect(w2.error).toMatchObject({ code: DISPOSED });
     expect(transport.sent).toEqual([{ type: "sync" }]);
+  });
+
+  describe("while the `sync` response is processed", () => {
+    // A bind() callback runs while the initial-sync events are dispatched,
+    // and an unmount in response to a value is common. Whichever ends the
+    // processing — dispose() or the transport's close — the rest stops.
+    const withProperties = declare({ properties: ["a", "b", "c"], inputs: ["x"], commands: ["run"] });
+
+    const cases: Array<[string, (t: ReturnType<typeof closingOnDispose>, proxy: RemoteCoreProxy) => void, string]> = [
+      ["a bind() callback disposes the proxy", (_t, proxy) => proxy.dispose(), DISPOSED],
+      ["the transport closes from inside a bind() callback", (t) => t.close(), TERMINAL_FAILURE],
+    ];
+    const where: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      ["at an entry of `values`", { a: 1, b: 2 }, {}],
+      ["at an entry of `undefinedProperties`", {}, { undefinedProperties: ["a", "b"] }],
+      ["at the last initial-sync event", { a: 1 }, {}],
+    ];
+
+    for (const [what, end, code] of cases) {
+      for (const [at, values, overrides] of where) {
+        it(`vector 48: ${what} ${at} — no further event, nothing replayed, the queued calls reject with ${code.slice("WC_BINDABLE_".length)}`, async () => {
+          const transport = closingOnDispose();
+          const proxy = createRemoteCoreProxy(withProperties, transport.client, { logger: recordingLogger().logger });
+          const order: string[] = [];
+          const w1 = watch(proxy.setWithAck("x", 1), order, "p1");
+          const w2 = watch(proxy.invoke("run"), order, "p2");
+          const calls: Array<[string, unknown]> = [];
+          bind(proxy, (name, value) => {
+            calls.push([name, value]);
+            if (name === "a") end(transport, proxy);
+          });
+
+          transport.emitInbound(syncResponse(withProperties, values, overrides));
+          await flush();
+
+          // `a` is the first name dispatched in both shapes.
+          expect(calls).toEqual([["a", values.a]]);
+          expect(order).toEqual(["p1:rejected", "p2:rejected"]);
+          expect(w1.error).toMatchObject({ code });
+          expect(w2.error).toMatchObject({ code });
+          expect(transport.sent).toEqual([{ type: "sync" }]);
+          expect(transport.disposeCalls()).toBe(1);
+          // Nothing more is written to the cache: `b` was never committed.
+          expect("b" in proxy).toBe(false);
+        });
+      }
+    }
   });
 });
 
@@ -3027,5 +3170,69 @@ describe("vector 59: an unknown field on a wire envelope is ignored, and the env
     await flush();
 
     expect(calls.at(-1)).toEqual(["v", { future: 1, type: "sync" }]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 61: a later `version`, and keys this revision does not define, are accepted (consumer side)", () => {
+  it.each(vector61Declarations())("vector 61: %s — the proxy is constructed, reports that declaration's `version`, and binds", async (_label, declaration) => {
+    const transport = recordingTransport();
+    const log = recordingLogger();
+    let proxy: RemoteCoreProxy | undefined;
+
+    expect(() => { proxy = createRemoteCoreProxy(declaration, transport.client, { logger: log.logger }); }).not.toThrow();
+    expect(isWcBindable(proxy!)).toBe(true);
+    expect(getWcBindableDeclaration(proxy!)?.version).toBe(declaration.version);
+
+    // The producer's declaration is the same one, so is its fingerprint.
+    transport.emitInbound(syncResponse(declaration, { value: "v0" }));
+    await flush();
+    const { calls } = observe(proxy!);
+
+    expect(calls).toEqual([["value", "v0"]]);
+    expect(log.warns).toEqual([]);
+    expect(log.errors).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 20: names on the wire (consumer side)", () => {
+  const declaration = declare({ properties: ["v"], inputs: ["w"] });
+
+  it("vector 20: a reserved key in `values` makes the `sync` response malformed, and nothing is written", async () => {
+    const { proxy, transport } = open(declaration);
+    const { calls } = observe(proxy);
+
+    transport.emitInbound(syncResponse(declaration, JSON.parse('{"__proto__": {"polluted": 1}, "v": 1}') as Record<string, unknown>));
+    await flush();
+
+    expect(thrownBy(() => proxy.set("w", 1))).toMatchObject({ code: TERMINAL_FAILURE });
+    expect(calls).toEqual([]);
+    expect(read(proxy, "v")).toBeUndefined();
+    expect("v" in proxy).toBe(false);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it("vector 20: a key or a list entry the consumer does not declare fires no event and is written nowhere, inherited member names included", async () => {
+    const { proxy, transport } = open(declaration);
+    const { calls } = observe(proxy);
+
+    transport.emitInbound(syncResponse(
+      declaration,
+      { v: 1, undeclared: 2, toString: 3 },
+      { undefinedProperties: ["hasOwnProperty"], getterFailures: ["valueOf"] },
+    ));
+    await flush();
+
+    expect(calls).toEqual([["v", 1]]);
+    expect("undeclared" in proxy).toBe(false);
+    const members = proxy as unknown as Record<string, unknown>;
+    expect(typeof members.toString).toBe("function");
+    expect(typeof members.hasOwnProperty).toBe("function");
+    expect(typeof members.valueOf).toBe("function");
+    void proxy.setWithAck("w", 1).catch(() => {});
+    expect(ackSets(transport)).toEqual([expect.objectContaining({ name: "w", value: 1 })]);
   });
 });

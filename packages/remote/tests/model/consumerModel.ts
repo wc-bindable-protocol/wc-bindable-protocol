@@ -147,7 +147,7 @@ export class ConsumerModel {
     this.lifecycle = "PreSync";
     // § Message types — client → server, "Consumer-side `sync` response
     // timeout": the deadline starts when the request is issued.
-    this.syncTimer = this.arm(this.config.syncTimeoutMs, () => this.terminal("WC_BINDABLE_PROTOCOL_ERROR"));
+    this.syncTimer = this.arm(this.config.syncTimeoutMs, () => this.terminal("WC_BINDABLE_SYNC_TIMEOUT"));
     this.outbound[index].push({ type: "sync" });
   }
 
@@ -169,8 +169,9 @@ export class ConsumerModel {
    * entry rejects in caller order, nothing further is sent, and the proxy
    * releases the transport exactly once. `code` is what the entries carry:
    * `WC_BINDABLE_TERMINAL_FAILURE` for an outage, `WC_BINDABLE_PROTOCOL_ERROR`
-   * when the `sync` response was refused or never came. Calls made afterwards
-   * report `WC_BINDABLE_TERMINAL_FAILURE` either way.
+   * when the `sync` response was refused, `WC_BINDABLE_SYNC_TIMEOUT` when it
+   * never came. Calls made afterwards report `WC_BINDABLE_TERMINAL_FAILURE`
+   * either way.
    */
   private terminal(code: string): void {
     const transport = this.attached;
