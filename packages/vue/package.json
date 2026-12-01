@@ -25,7 +25,10 @@
     "@wc-bindable/core": "^0.12.1"
   },
   "peerDependencies": {
-    "vue": ">=3"
+    "vue": ">=3.2.13"
+  },
+  "engines": {
+    "node": ">=22"
   },
   "repository": {
     "type": "git",

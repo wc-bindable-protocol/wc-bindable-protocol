@@ -41,6 +41,18 @@ The `core`, `alpine` and `composite` suites exist for one reason: **happy-dom do
 
 `npm run test:adapters` ([integration/adapters/](integration/adapters/lateDefinition.spec.ts)) is the same question for the framework adapters: each one mounts on a tag that is not defined yet, the element is defined afterwards, and the value has to reach what the framework renders. The fixtures are the `late` page of each framework under `examples/` (`examples/<framework>/late/`), compiled by the examples' own Vite development server, which the suite starts; `examples/vite.config.ts` already has every framework's compiler. An adapter added to the repository gets a `late` page and a line in the suite's list. Alpine and Angular are covered by their own suites instead, and the Qwik 2.x entry point is not run.
 
+The browser suites run in three engines, so they need all three installed: `npx playwright install chromium firefox webkit`. `--project=chromium` runs one. The Angular suite uses Chromium only.
+
+The supported environments have two more checks, both of which install from the registry:
+
+```bash
+node scripts/test-peer-minimum.mjs          # each adapter's unit tests with the lowest version of its framework; a few minutes, rewrites node_modules/ and restores it
+node scripts/test-peer-minimum.mjs --check  # no install: the peer ranges and the README table agree with peer-minimums.json and the lockfile
+node scripts/check-typescript-versions.mjs  # the built .d.ts under the lowest and the newest TypeScript (needs the build)
+```
+
+[peer-minimums.json](peer-minimums.json) holds the lowest version of each framework and what to install to test it. A peer range's lower bound is that version: `--check` fails when they differ, so a range cannot be widened without the test following. The README's table of frameworks is generated from that file and from the lockfile (`--write-readme`); after a dependency update that moves a framework, regenerate it.
+
 The model check ([formal/](formal/README.md)) is a package of its own, outside the workspaces, and needs a JDK (17 or later):
 
 ```bash
@@ -49,7 +61,7 @@ cd formal && npm ci && node check.mjs   # about 4 minutes; --all adds the two la
 
 It has a CI workflow of its own ([model-check.yml](.github/workflows/model-check.yml)) that runs only when `formal/` or that file changes. The model does not read the library's code, so nothing else can change its result, and a run takes seven to nine minutes on a runner.
 
-CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every pull request and on `main`: `npm ci --legacy-peer-deps`, `npm test` and `npm run build` on Node 22, 24 and 26, then every workspace's `test:integration` in Chromium. It starts from a clean checkout, which a local tree with a leftover `dist/` and `node_modules/` does not, so two things can pass locally and fail there:
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every pull request and on `main`: `npm ci --legacy-peer-deps`, `npm test` and `npm run build` on Node 22, 24 and 26; every workspace's `test:integration` and `npm run test:adapters` in Chromium, Firefox and WebKit; each adapter's unit tests against the lowest version of its framework; and the published types under the lowest and the newest TypeScript. These are the environments of the README's § Supported environments, and that section and the jobs change together. It starts from a clean checkout, which a local tree with a leftover `dist/` and `node_modules/` does not, so two things can pass locally and fail there:
 
 - **The Angular adapter is built with `ngc`, not `tsc`.** An Angular application reads a library's directives from metadata that only the Angular compiler writes (`compilationMode: "partial"` in [packages/angular/tsconfig.json](packages/angular/tsconfig.json)). Built with `tsc`, the directive passes its unit tests, which construct it by hand, and does not compile in any application; that shipped until 0.12.0. The integration suite of the package is what checks it. `@angular/compiler-cli` stays on the same version as `@angular/core` in the lockfile.
 - **Build order.** Every package's tsconfig references `core` and takes its types from `packages/core/dist`. A package built before core fails with TS6305, which is why `npm run build` builds `@wc-bindable/core` first. Keep it that way if the script changes.

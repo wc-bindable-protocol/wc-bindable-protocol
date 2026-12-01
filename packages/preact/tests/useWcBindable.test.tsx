@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { render, act } from "@testing-library/preact";
+import { render, act, waitFor } from "@testing-library/preact";
 import { h } from "preact";
 import { useWcBindable } from "../src/index.js";
 import type { WcBindableDeclaration } from "@wc-bindable/core";
@@ -126,7 +126,8 @@ describe("useWcBindable (Preact)", () => {
 
     // No re-render and no ref change — the deferred bind completed alone.
     el.dispatchEvent(new CustomEvent(`${tag}:value-changed`, { detail: "after" }));
-    await Promise.resolve();
-    expect(captured.value).toBe("after");
+    // Not one microtask: Preact 10.10 to 10.12 schedule this re-render later
+    // than that, and the adapter is not what is being timed.
+    await waitFor(() => expect(captured.value).toBe("after"));
   });
 });

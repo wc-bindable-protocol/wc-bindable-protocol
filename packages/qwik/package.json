@@ -29,7 +29,7 @@
     "@wc-bindable/core": "^0.12.1"
   },
   "peerDependencies": {
-    "@builder.io/qwik": ">=1",
+    "@builder.io/qwik": ">=1.0.0",
     "@qwik.dev/core": "2.0.0-beta.35"
   },
   "peerDependenciesMeta": {
@@ -39,6 +39,9 @@
     "@qwik.dev/core": {
       "optional": true
     }
+  },
+  "engines": {
+    "node": ">=22"
   },
   "repository": {
     "type": "git",

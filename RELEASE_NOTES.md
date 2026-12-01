@@ -116,6 +116,38 @@ Nothing changes at run time.
 Found by type-checking the tests, which nothing did before
 ([#54](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/54)).
 
+## Supported environments are stated, and tested at both ends
+
+([#57](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/57)) The README has a § Supported environments, and CI runs what it
+says.
+
+- **Node.js 22 and later.** Every package declares `engines.node >=22`. CI
+  runs the unit tests and the build on 22, 24 and 26.
+- **Browsers: Chromium, Firefox and WebKit.** The browser suites ran in
+  Chromium only; they run in all three now, and pass. The packages need ES2020
+  and custom elements.
+- **TypeScript 5.0 and later.** A consumer of the published types of `core`,
+  `remote` and `composite` is compiled under 5.0.4 and 7.0.2, with
+  `skipLibCheck` off.
+- **Frameworks: the peer ranges now start at a version that is tested.** A
+  range such as `react >=18` was tested at the one version in the lockfile.
+  `peer-minimums.json` names the lowest version of each framework, CI installs
+  it and runs that adapter's unit tests, and a check fails when a range and
+  its tested minimum differ. All eighteen pass at their minimum.
+
+**Breaking, for four adapters:** their range claimed versions on which they
+were never run, and on some of which they do not work.
+
+| Package | Was | Is | Why |
+|---|---|---|---|
+| `@wc-bindable/alpine` | `alpinejs >=3` | `>=3.11.0` | The plugin calls `Alpine.$data`, which Alpine 3.4.0 does not have. The suite fails on 3.10.0 and passes on 3.11.0 |
+| `@wc-bindable/preact` | `preact >=10` | `>=10.5.0` | The suite fails on 10.4.0 and passes on 10.5.0. On 10.0.0, Node cannot resolve `preact/hooks` as an ES module |
+| `@wc-bindable/vue` | `vue >=3` | `>=3.2.13` | The test tooling needs `vue/compiler-sfc` and `@vue/server-renderer` from a plain `vue` install. The suite cannot start on 3.2.0 and passes on 3.2.13 |
+| `@wc-bindable/mithril` | `mithril >=2` | `>=2.0.1` | The first 2.x release on npm; there is no 2.0.0 |
+
+The other ranges say the same as before with a full version number
+(`react >=18.0.0`). No range has an upper bound.
+
 ## The public API is written down
 
 ([#49](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/49)) `api/<package>.api.md` lists what each entry point of each
@@ -209,6 +241,9 @@ earlier release ([#46](https://github.com/wc-bindable-protocol/wc-bindable-proto
   security review closed, and the generated-sequence tests send names and ids
   that cannot be converted to a string
   ([#65](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/65)).
+- **Both ends of every supported range**: the lowest version of each
+  framework, the lowest and the newest TypeScript, and three browser engines.
+  See "Supported environments" above.
 - **Every adapter in a real browser** (`npm run test:adapters`). Fifteen
   adapters each mount on a tag that is not defined yet; the element is then
   defined, and the bound value has to reach what the framework renders. The

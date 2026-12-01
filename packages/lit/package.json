@@ -25,7 +25,10 @@
     "@wc-bindable/core": "^0.12.1"
   },
   "peerDependencies": {
-    "lit": ">=2"
+    "lit": ">=2.0.0"
+  },
+  "engines": {
+    "node": ">=22"
   },
   "repository": {
     "type": "git",

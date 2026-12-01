@@ -28,7 +28,10 @@
     "@wc-bindable/core": "^0.12.1"
   },
   "peerDependencies": {
-    "marko": ">=5"
+    "marko": ">=5.0.0"
+  },
+  "engines": {
+    "node": ">=22"
   },
   "repository": {
     "type": "git",

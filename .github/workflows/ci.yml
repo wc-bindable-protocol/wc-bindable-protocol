@@ -42,6 +42,10 @@ jobs:
       # version is enough: the emitted .d.ts does not depend on it.
       - if: ${{ matrix.node == 22 }}
         run: node scripts/check-api.mjs
+      # The published .d.ts under the lowest and the newest TypeScript the
+      # packages support. Installs each compiler from the registry.
+      - if: ${{ matrix.node == 22 }}
+        run: node scripts/check-typescript-versions.mjs
 
   conformance-map:
     name: Conformance vectors have tests
@@ -69,6 +73,25 @@ jobs:
       # RELEASE_NOTES.md. It fails when a package, a dependency between
       # workspaces or the lockfile is on a different version from the rest.
       - run: node scripts/check-release.mjs
+      # Each peer range starts at the version the peer-minimum job tests, and
+      # the README's table of supported frameworks says the same.
+      - run: node scripts/test-peer-minimum.mjs --check
+
+  peer-minimum:
+    name: Lowest supported framework versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --legacy-peer-deps
+      # The lockfile installs the newest version of each framework, which is
+      # what the unit job tests. This installs the oldest version each peer
+      # range admits, one framework at a time, and runs that adapter's tests.
+      - run: node scripts/test-peer-minimum.mjs
 
   integration:
     name: Integration tests (real browser)
@@ -86,7 +109,7 @@ jobs:
       - run: npm ci --legacy-peer-deps
       # The suites load each package's built dist/ through an import map.
       - run: npm run build
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium firefox webkit
       # Every workspace that defines test:integration: the Playwright suites
       # (core, remote, alpine, composite), marko's own config, and angular,
       # which installs Angular from the registry and builds an application

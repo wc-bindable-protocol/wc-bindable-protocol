@@ -27,7 +27,10 @@
     "@wc-bindable/core": "^0.12.1"
   },
   "peerDependencies": {
-    "rxjs": ">=7"
+    "rxjs": ">=7.0.0"
+  },
+  "engines": {
+    "node": ">=22"
   },
   "repository": {
     "type": "git",

@@ -23,7 +23,10 @@
     "@wc-bindable/core": "^0.12.1"
   },
   "peerDependencies": {
-    "preact": ">=10"
+    "preact": ">=10.5.0"
+  },
+  "engines": {
+    "node": ">=22"
   },
   "repository": {
     "type": "git",
