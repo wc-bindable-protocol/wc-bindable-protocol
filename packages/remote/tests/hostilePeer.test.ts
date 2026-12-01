@@ -657,8 +657,8 @@ describe("WebSocketClientTransport: bounds", () => {
   });
 
   it("closes the connection when the send buffer passes maxBufferedBytes, and reports the close", () => {
-    const ws = new MockBrowserWebSocket(WebSocket.OPEN) as unknown as WebSocket & { bufferedAmount: number; close: ReturnType<typeof vi.fn> };
-    ws.close = vi.fn();
+    const close = vi.fn();
+    const ws = Object.assign(new MockBrowserWebSocket(WebSocket.OPEN), { close, bufferedAmount: 0 }) as unknown as WebSocket & { bufferedAmount: number };
     const logger = recordingLogger();
     const transport = new WebSocketClientTransport(ws, { logger, maxBufferedBytes: 100 });
     const closed = vi.fn();
@@ -672,7 +672,7 @@ describe("WebSocketClientTransport: bounds", () => {
     transport.send({ type: "set", name: "x", value: 2 });
 
     expect(closed).toHaveBeenCalledTimes(1);
-    expect(ws.close).toHaveBeenCalledWith(1013, "send buffer limit exceeded");
+    expect(close).toHaveBeenCalledWith(1013, "send buffer limit exceeded");
     expect(() => transport.send({ type: "set", name: "x", value: 3 })).toThrow(/connection is closed/);
     expect(lines(logger.error)[0]).toMatch(/101 bytes are waiting to be sent/);
   });

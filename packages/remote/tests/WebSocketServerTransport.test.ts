@@ -5,11 +5,11 @@ import { MockBrowserWebSocket } from "./_helpers.js";
 describe("WebSocketServerTransport", () => {
   it("uses addEventListener when available", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
-    const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]);
+    const transport = new WebSocketServerTransport(ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0]);
     const onMessage = vi.fn();
 
     transport.onMessage(onMessage);
-    transport.send({ type: "sync", values: { ok: true } });
+    transport.send({ type: "sync", values: { ok: true } } as never);
     ws.emit("message", { data: JSON.stringify({ type: "sync" }) });
 
     expect(ws.sent).toEqual([JSON.stringify({ type: "sync", values: { ok: true } })]);
@@ -18,7 +18,7 @@ describe("WebSocketServerTransport", () => {
 
   it("drops an addEventListener payload that is neither text nor bytes", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
-    const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]);
+    const transport = new WebSocketServerTransport(ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0]);
     const onMessage = vi.fn();
 
     transport.onMessage(onMessage);
@@ -45,7 +45,7 @@ describe("WebSocketServerTransport", () => {
     const onMessage = vi.fn();
 
     transport.onMessage(onMessage);
-    transport.send({ type: "sync", values: { ok: true } });
+    transport.send({ type: "sync", values: { ok: true } } as never);
     listeners[0](JSON.stringify({ type: "set", name: "url", value: "/api" }));
 
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: "sync", values: { ok: true } }));
@@ -112,7 +112,7 @@ describe("WebSocketServerTransport", () => {
 
   it("parses Uint8Array payloads from standard sockets", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
-    const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]);
+    const transport = new WebSocketServerTransport(ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0]);
     const onMessage = vi.fn();
 
     transport.onMessage(onMessage);
@@ -124,7 +124,7 @@ describe("WebSocketServerTransport", () => {
 
   it("falls back to Buffer decoding when TextDecoder is unavailable", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
-    const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]);
+    const transport = new WebSocketServerTransport(ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0]);
     const onMessage = vi.fn();
     const originalTextDecoder = globalThis.TextDecoder;
 
@@ -142,7 +142,7 @@ describe("WebSocketServerTransport", () => {
 
   it("falls back to String(bytes) decoding when neither TextDecoder nor Buffer is available", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
-    const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]);
+    const transport = new WebSocketServerTransport(ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0]);
     const onMessage = vi.fn();
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const originalTextDecoder = globalThis.TextDecoder;
@@ -169,7 +169,7 @@ describe("WebSocketServerTransport", () => {
 
   it("drops a payload that is neither text nor bytes when ArrayBuffer is unavailable", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
-    const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]);
+    const transport = new WebSocketServerTransport(ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0]);
     const onMessage = vi.fn();
     const originalArrayBuffer = globalThis.ArrayBuffer;
 
@@ -270,7 +270,7 @@ describe("WebSocketServerTransport", () => {
 
   it("drops messages when the internal handler has been cleared after listener attachment", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
-    const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]) as unknown as {
+    const transport = new WebSocketServerTransport(ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0]) as unknown as {
       onMessage(handler: (message: { type: string }) => void): void;
       _messageHandler: ((message: { type: string }) => void) | null;
     };
@@ -285,7 +285,7 @@ describe("WebSocketServerTransport", () => {
 
   it("notifies close handlers when using addEventListener", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
-    const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]);
+    const transport = new WebSocketServerTransport(ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0]);
     const onClose = vi.fn();
 
     transport.onClose(onClose);
@@ -298,7 +298,7 @@ describe("WebSocketServerTransport", () => {
 
   it("delivers close notification even when the socket closes before onClose registration", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
-    const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]);
+    const transport = new WebSocketServerTransport(ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0]);
     const onClose = vi.fn();
 
     ws.emit("close");
@@ -330,7 +330,7 @@ describe("WebSocketServerTransport", () => {
 
   it("replaces a previously registered message handler on re-registration (addEventListener)", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
-    const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]);
+    const transport = new WebSocketServerTransport(ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0]);
     const first = vi.fn();
     const second = vi.fn();
 
@@ -372,7 +372,7 @@ describe("WebSocketServerTransport", () => {
 
   it("replaces a previously registered close handler on re-registration", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
-    const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]);
+    const transport = new WebSocketServerTransport(ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0]);
     const first = vi.fn();
     const second = vi.fn();
 
@@ -386,7 +386,7 @@ describe("WebSocketServerTransport", () => {
 
   it("calls a re-registered close handler immediately after close already fired", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
-    const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]);
+    const transport = new WebSocketServerTransport(ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0]);
     const first = vi.fn();
     const second = vi.fn();
 
@@ -400,7 +400,7 @@ describe("WebSocketServerTransport", () => {
 
   it("dispose() removes WebSocket listeners for standard sockets", () => {
     const ws = new MockBrowserWebSocket(WebSocket.OPEN);
-    const transport = new WebSocketServerTransport(ws as unknown as Parameters<typeof WebSocketServerTransport>[0]);
+    const transport = new WebSocketServerTransport(ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0]);
 
     transport.onMessage(vi.fn());
 
@@ -482,7 +482,7 @@ describe("WebSocketServerTransport", () => {
       const ws = new MockBrowserWebSocket(WebSocket.OPEN);
       const warnCalls: unknown[][] = [];
       const transport = new WebSocketServerTransport(
-        ws as unknown as Parameters<typeof WebSocketServerTransport>[0],
+        ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0],
         {
           maxFrameBytes: 64,
           logger: {
@@ -508,7 +508,7 @@ describe("WebSocketServerTransport", () => {
     it("accepts frames at or below the configured limit and stays open after drops", () => {
       const ws = new MockBrowserWebSocket(WebSocket.OPEN);
       const transport = new WebSocketServerTransport(
-        ws as unknown as Parameters<typeof WebSocketServerTransport>[0],
+        ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0],
         {
           maxFrameBytes: 256,
           logger: { warn: () => {}, error: () => {} },
@@ -532,7 +532,7 @@ describe("WebSocketServerTransport", () => {
     it("defaults to 1 MiB when maxFrameBytes is omitted (spec-pinned baseline)", () => {
       const ws = new MockBrowserWebSocket(WebSocket.OPEN);
       const transport = new WebSocketServerTransport(
-        ws as unknown as Parameters<typeof WebSocketServerTransport>[0],
+        ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0],
         { logger: { warn: () => {}, error: () => {} } },
       );
       const onMessage = vi.fn();
@@ -550,13 +550,13 @@ describe("WebSocketServerTransport", () => {
       const ws = new MockBrowserWebSocket(WebSocket.OPEN);
       expect(
         () => new WebSocketServerTransport(
-          ws as unknown as Parameters<typeof WebSocketServerTransport>[0],
+          ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0],
           { maxFrameBytes: -1 },
         ),
       ).toThrow(/maxFrameBytes must be a positive integer/);
       expect(
         () => new WebSocketServerTransport(
-          ws as unknown as Parameters<typeof WebSocketServerTransport>[0],
+          ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0],
           { maxFrameBytes: 1.5 },
         ),
       ).toThrow(/maxFrameBytes must be a positive integer/);

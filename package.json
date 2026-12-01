@@ -10,6 +10,7 @@
     "build": "npm run build --workspace @wc-bindable/core && npm run build --workspaces && node scripts/stamp-build.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:types": "node scripts/typecheck-tests.mjs",
     "test:coverage": "npm run test:coverage --workspaces --if-present",
     "build:stencil-examples": "npm run build --workspace examples-stencil-components",
     "examples": "npm run build:stencil-examples && vite --config examples/vite.config.ts"
@@ -33,6 +34,7 @@
     "@testing-library/react": "^16.3.2",
     "@types/alpinejs": "^3.13.11",
     "@types/mithril": "^2.2.8",
+    "@types/node": "^25.3.5",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@types/ws": "^8.18.1",

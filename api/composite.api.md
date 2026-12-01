@@ -20,8 +20,8 @@ export declare const COMPOSITE_TIERS_SYMBOL: unique symbol;
 ### `CompositeElementConstructor`
 
 ```ts
-export type CompositeElementConstructor = (new (...args: unknown[]) => HTMLElement & {
-    dispose(): void;
+export type CompositeElementConstructor = (new (...args: unknown[]) => HTMLElement & CompositeInstance & {
+    connectedCallback(): void;
 }) & {
     wcBindable: WcBindableDeclaration;
 };
@@ -48,6 +48,16 @@ export declare class CompositeEngine {
     getCommand(composedName: string): ((...args: unknown[]) => unknown) | undefined;
     dispose(): void;
 }
+```
+
+### `CompositeInstance`
+
+```ts
+export type CompositeInstance = {
+    dispose(): void;
+    readonly [COMPOSITE_TIERS_SYMBOL]: CompositeTierClaim;
+    [composedName: string]: unknown;
+};
 ```
 
 ### `CompositeShell`
@@ -284,9 +294,7 @@ export declare function CompositeLitElement(options: DefineCompositeClassOptions
 ### `CompositeLitElementClass`
 
 ```ts
-export type CompositeLitElementClass = (new () => LitElement & {
-    dispose(): void;
-}) & {
+export type CompositeLitElementClass = (new () => LitElement & CompositeInstance) & {
     wcBindable: WcBindableDeclaration;
 };
 ```

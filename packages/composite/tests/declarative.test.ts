@@ -117,7 +117,7 @@ describe("defineComposite — programmatic", () => {
     expect(result).toBe("run:hello");
 
     // Tier claim is present and reflects the facade.
-    expect((el as Record<symbol, { localFacade: boolean }>)[COMPOSITE_TIERS_SYMBOL].localFacade).toBe(true);
+    expect((el as unknown as Record<symbol, { localFacade: boolean }>)[COMPOSITE_TIERS_SYMBOL].localFacade).toBe(true);
 
     el.remove();
   });
@@ -345,7 +345,7 @@ describe("defineComposite — concurrency, idempotency & validation", () => {
           failNextInstall = false;
           throw new Error("install boom");
         }
-        super.addEventListener(type, listener, options);
+        super.addEventListener(type, listener as EventListener, options);
       }
     }
     customElements.define("flaky-source", FlakySource);
@@ -400,7 +400,7 @@ describe("defineComposite — concurrency, idempotency & validation", () => {
         options?: boolean | AddEventListenerOptions,
       ): void {
         if (type === "late-value:v" && this.#first) throw new Error("install boom");
-        super.addEventListener(type, listener, options);
+        super.addEventListener(type, listener as EventListener, options);
       }
       arrive(value: unknown): void {
         (this as unknown as { v: unknown }).v = value;
@@ -616,7 +616,7 @@ describe("inputs assigned before the element connects (#33)", () => {
           failNextInstall = false;
           throw new Error("install boom");
         }
-        super.addEventListener(type, listener, options);
+        super.addEventListener(type, listener as EventListener, options);
       }
     }
     customElements.define("flaky-input-source", FlakyInputSource);

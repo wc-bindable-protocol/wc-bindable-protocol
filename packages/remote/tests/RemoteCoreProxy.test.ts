@@ -44,7 +44,7 @@ describe("RemoteCoreProxy", () => {
     };
     const { client } = createSyncTransportPair();
     const proxy = createRemoteCoreProxy(declWithGetter, client);
-    const proxyDecl = (proxy.constructor as { wcBindable: WcBindableDeclaration }).wcBindable;
+    const proxyDecl = (proxy.constructor as unknown as { wcBindable: WcBindableDeclaration }).wcBindable;
 
     // The producer applies the Core's getter; the wire value is already
     // extracted. The proxy's own getter only restores an `undefined` that an
@@ -85,8 +85,8 @@ describe("RemoteCoreProxy", () => {
     handlerA!(baselineSync(declA));
     handlerB!(baselineSync(declB));
 
-    const declOfA = (proxyA.constructor as { wcBindable: WcBindableDeclaration }).wcBindable;
-    const declOfB = (proxyB.constructor as { wcBindable: WcBindableDeclaration }).wcBindable;
+    const declOfA = (proxyA.constructor as unknown as { wcBindable: WcBindableDeclaration }).wcBindable;
+    const declOfB = (proxyB.constructor as unknown as { wcBindable: WcBindableDeclaration }).wcBindable;
 
     // Each proxy has its own declaration — not overwritten by the other.
     expect(declOfA.properties[0].name).toBe("alpha");
@@ -194,7 +194,7 @@ describe("RemoteCoreProxy", () => {
       id: expect.any(String),
     });
 
-    const requestId = send.mock.calls.at(-1)?.[0]?.id as string;
+    const requestId = (send.mock.calls.at(-1)?.[0] as { id?: string } | undefined)?.id as string;
     handler!({ type: "return", id: requestId, value: undefined });
 
     await expect(pending).resolves.toBeUndefined();
@@ -212,7 +212,7 @@ describe("RemoteCoreProxy", () => {
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
     deliverSync(handler);
     const pending = proxy.setWithAck("url", 123);
-    const requestId = send.mock.calls.at(-1)?.[0]?.id as string;
+    const requestId = (send.mock.calls.at(-1)?.[0] as { id?: string } | undefined)?.id as string;
 
     handler!({
       type: "throw",
@@ -475,7 +475,7 @@ describe("RemoteCoreProxy", () => {
       onMessage: (h) => { handler = h; },
     };
 
-    const randomUuidSpy = vi.spyOn(globalThis.crypto, "randomUUID").mockReturnValue("cmd-uuid");
+    const randomUuidSpy = vi.spyOn(globalThis.crypto, "randomUUID").mockReturnValue("cmd-uuid" as ReturnType<typeof crypto.randomUUID>);
 
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
     deliverSync(handler);
@@ -566,9 +566,9 @@ describe("RemoteCoreProxy", () => {
     const error = await proxy.invoke("doFetch").catch((err) => err);
 
     expect(error).toBeInstanceOf(Error);
-    expect(error.name).toBe("CustomRemoteError");
-    expect(error.message).toBe("structured failure");
-    expect(error.stack).toBe(remoteError.stack);
+    expect((error as Error).name).toBe("CustomRemoteError");
+    expect((error as Error).message).toBe("structured failure");
+    expect((error as Error).stack).toBe(remoteError.stack);
     expect((error as Error & { cause?: unknown }).cause).toBe(remoteError);
   });
 
@@ -732,11 +732,11 @@ describe("RemoteCoreProxy", () => {
 
   it("does not expose internal cache fields through the proxy", () => {
     const { client } = createSyncTransportPair();
-    const proxy = createRemoteCoreProxy(TestCore.wcBindable, client) as RemoteCoreProxy & { _values?: unknown };
+    const proxy = createRemoteCoreProxy(TestCore.wcBindable, client) as unknown as { _values?: unknown };
 
     expect(proxy._values).toBeUndefined();
     expect(() => {
-      (proxy as RemoteCoreProxy & { _values: unknown })._values = {};
+      proxy._values = {};
     }).toThrow('RemoteCoreProxy: cannot assign to internal property "_values"');
   });
 
@@ -832,7 +832,7 @@ describe("RemoteCoreProxy", () => {
       expect.objectContaining({ type: "cmd", name: "doFetch", args: ["arg1", 2] }),
     );
 
-    const requestId = send.mock.calls.at(-1)?.[0]?.id as string;
+    const requestId = (send.mock.calls.at(-1)?.[0] as { id?: string } | undefined)?.id as string;
     handler!({ type: "return", id: requestId, value: { ok: true } });
 
     await expect(pending).resolves.toEqual({ ok: true });
@@ -935,7 +935,7 @@ describe("RemoteCoreProxy", () => {
     expect(dispose).not.toHaveBeenCalled();
 
     const goodPending = proxy.setWithAck("url", "/ok");
-    const requestId = send.mock.calls.at(-1)?.[0]?.id as string;
+    const requestId = (send.mock.calls.at(-1)?.[0] as { id?: string } | undefined)?.id as string;
     handler!({ type: "return", id: requestId, value: undefined });
 
     await expect(goodPending).resolves.toBeUndefined();
@@ -1079,7 +1079,7 @@ describe("RemoteCoreProxy", () => {
     const raw = new RemoteCoreProxy(TestCore.wcBindable, {
       send: () => {},
       onMessage: () => {},
-    }) as RemoteCoreProxy & { _rejectPendingRequest(id: string, error: unknown): void };
+    }) as unknown as { _rejectPendingRequest(id: string, error: unknown): void };
 
     expect(() => raw._rejectPendingRequest("missing", new Error("boom"))).not.toThrow();
   });
@@ -1088,7 +1088,7 @@ describe("RemoteCoreProxy", () => {
     const raw = new RemoteCoreProxy(TestCore.wcBindable, {
       send: () => {},
       onMessage: () => {},
-    }) as RemoteCoreProxy & { _transport: ClientTransport | null; _connectionError: Error | null };
+    }) as unknown as { _transport: ClientTransport | null; _connectionError: Error | null; set(name: string, value: unknown): void };
 
     raw._transport = null;
     raw._connectionError = null;
@@ -1100,7 +1100,7 @@ describe("RemoteCoreProxy", () => {
     const raw = new RemoteCoreProxy(TestCore.wcBindable, {
       send: () => {},
       onMessage: () => {},
-    }) as RemoteCoreProxy & { _disposeTransport(transport: ClientTransport | null): void };
+    }) as unknown as { _disposeTransport(transport: ClientTransport | null): void };
 
     expect(() => raw._disposeTransport({ send: () => {}, onMessage: () => {} })).not.toThrow();
   });
@@ -1150,7 +1150,7 @@ describe("RemoteCoreProxy", () => {
 
       deliverSync(handler);
       const pending = raw.setWithAckOptions("url", "/api", { timeoutMs: 10 });
-      const requestId = send.mock.calls.at(-1)?.[0]?.id as string;
+      const requestId = (send.mock.calls.at(-1)?.[0] as { id?: string } | undefined)?.id as string;
 
       handler!({ type: "return", id: requestId, value: undefined });
       await expect(pending).resolves.toBeUndefined();
@@ -1166,7 +1166,7 @@ describe("RemoteCoreProxy", () => {
     const raw = new RemoteCoreProxy(TestCore.wcBindable, {
       send: () => {},
       onMessage: () => {},
-    }) as RemoteCoreProxy & { _handleClose(): void };
+    }) as unknown as { _handleClose(): void; dispose(): void };
 
     raw.dispose();
 
@@ -1177,7 +1177,7 @@ describe("RemoteCoreProxy", () => {
     const raw = new RemoteCoreProxy(TestCore.wcBindable, {
       send: () => {},
       onMessage: () => {},
-    }) as RemoteCoreProxy & { _handleMessage(msg: ServerMessage): void };
+    }) as unknown as { _handleMessage(msg: ServerMessage): void; dispose(): void };
 
     raw.dispose();
 
@@ -1243,7 +1243,7 @@ describe("RemoteCoreProxy", () => {
       // (before it, the sync deadline bounds the wait — see syncTimeout.test.ts).
       deliverSync(handler);
       const pending = proxy.invokeWithOptions("doFetch", [], { timeoutMs: 0 });
-      const requestId = send.mock.calls.at(-1)?.[0]?.id as string;
+      const requestId = (send.mock.calls.at(-1)?.[0] as { id?: string } | undefined)?.id as string;
 
       await vi.advanceTimersByTimeAsync(60_000);
       handler!({ type: "return", id: requestId, value: "no-timeout" });
@@ -1279,7 +1279,7 @@ describe("RemoteCoreProxy", () => {
     expect(dispose).not.toHaveBeenCalled();
 
     const goodPending = proxy.invoke("doFetch", "/ok");
-    const requestId = send.mock.calls.at(-1)?.[0]?.id as string;
+    const requestId = (send.mock.calls.at(-1)?.[0] as { id?: string } | undefined)?.id as string;
     handler!({ type: "return", id: requestId, value: { ok: true } });
 
     await expect(goodPending).resolves.toEqual({ ok: true });
@@ -1676,7 +1676,7 @@ describe("RemoteCoreProxy", () => {
     const proxy = createRemoteCoreProxy(TestCore.wcBindable, client);
     deliverSync(handler);
     const pending = proxy.setWithAck("url", "/api/ack");
-    const requestId = send.mock.calls.at(-1)?.[0]?.id as string;
+    const requestId = (send.mock.calls.at(-1)?.[0] as { id?: string } | undefined)?.id as string;
 
     handler!({ type: "return", id: requestId, value: { unexpected: true } });
 

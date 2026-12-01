@@ -23,6 +23,7 @@ import {
 } from "./declarative.js";
 import { createCompositeTarget } from "./createCompositeTarget.js";
 import type { CompositeEngine } from "./engine.js";
+import type { CompositeInstance } from "./declarative.js";
 import type { CompositeShell, ExposeConfig } from "./types.js";
 import type { Logger } from "./logger.js";
 
@@ -31,7 +32,7 @@ import type { Logger } from "./logger.js";
  * expose composed property getters, the optional T2 facade, the tier-claim
  * symbol, and an idempotent `dispose()`, and re-render on composed updates.
  */
-export type CompositeLitElementClass = (new () => LitElement & { dispose(): void }) & {
+export type CompositeLitElementClass = (new () => LitElement & CompositeInstance) & {
   wcBindable: WcBindableDeclaration;
 };
 

@@ -107,7 +107,7 @@ describe("defineCompositeClass — class authoring", () => {
     expect((el["ai.run"] as () => string)()).toBe("run:hello");
 
     // Tier claim reflects the facade.
-    const claim = (el as Record<symbol, { localFacade: boolean; extension1: boolean }>)[
+    const claim = (el as unknown as Record<symbol, { localFacade: boolean; extension1: boolean }>)[
       COMPOSITE_TIERS_SYMBOL
     ];
     expect(claim.localFacade).toBe(true);
@@ -167,7 +167,7 @@ describe("defineCompositeClass — class authoring", () => {
 
     const el = document.createElement("authored-workbench-d");
     document.body.appendChild(el);
-    const claim = (el as Record<symbol, { localFacade: boolean }>)[COMPOSITE_TIERS_SYMBOL];
+    const claim = (el as unknown as Record<symbol, { localFacade: boolean }>)[COMPOSITE_TIERS_SYMBOL];
     expect(claim.localFacade).toBe(false);
     el.remove();
   });

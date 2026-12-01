@@ -53,8 +53,34 @@ export interface DefineCompositeOptions extends DefineCompositeClassOptions {
  */
 export type CompositeElementConstructor = (new (
   ...args: unknown[]
-) => HTMLElement & { dispose(): void }) & {
+) => HTMLElement & CompositeInstance & {
+  /**
+   * Builds the sources on first connection. A subclass that overrides it
+   * MUST call `super.connectedCallback()`.
+   */
+  connectedCallback(): void;
+}) & {
   wcBindable: WcBindableDeclaration;
+};
+
+/**
+ * What an instance of a generated composite element carries on top of being
+ * an element. Shared by the plain custom element
+ * ({@link CompositeElementConstructor}) and the Lit one.
+ */
+export type CompositeInstance = {
+  /** Idempotent, terminal teardown. */
+  dispose(): void;
+  /** The tier claim (SPEC-extensions.md, Extension 4 § Profile tiers). */
+  readonly [COMPOSITE_TIERS_SYMBOL]: CompositeTierClaim;
+  /**
+   * The composed surface, by composed name: a getter for every exposed
+   * property and, with the local facade (T2), a setter for every input and a
+   * method for every command — `this["ai.answer"]`, `this["ai.prompt"] = ""`,
+   * `this["ai.run"]`. The names come from the sources at run time, so each
+   * member is typed `unknown`; narrow or cast where you use one.
+   */
+  [composedName: string]: unknown;
 };
 
 const customElementsRef: CustomElementRegistry | undefined =

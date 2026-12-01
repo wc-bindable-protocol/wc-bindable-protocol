@@ -33,6 +33,10 @@ jobs:
       # repo does not satisfy. See CLAUDE.md.
       - run: npm ci --legacy-peer-deps
       - run: npm test
+      # vitest strips types: this is what checks the test files, and the type
+      # tests among them. It reads the sources, on one Node version.
+      - if: ${{ matrix.node == 22 }}
+        run: npm run test:types
       - run: npm run build
       # What callers can import, compared with the report in api/. One Node
       # version is enough: the emitted .d.ts does not depend on it.

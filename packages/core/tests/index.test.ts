@@ -645,7 +645,7 @@ describe("bind", () => {
 
     // onUpdate throws during the synchronous initial sync. bind() MUST
     // tear down the listener it just installed and rethrow.
-    const onUpdate = vi.fn(() => {
+    const onUpdate = vi.fn<(name: string, value: unknown) => void>(() => {
       throw new Error("consumer blew up");
     });
 

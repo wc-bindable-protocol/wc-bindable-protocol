@@ -15,6 +15,7 @@ export {
   type DefineCompositeOptions,
   type DefineCompositeClassOptions,
   type CompositeElementConstructor,
+  type CompositeInstance,
   type SourceSpec,
 } from "./declarative.js";
 
