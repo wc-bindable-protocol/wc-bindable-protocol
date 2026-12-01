@@ -340,7 +340,7 @@ describe("WebSocketServerTransport", () => {
     warn.mockRestore();
   });
 
-  it("rejects addEventListener client messages with empty or reserved names", () => {
+  it("drops a client message with an empty or reserved name when it has no id, and hands one with an id to the shell", () => {
     let listener: ((event: { data: unknown }) => void) | null = null;
     const ws: WebSocketLike = {
       send: vi.fn(),
@@ -355,9 +355,16 @@ describe("WebSocketServerTransport", () => {
     transport.onMessage(handler);
 
     listener!({ data: JSON.stringify({ type: "set", name: "", value: 1 }) });
-    listener!({ data: JSON.stringify({ type: "cmd", name: "constructor", id: "1", args: [] }) });
-
+    listener!({ data: JSON.stringify({ type: "set", name: "constructor", value: 1 }) });
     expect(handler).not.toHaveBeenCalled();
+
+    // With an id the consumer is waiting for an answer, and only the shell
+    // can give it. The transport hands the message on as it is.
+    const answerable = { type: "cmd", name: "constructor", id: "1", args: [] };
+    listener!({ data: JSON.stringify(answerable) });
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledWith(answerable);
+
     expect(warn).toHaveBeenCalledTimes(2);
     expect(warn).toHaveBeenNthCalledWith(
       1,

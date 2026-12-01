@@ -1,4 +1,4 @@
-import type { WcBindableDeclaration } from "@wc-bindable/core";
+import { getWcBindableDeclaration, type WcBindableDeclaration } from "@wc-bindable/core";
 import { CompositeEngine, assertRemoteCompatibleClaim, planComposition, type CompositionPlan } from "./engine.js";
 import { consoleLogger, reportComposite, type Logger } from "./logger.js";
 import {
@@ -108,16 +108,39 @@ const registrations = new Map<string, Promise<CompositeElementConstructor>>();
  * Read a source custom element's static `wcBindable` declaration from its
  * registered constructor. The constructor MUST already be defined (the caller
  * awaits `customElements.whenDefined`).
+ *
+ * The declaration is validated by core's discovery, as `createCompositeTarget`
+ * validates its sources: a shell planned from a declaration that discovery
+ * refuses would carry an invalid declaration of its own (§ 2).
  */
 function readSourceDeclaration(tag: string): WcBindableDeclaration {
-  const ctor = customElementsRef?.get(tag) as { wcBindable?: WcBindableDeclaration } | undefined;
-  const decl = ctor?.wcBindable;
-  if (!decl || decl.protocol !== "wc-bindable" || !Array.isArray(decl.properties)) {
+  const ctor = customElementsRef?.get(tag);
+  const decl = getWcBindableDeclaration(ctor?.prototype);
+  if (!decl) {
     throw new Error(
-      `@wc-bindable/composite: source tag <${tag}> does not expose a static wcBindable declaration`,
+      `@wc-bindable/composite: source tag <${tag}> does not expose a valid static wcBindable declaration`,
     );
   }
   return decl;
+}
+
+/**
+ * Reject a source list that gives one id to two sources (§ 4). The id would no
+ * longer name one source: the first source would be created and never
+ * observed, and the declaration would describe the second alone.
+ *
+ * @internal
+ */
+export function assertDistinctSourceIds(sources: readonly SourceSpec[]): void {
+  const seen = new Set<string>();
+  for (const spec of sources) {
+    if (seen.has(spec.id)) {
+      throw new Error(
+        `@wc-bindable/composite: the source id ${JSON.stringify(spec.id)} is given to more than one source; each source needs an id of its own`,
+      );
+    }
+    seen.add(spec.id);
+  }
 }
 
 /**
@@ -418,6 +441,7 @@ export async function synthesizeComposite(
   options: DefineCompositeClassOptions,
 ): Promise<SynthesizedComposite> {
   const logger = options.logger ?? consoleLogger;
+  assertDistinctSourceIds(options.sources);
 
   // § Declarative precondition: every source tag must be defined before the
   // declaration can be read. Adopt the async-registration model.

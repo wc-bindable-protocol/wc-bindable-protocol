@@ -43,6 +43,56 @@ export function declarationFingerprintsEqual(
   return true;
 }
 
+/** At most this many names of one side of one list are printed. */
+const NAMES_SHOWN = 10;
+/** A name longer than this is cut where it is printed. */
+const NAME_LENGTH_SHOWN = 64;
+
+/**
+ * What differs between two fingerprints whose `protocol` is the same, in
+ * words: the warning of SPEC-extensions.md § Declaration fingerprint has to
+ * identify "which fields differ". A name list that differs is described by
+ * the names that are on one side only.
+ *
+ * `remote` is peer data. It has been validated as the wire schema types it
+ * (`version` a number, every list an array of strings), and what is printed
+ * of it is bounded: at most NAMES_SHOWN names per side and list, each cut to
+ * NAME_LENGTH_SHOWN characters and JSON-quoted, so that a name cannot put a
+ * line break or a control sequence into the log.
+ */
+export function describeFingerprintDifference(
+  local: DeclarationFingerprint,
+  remote: DeclarationFingerprint,
+): string {
+  const differences: string[] = [];
+  if (local.version !== remote.version) {
+    differences.push(`version: ${local.version} here, ${remote.version} on the server`);
+  }
+  for (const field of ["properties", "inputs", "commands"] as const) {
+    if (arraysEqual(local[field], remote[field])) continue;
+    const here = new Set(local[field]);
+    const there = new Set(remote[field]);
+    const serverOnly = [...there].filter((name) => !here.has(name));
+    const localOnly = [...here].filter((name) => !there.has(name));
+    const sides: string[] = [];
+    if (serverOnly.length > 0) sides.push(`${describeNames(serverOnly)} only on the server`);
+    if (localOnly.length > 0) sides.push(`${describeNames(localOnly)} only here`);
+    // The same names in another order, or one of them twice: the server's
+    // list is not in the canonical form.
+    if (sides.length === 0) sides.push("the same names, but the server's list is not sorted and deduplicated");
+    differences.push(`${field}: ${sides.join(", ")}`);
+  }
+  return differences.join("; ");
+}
+
+function describeNames(names: readonly string[]): string {
+  const shown = names
+    .slice(0, NAMES_SHOWN)
+    .map((name) => JSON.stringify(name.length > NAME_LENGTH_SHOWN ? `${name.slice(0, NAME_LENGTH_SHOWN)}…` : name));
+  const more = names.length - shown.length;
+  return `[${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}]`;
+}
+
 function sortedUniqueNames(
   entries: ReadonlyArray<{ name: string }> | undefined,
 ): string[] {

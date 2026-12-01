@@ -988,3 +988,55 @@ describe("C53a: command pass-through on the facade", () => {
     el.remove();
   });
 });
+
+describe("§ 9: a source that has no method for a declared command", () => {
+  // A declaration promises no member. The facade calls source[M](...); a
+  // source that takes its commands another way has nothing there.
+  const declaration: WcBindableDeclaration = {
+    protocol: "wc-bindable",
+    version: 1,
+    properties: [{ name: "status", event: "remote-like:status" }],
+    inputs: [{ name: "url" }],
+    commands: [{ name: "stop" }],
+  };
+
+  it("a RemoteCoreProxy source: the command fails with a synchronous TypeError that names the source and the method; the input still works", () => {
+    const wire = createWire();
+    class Core extends EventTarget {
+      static wcBindable = declaration;
+      status = "idle";
+      urls: unknown[] = [];
+      stopCalls = 0;
+      set url(value: unknown) { this.urls.push(value); }
+      stop(): void { this.stopCalls++; }
+    }
+    const core = new Core();
+    new RemoteShellProxy(core, wire.server, { logger: silentLogger });
+    const proxy = createRemoteCoreProxy(declaration, wire.client, { logger: silentLogger });
+    const shell = compose({ sources: { remote: proxy } });
+    expect(localFacadeOf(shell)).toBe(true);
+
+    const thrown = thrownBy(() => command(shell, "remote.stop")());
+
+    expect(thrown).toBeInstanceOf(TypeError);
+    expect((thrown as Error).message).toContain('source "remote" has no method "stop"');
+    expect(core.stopCalls).toBe(0);
+    assign(shell, "remote.url", "/api");
+    expect(core.urls).toEqual(["/api"]);
+  });
+
+  it("any source that lacks the method: the same TypeError, and nothing is reported as done", () => {
+    class Declares extends EventTarget {
+      static wcBindable = declaration;
+      status = "idle";
+    }
+    const shell = compose({ sources: { d: new Declares() } });
+
+    const thrown = thrownBy(() => command(shell, "d.stop")());
+
+    expect(thrown).toBeInstanceOf(TypeError);
+    expect((thrown as Error).message).toBe(
+      '@wc-bindable/composite: command "d.stop" cannot be called: source "d" has no method "stop"',
+    );
+  });
+});

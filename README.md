@@ -4,7 +4,7 @@
 
 **wc-bindable lets a component publish "these properties can be observed, and these events mean they changed" in one standard place** — and any reactivity system reads that same place to wire up bindings without per-component glue.
 
-The minimal, framework-agnostic protocol works for any **EventTarget-compatible bind target** — Web Components, headless `EventTarget` cores running in Node / Deno / Workers, and relay / remote proxies that expose `addEventListener` / `removeEventListener` (without necessarily extending `EventTarget` themselves) — so the same **declared interface** can be adapted to React, Vue, Svelte, Lit, plain `bind()` calls, and across-the-wire proxying. (Remote proxies expose an *observation-equivalent* declaration — same property / input / command names, synthetic per-property event names internally — rather than the byte-equal original.)
+The minimal, framework-agnostic protocol works for any **EventTarget-compatible bind target**: a Web Component, a headless `EventTarget` core running in Node, Deno or a Worker, or a relay or remote proxy that has `addEventListener` and `removeEventListener` without extending `EventTarget` ([SPEC.md § Role model](SPEC.md#role-model--producer-target-vs-consumer-side-bind-target)). The same **declared interface** can be adapted to React, Vue, Svelte, Lit, plain `bind()` calls, and across-the-wire proxying. A remote proxy declares the same property, input and command names as the original, with event names of its own: its declaration is *observation-equivalent*, not a copy.
 
 The **core protocol has zero `npm` runtime dependencies** — it runs on the platform's standard event-handling primitives (`addEventListener` / `removeEventListener` on the consumer side, `dispatchEvent` + `CustomEvent` on the producer side, plus `static` class fields for the declaration). Framework adapters depend only on their target framework (`@wc-bindable/react` on React, etc.); they do not pull in other frameworks. The one disclosure worth flagging: `@wc-bindable/signals` peer-depends on **[`signal-polyfill`](https://github.com/proposal-signals/signal-polyfill)**, which is a polyfill for the TC39 Signals proposal rather than a target framework the consumer already has — until the proposal ships natively the polyfill is the runtime, and it is the only non-framework runtime peer dep across the adapter set.
 
@@ -164,7 +164,7 @@ This protocol intentionally does **not** cover:
 
 ## Packages
 
-All 20 packages below are published on npm at the same lockstep version, and each has its own test suite that runs as part of the workspace `npm test`. Until 1.0 every package is pre-1.0: its API is stable within a `0.x.y` line, per the [release notes](RELEASE_NOTES.md). They reach 1.0 together, and the **Stability** column says what each is released as then. *Stable* means the package's public API and behavior change only in a new major version; *experimental* means that part may still change in a minor one. For the specification itself, see [SPEC-extensions.md § Stability at 1.0](SPEC-extensions.md#stability-at-10).
+Every package below is published on npm at the same lockstep version, and each has its own test suite that runs as part of the workspace `npm test`. Until 1.0 every package is pre-1.0: its API is stable within a `0.x.y` line, per the [release notes](RELEASE_NOTES.md). They reach 1.0 together, and the **Stability** column says what each is released as then. *Stable* means the package's public API and behavior change only in a new major version; *experimental* means that part may still change in a minor one. For the specification itself, see [SPEC-extensions.md § Stability at 1.0](SPEC-extensions.md#stability-at-10).
 
 | Package | Description | Stability |
 |---|---|---|
@@ -253,6 +253,8 @@ unbind();
 
 ### React
 
+`<my-input>` is the element from the snippet above. It does not have to be defined before this component renders: the adapter binds when the definition arrives.
+
 ```tsx
 import { useWcBindable } from "@wc-bindable/react";
 
@@ -333,6 +335,8 @@ The `examples/` directory contains working demos that verify the protocol across
 | [React — Fetch](examples/react/fetch/) | Fetch bound via `useWcBindable` hook |
 | [Vue — Counter](examples/vue/counter/) | Counter bound via `useWcBindable` composable |
 | [Vue — Fetch](examples/vue/fetch/) | Fetch bound via `useWcBindable` composable |
+
+Every other adapter has the same demos under `examples/<framework>/` — a counter, a fetch and a Lit to-do list — and `examples/index.html` links them all. `examples/node/` runs a Core without a browser.
 
 ### Running the examples
 

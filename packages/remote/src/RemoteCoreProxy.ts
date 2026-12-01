@@ -12,6 +12,7 @@ import { describePeerValue, type Logger, PeerWarnings, resolveLogger } from "./l
 import {
   buildDeclarationFingerprint,
   declarationFingerprintsEqual,
+  describeFingerprintDifference,
 } from "./declarationFingerprint.js";
 import { type JsonValueResult, describeNonJsonValue, normalizeMaxDepth, toJsonArguments, toJsonValue } from "./jsonValue.js";
 
@@ -1085,10 +1086,10 @@ export class RemoteCoreProxy extends EventTarget {
     if (this._fingerprintMismatchWarned) return false;
     this._fingerprintMismatchWarned = true;
     this._logger.warn(
-      "RemoteCoreProxy: declaration fingerprint mismatch between client and server. " +
+      "RemoteCoreProxy: declaration fingerprint mismatch between client and server: " +
+        `${describeFingerprintDifference(this._localFingerprint, remote)}. ` +
         "The local declaration passed to createRemoteCoreProxy() does not match the " +
-        "server-side wcBindable. Check that both sides are on the same package version. " +
-        `Local=${describeFingerprint(this._localFingerprint)} Remote=${describeFingerprint(remote)}`,
+        "server-side wcBindable. Check that both sides are on the same package version.",
     );
     return false;
   }
@@ -1145,8 +1146,19 @@ export class RemoteCoreProxy extends EventTarget {
     this._peerWarnings.reset();
 
     transport.onMessage((msg) => {
-      /* v8 ignore next -- stale transport callbacks after reconnect are ignored defensively */
-      if (generation !== this._transportGeneration) return;
+      // A message from a transport the proxy no longer uses — it was
+      // replaced, it failed, or the proxy was disposed — settles nothing
+      // and changes nothing. It is dropped, and logged (§ Consumer-side
+      // malformed message handling, the late-envelope rows; CONFORMANCE.md
+      // vector 27).
+      if (generation !== this._transportGeneration) {
+        this._peerWarnings.warn(
+          this._disposedError
+            ? "RemoteCoreProxy: dropped a message that arrived after dispose()"
+            : "RemoteCoreProxy: dropped a message from a transport that is no longer in use",
+        );
+        return;
+      }
       this._handleMessage(msg);
     });
     transport.onClose?.(() => {
@@ -1204,8 +1216,13 @@ export class RemoteCoreProxy extends EventTarget {
   }
 
   private _handleMessage(msg: ServerMessage): void {
-    /* v8 ignore next -- late messages after dispose are intentionally ignored */
-    if (this._disposedError) return;
+    // A message that arrives after dispose() settles nothing: every call
+    // was rejected by dispose(). It is dropped, and logged (§ AckOptions,
+    // late envelopes; CONFORMANCE.md vector 27).
+    if (this._disposedError) {
+      this._peerWarnings.warn("RemoteCoreProxy: dropped a message that arrived after dispose()");
+      return;
+    }
     try {
       this._dispatch(msg);
     } catch (error) {
@@ -1577,17 +1594,6 @@ const handler: ProxyHandler<RemoteCoreProxy> = {
     throw new Error(`RemoteCoreProxy: cannot assign to undeclared property "${prop}"`);
   },
 };
-
-/** A fingerprint for a log line, cut to a fixed length: the remote one is peer data. */
-function describeFingerprint(fingerprint: DeclarationFingerprint): string {
-  let text: string;
-  try {
-    text = JSON.stringify(fingerprint) ?? "undefined";
-  } catch {
-    return "(not serializable)";
-  }
-  return text.length > 512 ? `${text.slice(0, 512)}… (${text.length} characters)` : text;
-}
 
 /** Synthetic event-name prefix used by proxy declarations. */
 const PROXY_EVENT_PREFIX = "@wc-bindable/remote:";

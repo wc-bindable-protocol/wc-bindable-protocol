@@ -1,5 +1,5 @@
 import type { ServerTransport, ServerMessage, ClientMessage } from "../types.js";
-import { isClientMessage } from "./messageValidation.js";
+import { isAnswerableClientMessage, isClientMessage } from "./messageValidation.js";
 import { type Logger, PeerWarnings, resolveLogger } from "../logger.js";
 function decodeUtf8Bytes(bytes: Uint8Array): string {
   if (typeof TextDecoder !== "undefined") {
@@ -135,6 +135,10 @@ function parseClientMessage(
   try {
     const message = JSON.parse(text);
     if (!isClientMessage(message)) {
+      // A malformed `set` / `cmd` that carries an id is handed on, not
+      // dropped: the shell answers it with a `throw`, and dropping it here
+      // would leave the consumer's call to its timeout.
+      if (isAnswerableClientMessage(message)) return message as ClientMessage;
       throw new Error("invalid client message shape");
     }
 
@@ -357,10 +361,19 @@ export class WebSocketServerTransport implements ServerTransport {
       this._errorSinkAttached = true;
       this._ws.on("error", ignoreSocketError);
     }
+    // A socket without removeEventListener / off keeps the listener. It is
+    // then still attached, and a later onMessage() must not add a second one.
+    const removed = this._messageEventListener
+      ? typeof this._ws.removeEventListener === "function"
+      : this._messageDataListener
+        ? typeof this._ws.off === "function"
+        : true;
     this._messageHandler = null;
-    this._messageListenerAttached = false;
-    this._messageEventListener = null;
-    this._messageDataListener = null;
+    if (removed) {
+      this._messageListenerAttached = false;
+      this._messageEventListener = null;
+      this._messageDataListener = null;
+    }
     this._closeHandler = null;
     this._closeListener = null;
   }

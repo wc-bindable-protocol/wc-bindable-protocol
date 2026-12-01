@@ -5,7 +5,9 @@
  * applier.
  *
  * Each `describe` implements one vector of CONFORMANCE.md — its Setup, Action
- * and Expected, in that order. Vectors: 9, 21, 22, 26, 49, 52, 53, AP1, AP3. (AP2's
+ * and Expected, in that order. Vectors: 9, 21, 22, 26, 49, 52, 53, 59 (the
+ * producer half; the consumer half is in conformance.consumer.test.ts), AP1,
+ * AP3. (AP2's
  * relay row needs an applier that can be handed `undefined`; the shell
  * cannot, so the row is tested on a composed shell in
  * packages/composite/tests/conformance.t2.test.ts.)
@@ -1511,5 +1513,76 @@ describe("vector 53: nothing is lost on the way to the consumer — a transport 
     await flush();
     expect(seen).toEqual([0, 1, 2]);
     proxy.dispose();
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("vector 59: an unknown field on a wire envelope is ignored, and the envelope is processed (producer side)", () => {
+  class Core extends EventTarget {
+    static wcBindable = {
+      protocol: "wc-bindable" as const,
+      version: 1 as const,
+      properties: [{ name: "v", event: "v-changed" }],
+      inputs: [{ name: "x" }],
+      commands: [{ name: "run" }],
+    };
+    v = 0;
+    assigned: unknown[] = [];
+    runs: unknown[][] = [];
+    set x(value: unknown) { this.assigned.push(value); }
+    run(...args: unknown[]) { this.runs.push(args); return "done"; }
+  }
+
+  const carriesFuture = (message: unknown) => JSON.stringify(message).includes("future");
+
+  it("vector 59: sync, set and cmd with an unknown field are served as if the field were absent, and it is not echoed (in-process transport)", () => {
+    const core = new Core();
+    const { transport, logger } = recordingShell(core);
+
+    transport.emitInbound({ type: "sync", future: 1 });
+    transport.emitInbound({ type: "set", name: "x", value: 1, future: 1 });
+    transport.emitInbound({ type: "set", name: "x", value: 2, id: "s1", future: 1 });
+    transport.emitInbound({ type: "cmd", name: "run", id: "c1", args: [7], future: 1 });
+
+    expect(core.assigned).toEqual([1, 2]);
+    expect(core.runs).toEqual([[7]]);
+    expect(transport.sentMessages.map((m) => m.type)).toEqual(["sync", "return", "return"]);
+    expect(transport.sentMessages[0]).toMatchObject({ type: "sync", values: { v: 0 } });
+    expect(transport.sentMessages[1]).toEqual({ type: "return", id: "s1" });
+    expect(transport.sentMessages[2]).toEqual({ type: "return", id: "c1", value: "done" });
+    expect(transport.sentMessages.some(carriesFuture)).toBe(false);
+    expect(transport.disposeCalls).toBe(0);
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("vector 59: the same frames through the reference WebSocket server transport", () => {
+    const core = new Core();
+    const { frame, wire, logger } = wireShell(core);
+
+    frame({ type: "sync", future: 1 });
+    frame({ type: "set", name: "x", value: 1, future: 1 });
+    frame({ type: "set", name: "x", value: 2, id: "s1", future: 1 });
+    frame({ type: "cmd", name: "run", id: "c1", args: [7], future: 1 });
+
+    expect(core.assigned).toEqual([1, 2]);
+    expect(core.runs).toEqual([[7]]);
+    expect(wire().map((m) => m.type)).toEqual(["sync", "return", "return"]);
+    expect(wire().some(carriesFuture)).toBe(false);
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("control: a key inside a payload is data — the setter and the command receive it intact", () => {
+    const core = new Core();
+    const { transport } = recordingShell(core);
+
+    transport.emitInbound({ type: "set", name: "x", value: { future: 1, id: "not-an-id" } });
+    transport.emitInbound({ type: "cmd", name: "run", id: "c2", args: [{ future: 1 }] });
+
+    expect(core.assigned).toEqual([{ future: 1, id: "not-an-id" }]);
+    expect(core.runs).toEqual([[{ future: 1 }]]);
+    expect(transport.repliesTo("c2")).toEqual([{ type: "return", id: "c2", value: "done" }]);
   });
 });

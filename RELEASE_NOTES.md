@@ -189,7 +189,87 @@ earlier release ([#46](https://github.com/wc-bindable-protocol/wc-bindable-proto
 | Code that passes `preSyncBehavior: "eager"`. | The option is ignored, so the calls are no longer on the wire before the `sync` response. A call made before the response now waits for it, bounded by `syncTimeoutMs`, and counts against `maxPreSyncQueue`. Nothing reaches a producer whose `sync` response the proxy refuses. |
 | Code that passes `preSyncBehavior: "queue"`. | Remove the option. The behavior is unchanged. |
 
+## Fixed: smaller defects of `@wc-bindable/remote`
+
+Found while closing the review notes of TODO.md
+([#58](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/58)).
+
+- **A malformed call that carries an `id` is answered.** The bundled
+  `WebSocketServerTransport` dropped a `set` or `cmd` that failed its
+  validation (a `name` that is not a string or is reserved, `args` that is not
+  an array) before the shell saw it. For one that carries an `id` the
+  specification asks for a `throw`, so the consumer's call ended only at its
+  timeout. The transport now hands such a message on, and the shell, which
+  validates every field itself, answers it.
+- The shell reports a reserved name as `WC_BINDABLE_RESERVED_NAME`. It
+  reported it as undeclared.
+- **The warning about a fingerprint mismatch says what differs**: each field
+  that differs, and for a list of names the names that are on one side only,
+  for example `commands: ["abort"] only on the server`. It used to print both
+  fingerprints, each cut at 512 characters, so with a large declaration the
+  difference could be past the cut. The specification asks the warning to
+  identify the fields. Log processing that reads `Local=` and `Remote=` from
+  it needs a change.
+- The proxy logs, at warn level, a message that reaches it after `dispose()`
+  or from a transport it no longer uses (a SHOULD, vector 27). It dropped it
+  silently.
+- `WebSocketServerTransport.onMessage()` called after `dispose()` no longer
+  adds a second listener to a socket that has no way to remove the first.
+
+## `@wc-bindable/composite`: nested shells are specified, and four defects are fixed
+
+From the same review
+([#58](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/58)).
+
+- **Nested shells.** The last open question of tier T1 is answered. An outer
+  shell runs one notification cycle per event of the shells it composes, so
+  one source reached through two intermediate shells gives the outer shell one
+  cycle per path, in the order the intermediate shells subscribed. The package
+  already did this; Extension 4 § 6 now says so, and C48 tests it.
+- **A source accessor that throws is no longer swallowed.** Reading the
+  composed property returned `undefined`, and `bind(shell)` delivered that
+  `undefined` as the property's value. The error now reaches the reader, and
+  `bind(shell)` throws as `bind(source)` does; the shell keeps observing its
+  sources. A `CompositeLitElement` whose own setup meets such a source removes
+  its source listeners and throws from `connectedCallback`. New vector C55.
+- **One source id given to two sources is rejected.** `defineComposite`,
+  `defineCompositeClass`, `CompositeLitElement`, `registerCompositeDefinitions`
+  and `CompositeController` accepted it, created both sources, and observed
+  only the second.
+- **A source's declaration is validated as `createCompositeTarget` validates
+  it**, with core's discovery. The declarative paths accepted declarations
+  that discovery refuses (a command whose `async` is not a boolean, version 0,
+  a property without `event`, a `requires` hint that is a string), and the
+  element they produced was then not wc-bindable itself.
+- **A command the source has no method for** throws a `TypeError` that names
+  the source and the method, instead of `Cannot read properties of undefined
+  (reading 'apply')`. A `RemoteCoreProxy` source is such a source: it takes
+  commands through `invoke()`. The README says so.
+
+| What to check | Why |
+|---|---|
+| Code that reads a composed property whose source accessor can throw. | It throws now, instead of reading `undefined`. |
+| A source list that repeats an id. | It is rejected. Give each source an id of its own. |
+| A source whose declaration core's discovery refuses. | The declarative paths reject it. Fix the declaration. |
+
 ## Spec & conformance
+
+- **The review notes of TODO.md are closed**
+  ([#58](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/58)).
+  Vectors 55 to 59 cover rules that had none: the bound on the pre-sync
+  queue, an undeclared name given to `setWithAck` or `invoke`, call order
+  across the five call methods, a signal that is already aborted, and unknown
+  fields on an envelope. Fifteen vectors are corrected where they could not
+  be followed as written, or could be passed without meeting their rule.
+  Requirements are tightened where the text was ambiguous or contradicted
+  itself: a producer sends an `update` only for a declared name, and at most
+  one reply per `id`; a consumer checks a name before anything else; the
+  bounds of 1 024 entries and 30 s apply wherever the deployment sets no
+  other. The reference implementation met all of them, except the
+  fingerprint warning above. In Extension 4, § 4, § 5, § 6 and § 9 are
+  tightened as the composite section above describes, C55 is added, and a
+  scope `[reader]` takes the two vectors that ask nothing of a shell.
+  SPEC-CHANGELOG.md lists every change.
 
 - **What 1.0 promises, part by part**
   ([#59](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/59)).
@@ -212,6 +292,13 @@ earlier release ([#46](https://github.com/wc-bindable-protocol/wc-bindable-proto
 
 ## Documentation
 
+- **TODO.md is gone.** Its items are closed, in this release or an earlier
+  one, and the three findings left for after 1.0 are issues, each with its
+  reason
+  ([#91](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/91),
+  [#92](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/92)).
+  The README's React quick start says where `<my-input>` comes from, and the
+  Examples table says where the other adapters' examples are.
 - The README's package table has a **Stability** column
   ([#50](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/50)).
   Every package reaches 1.0 in the same release, and the column says what each
@@ -253,6 +340,12 @@ earlier release ([#46](https://github.com/wc-bindable-protocol/wc-bindable-proto
 - **The Angular adapter in a real application**, built with the Angular CLI at
   the lowest supported Angular and at the workspace's
   ([#55](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/55)).
+- **Vectors 13 and 33 in a real browser.** What the unit tests cannot show is
+  the platform's half of `syncOn: "connect"`: that a real `MutationObserver`
+  reports the connection after the events dispatched before it, and that a
+  throw in the deferred initial sync reaches the page as an uncaught error,
+  not as an unhandled rejection, after the listener and the observer have
+  been torn down. Both pass in Chromium, Firefox and WebKit.
 
 ---
 

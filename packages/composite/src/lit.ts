@@ -15,6 +15,7 @@ import { LitElement, type ReactiveController, type ReactiveControllerHost } from
 import { ref as litRef } from "lit/directives/ref.js";
 import { bind, isWcBindable, type WcBindableDeclaration } from "@wc-bindable/core";
 import {
+  assertDistinctSourceIds,
   installConstructionSurface,
   synthesizeComposite,
   setupCompositeInstance,
@@ -110,11 +111,21 @@ export async function CompositeLitElement(
     #setupComposite(): void {
       if (this.#setup) return; // reconnect: listeners were kept, nothing to do
       const shadow = this.shadowRoot ?? this.attachShadow({ mode: "open" });
-      this.#engine = setupCompositeInstance(this, shadow, synth);
+      const engine = setupCompositeInstance(this, shadow, synth);
       // Re-render whenever a composed value changes. Composed names are dotted
       // strings, not Lit reactive properties, so Lit would not otherwise observe
       // them — bridge each shell update to requestUpdate().
-      this.#unbind = bind(this, () => this.requestUpdate());
+      //
+      // This bind reads the sources as part of the element's own setup, so a
+      // source accessor that throws is a setup failure (§ 5): the source
+      // listeners go before the error leaves, and a later connection retries.
+      try {
+        this.#unbind = bind(this, () => this.requestUpdate());
+      } catch (error) {
+        engine.dispose();
+        throw error;
+      }
+      this.#engine = engine;
       this.#setup = true;
     }
 
@@ -211,6 +222,7 @@ export class CompositeController<V extends object = Record<string, unknown>>
   #disposed = false;
 
   constructor(host: ReactiveControllerHost, options: CompositeControllerOptions) {
+    assertDistinctSourceIds(options.sources);
     this.#host = host;
     this.#sources = options.sources.slice();
     this.#expose = options.expose;
@@ -301,11 +313,19 @@ export class CompositeController<V extends object = Record<string, unknown>>
       remoteCompatible: this.#remoteCompatible,
       logger: this.#logger,
     });
+    // A source accessor that throws makes this bind throw (§ 5). The shell
+    // was built for this bind, so it goes with it rather than being left
+    // listening to the sources with no one reading it.
+    try {
+      this.#unbind = bind(shell, (name, value) => {
+        this.values = { ...this.values, [name]: value } as V;
+        this.#host.requestUpdate();
+      });
+    } catch (error) {
+      shell.dispose();
+      throw error;
+    }
     this.#shell = shell;
-    this.#unbind = bind(shell, (name, value) => {
-      this.values = { ...this.values, [name]: value } as V;
-      this.#host.requestUpdate();
-    });
     this.#host.requestUpdate();
   }
 
