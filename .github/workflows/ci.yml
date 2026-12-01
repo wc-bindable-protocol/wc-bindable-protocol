@@ -37,6 +37,10 @@ jobs:
       # tests among them. It reads the sources, on one Node version.
       - if: ${{ matrix.node == 22 }}
         run: npm run test:types
+      # The unit tests again, with coverage, compared with the floor of each
+      # package in coverage-thresholds.json.
+      - if: ${{ matrix.node == 22 }}
+        run: npm run test:coverage
       - run: npm run build
       # What callers can import, compared with the report in api/. One Node
       # version is enough: the emitted .d.ts does not depend on it.
