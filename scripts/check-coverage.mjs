@@ -3,7 +3,7 @@
  * Coverage of every package's source, against a floor per package.
  *
  *   node scripts/check-coverage.mjs            run the unit tests with coverage and compare with coverage-thresholds.json
- *   node scripts/check-coverage.mjs --update   write the current figures as the new floors
+ *   node scripts/check-coverage.mjs --update   raise the floors to the current figures
  *   node scripts/check-coverage.mjs --report   only print the current figures
  *
  * Coverage is high, and nothing kept it there: it could erode without anyone
@@ -11,8 +11,11 @@
  * the lowest figure that is accepted for lines, branches, functions and
  * statements. A run below a floor fails. Raising a floor is `--update` after
  * adding tests; lowering one is an edit to that file, which shows in review.
+ * `--update` never lowers a floor, so a run that happens to measure less
+ * cannot lower one without anyone noticing.
  *
- * `--update` writes each floor half a point below the figure it measured.
+ * `--update` sets each floor half a point below the figure it measured,
+ * where that is higher than the floor already there.
  * The generated-sequence tests draw a new seed on every run and reach
  * slightly different branches each time, so the same tree does not always
  * give the same figure: `@wc-bindable/remote` moves by about a tenth of a
@@ -87,15 +90,26 @@ if (reportOnly) {
 if (update) {
   /** Half a point of room for the run-to-run variation of the generated tests. */
   const MARGIN = 0.5;
+  const existing = existsSync(thresholdsPath) ? JSON.parse(readFileSync(thresholdsPath, "utf8")) : {};
+  const raised = [];
   const floors = Object.fromEntries(
     Object.entries(current).map(([name, figures]) => [
       name,
-      Object.fromEntries(METRICS.map((metric) => [metric, Math.max(0, Math.round((figures[metric] - MARGIN) * 10) / 10)])),
+      Object.fromEntries(
+        METRICS.map((metric) => {
+          const measured = Math.max(0, Math.round((figures[metric] - MARGIN) * 10) / 10);
+          const before = existing[name]?.[metric];
+          if (typeof before === "number" && before >= measured) return [metric, before];
+          raised.push(`${name} ${metric}: ${before ?? "none"} -> ${measured}`);
+          return [metric, measured];
+        }),
+      ),
     ]),
   );
   writeFileSync(thresholdsPath, `${JSON.stringify(floors, null, 2)}\n`);
   for (const [name, figures] of Object.entries(current)) console.log(row(name, figures));
-  console.log(`coverage-thresholds.json: floors for ${Object.keys(current).length} packages written.`);
+  console.log(raised.length > 0 ? `Raised:\n  ${raised.join("\n  ")}` : "No floor raised.");
+  console.log(`coverage-thresholds.json: floors for ${Object.keys(current).length} packages written; none was lowered.`);
   process.exit(0);
 }
 
