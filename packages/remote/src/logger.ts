@@ -46,6 +46,16 @@ function escapeForLog(character: string): string {
 }
 
 /**
+ * `text` in double quotes, with the characters that can shape a log escaped
+ * (SPEC-extensions.md § Peer-supplied text). It does not shorten the text: a
+ * caller that prints a peer's string bounds it first, or uses
+ * {@link describePeerValue}, which does both.
+ */
+export function quotePeerText(text: string): string {
+  return `"${text.replace(UNSAFE_IN_LOG, escapeForLog)}"`;
+}
+
+/**
  * Render a value that came from the peer — a `name`, an `id`, a `type` — for
  * a log line or an error message.
  *
@@ -59,7 +69,7 @@ function escapeForLog(character: string): string {
 export function describePeerValue(value: unknown): string {
   if (typeof value === "string") {
     const long = value.length > PEER_TEXT_LIMIT;
-    const quoted = `"${(long ? value.slice(0, PEER_TEXT_LIMIT) : value).replace(UNSAFE_IN_LOG, escapeForLog)}"`;
+    const quoted = quotePeerText(long ? value.slice(0, PEER_TEXT_LIMIT) : value);
     return long ? `${quoted}… (${value.length} characters)` : quoted;
   }
   if (value === null) return "null";

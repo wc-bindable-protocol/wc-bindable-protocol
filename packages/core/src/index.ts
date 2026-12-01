@@ -29,11 +29,11 @@ export interface WcBindableCommand {
 export interface WcBindableDeclaration {
   protocol: "wc-bindable";
   /**
-   * Integer protocol version. Future versions MUST remain backward-compatible
-   * at the `properties` binding contract level — i.e. an adapter built for
-   * version N MUST accept declarations whose `version` is >= N, ignoring any
-   * fields it does not recognize. Breaking changes to the `properties`
-   * contract require a new `protocol` identifier rather than a version bump.
+   * The revision of the declaration schema the declaration was written
+   * against: an integer, `>= 1`. It gates nothing — every adapter accepts
+   * every such integer, ignores the fields it does not recognize, and handles
+   * those it does whatever `version` says (SPEC.md § Versioning). Breaking
+   * changes require a new `protocol` identifier rather than a version bump.
    */
   version: number;
   // The lists are `readonly`: a declaration is shared by every instance of

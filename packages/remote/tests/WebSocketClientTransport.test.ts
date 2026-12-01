@@ -444,3 +444,59 @@ describe("WebSocketClientTransport", () => {
     });
   });
 });
+
+describe("vector 60: a transport refuses a frame over its limit before parsing it (WebSocketClientTransport)", () => {
+  /** A well-formed envelope whose UTF-8 encoding is exactly `bytes` long. */
+  function frame(bytes: number): string {
+    const empty = JSON.stringify({ type: "update", name: "v", value: "" }); // 39 bytes
+    return JSON.stringify({ type: "update", name: "v", value: "x".repeat(bytes - empty.length) });
+  }
+  // 52 UTF-16 code units, 65 bytes of UTF-8.
+  const wide = JSON.stringify({ type: "update", name: "v", value: "é".repeat(13) });
+
+  function open(maxFrameBytes?: number) {
+    const ws = new MockBrowserWebSocket(WebSocket.OPEN);
+    const warns: unknown[][] = [];
+    const transport = new WebSocketClientTransport(ws as unknown as WebSocket, {
+      ...(maxFrameBytes === undefined ? {} : { maxFrameBytes }),
+      logger: { warn: (...args: unknown[]) => { warns.push(args); }, error: () => {} },
+    });
+    const received: unknown[] = [];
+    const closed = vi.fn();
+    transport.onMessage((message) => { received.push(message); });
+    transport.onClose(closed);
+    return { deliver: (data: unknown) => ws.emit("message", { data }), received, warns, closed };
+  }
+
+  it("vector 60: a frame at the limit is delivered; one byte over, or over when counted in bytes, is dropped with a warning and settles nothing; the next frame is delivered", () => {
+    expect(new TextEncoder().encode(frame(64)).byteLength).toBe(64);
+    expect(wide.length).toBe(52);
+    expect(new TextEncoder().encode(wide).byteLength).toBe(65);
+    const { deliver, received, warns, closed } = open(64);
+
+    deliver(frame(64));
+    expect(received).toEqual([JSON.parse(frame(64))]);
+
+    deliver(frame(65));
+    expect(received).toHaveLength(1);
+    expect(warns).toHaveLength(1);
+    expect(closed).not.toHaveBeenCalled();
+
+    deliver(wide);
+    expect(received).toHaveLength(1);
+    expect(warns).toHaveLength(2);
+
+    deliver(frame(64));
+    expect(received).toHaveLength(2);
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  it("vector 60: the default limit is 1 MiB", () => {
+    const { deliver, received } = open();
+
+    deliver(frame(1_048_576));
+    deliver(frame(1_048_577));
+
+    expect(received).toHaveLength(1);
+  });
+});

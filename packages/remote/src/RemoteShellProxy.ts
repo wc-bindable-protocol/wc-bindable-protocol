@@ -9,7 +9,7 @@ import type {
 import { isReservedRemoteName } from "./transport/messageValidation.js";
 import { describePeerValue, type Logger, PeerWarnings, resolveLogger } from "./logger.js";
 import { buildDeclarationFingerprint } from "./declarationFingerprint.js";
-import { ARGS_NOT_AN_ARRAY, normalizeMaxDepth, toJsonArguments, toJsonValue } from "./jsonValue.js";
+import { ARGS_NOT_AN_ARRAY, hasUnpairedSurrogate, normalizeMaxDepth, toJsonArguments, toJsonValue } from "./jsonValue.js";
 
 // The wire baseline (SPEC-extensions.md § Wire baseline): a consumer refuses
 // a `sync` response that does not advertise all three.
@@ -63,10 +63,11 @@ export const DEFAULT_MAX_PENDING_CALLS = 1024;
 
 /**
  * SPEC-extensions.md § Message types — client → server: `id` MUST be a
- * non-empty string of at most {@link MAX_ID_LENGTH} UTF-16 code units.
+ * non-empty string of at most {@link MAX_ID_LENGTH} UTF-16 code units, with
+ * no unpaired surrogate.
  */
 function isWellFormedId(id: unknown): id is string {
-  return typeof id === "string" && id.length > 0 && id.length <= MAX_ID_LENGTH;
+  return typeof id === "string" && id.length > 0 && id.length <= MAX_ID_LENGTH && !hasUnpairedSurrogate(id);
 }
 
 function isThenable(value: unknown): value is PromiseLike<unknown> {
@@ -707,6 +708,18 @@ export class RemoteShellProxy {
       );
       return;
     }
+    // A name that is not a sequence of Unicode scalar values cannot have been
+    // declared by any conforming peer, and is malformed on the wire
+    // (SPEC-extensions.md § Order of producer-side checks, step 5).
+    if (hasUnpairedSurrogate(name)) {
+      this._rejectInbound(
+        id,
+        createRemoteShellProxyError("The `name` of a `set` message contains an unpaired surrogate", "WC_BINDABLE_PROTOCOL_ERROR"),
+        "a set whose name contains an unpaired surrogate",
+        "ignored a set whose `name` contains an unpaired surrogate",
+      );
+      return;
+    }
     const context = `input ${label}`;
     // A reserved name cannot be declared, so it would also fail the check
     // below. It is reported as what it is: the registry has a code for it,
@@ -800,6 +813,14 @@ export class RemoteShellProxy {
         id,
         error: createRemoteShellProxyError("A `cmd` message needs a string `name`", "WC_BINDABLE_PROTOCOL_ERROR"),
       }, "throw response for a cmd without a name");
+      return;
+    }
+    if (hasUnpairedSurrogate(name)) {
+      this._safeSend({
+        type: "throw",
+        id,
+        error: createRemoteShellProxyError("The `name` of a `cmd` message contains an unpaired surrogate", "WC_BINDABLE_PROTOCOL_ERROR"),
+      }, "throw response for a cmd whose name contains an unpaired surrogate");
       return;
     }
     const context = `command ${label}`;

@@ -8,7 +8,7 @@ import { deliverSync, TestCore } from "./_helpers.js";
 // SPEC-extensions.md § Message types — client → server → "Consumer-side
 // `sync` response timeout" (CONFORMANCE.md vector 44): the proxy MUST bound
 // how long it waits for the `sync` response. On expiry every pending entry
-// rejects in caller order with WC_BINDABLE_PROTOCOL_ERROR, the proxy enters
+// rejects in caller order with WC_BINDABLE_SYNC_TIMEOUT, the proxy enters
 // TerminalFailure, and the transport is disposed.
 
 type Coded = Error & { code?: unknown };
@@ -58,7 +58,7 @@ describe("vector 44: consumer-side sync response timeout", () => {
   afterEach(() => { vi.useRealTimers(); });
 
   describe("calls made before the sync response", () => {
-    it("rejects every call made before the sync response, in caller order, with WC_BINDABLE_PROTOCOL_ERROR", async () => {
+    it("rejects every call made before the sync response, in caller order, with WC_BINDABLE_SYNC_TIMEOUT", async () => {
       const { proxy, dispose } = setup();
       const order: string[] = [];
       // The first call's own 30 s timeout would fire at the same instant as
@@ -79,7 +79,7 @@ describe("vector 44: consumer-side sync response timeout", () => {
       expect(order).toEqual(["invoke-default:rejected", "invoke-no-timeout:rejected", "set-no-timeout:rejected"]);
       for (const error of errors) {
         expect(error).toBeInstanceOf(Error);
-        expect(error).toMatchObject({ code: "WC_BINDABLE_PROTOCOL_ERROR" });
+        expect(error).toMatchObject({ code: "WC_BINDABLE_SYNC_TIMEOUT" });
         expect(error!.message).toContain("syncTimeoutMs=30000ms");
       }
       expect(dispose).toHaveBeenCalledTimes(1);
@@ -144,7 +144,7 @@ describe("vector 44: consumer-side sync response timeout", () => {
     expect(order).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
 
-    expect(await call).toMatchObject({ code: "WC_BINDABLE_PROTOCOL_ERROR" });
+    expect(await call).toMatchObject({ code: "WC_BINDABLE_SYNC_TIMEOUT" });
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 
@@ -233,7 +233,7 @@ describe("vector 44: consumer-side sync response timeout", () => {
     const order: string[] = [];
     const call = track(order, "invoke", first.proxy.invokeWithOptions("doFetch", [], { timeoutMs: 0 }));
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(await call).toMatchObject({ code: "WC_BINDABLE_PROTOCOL_ERROR" });
+    expect(await call).toMatchObject({ code: "WC_BINDABLE_SYNC_TIMEOUT" });
     expect(second.dispose).toHaveBeenCalledTimes(1);
 
     // Third transport answers: the proxy is usable and stays up.

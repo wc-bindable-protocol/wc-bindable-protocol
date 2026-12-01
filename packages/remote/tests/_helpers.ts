@@ -258,3 +258,40 @@ export class MockBrowserWebSocket {
     }
   }
 }
+
+/**
+ * CONFORMANCE.md vector 61: a declaration that uses only version-1 fields, and
+ * the variants of it that every reader accepts as they are — a later
+ * `version`, and root and descriptor keys this revision does not define.
+ */
+export function vector61Declarations(): Array<[label: string, declaration: WcBindableDeclaration]> {
+  type Loose = WcBindableDeclaration & Record<string, unknown>;
+  const base = (): Loose => ({
+    protocol: "wc-bindable",
+    version: 1,
+    properties: [{ name: "value", event: "t:value-changed" }],
+    inputs: [{ name: "url", attribute: "url" }],
+    commands: [{ name: "fetch", async: true, requires: ["url"] }],
+  });
+  const laterVersion = (n: number) => (d: Loose): Loose => ({ ...d, version: n });
+  const unknownRootKeys = (d: Loose): Loose => ({
+    ...d,
+    description: "Fetches a URL",
+    initial: { value: null },
+    "myTool:docs": { en: "Fetches a URL" },
+    future: null,
+  });
+  const unknownDescriptorKeys = (d: Loose): Loose => ({
+    ...d,
+    properties: [{ ...d.properties[0], description: 42, attribute: 42, "myTool:unit": "ms" } as never],
+    inputs: [{ ...d.inputs![0], async: "not a boolean", requires: 7, initial: null } as never],
+    commands: [{ ...d.commands![0], attribute: 42, signature: ["string"] } as never],
+  });
+  return [
+    ["version 2", laterVersion(2)(base())],
+    ["version 2 ** 31", laterVersion(2 ** 31)(base())],
+    ["unknown root keys", unknownRootKeys(base())],
+    ["unknown descriptor keys", unknownDescriptorKeys(base())],
+    ["all of them", unknownDescriptorKeys(unknownRootKeys(laterVersion(2)(base())))],
+  ];
+}

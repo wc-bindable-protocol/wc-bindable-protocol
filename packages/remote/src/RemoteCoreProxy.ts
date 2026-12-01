@@ -8,7 +8,7 @@ import type {
   RemoteSerializedError,
 } from "./types.js";
 import { describeMalformedSync, isReservedRemoteName } from "./transport/messageValidation.js";
-import { describePeerValue, type Logger, PeerWarnings, resolveLogger } from "./logger.js";
+import { describePeerValue, type Logger, PeerWarnings, quotePeerText, resolveLogger } from "./logger.js";
 import {
   buildDeclarationFingerprint,
   declarationFingerprintsEqual,
@@ -341,7 +341,7 @@ function previewString(value: string): string {
   const shown = value.length > MALFORMED_THROW_PREVIEW_LENGTH
     ? `${value.slice(0, MALFORMED_THROW_PREVIEW_LENGTH)}…`
     : value;
-  return JSON.stringify(shown);
+  return quotePeerText(shown);
 }
 
 /**
@@ -434,6 +434,7 @@ const CONSUMER_ONLY_CODES: ReadonlySet<string> = new Set([
   "WC_BINDABLE_DISPOSED",
   "WC_BINDABLE_TERMINAL_FAILURE",
   "WC_BINDABLE_PRE_SYNC_QUEUE_FULL",
+  "WC_BINDABLE_SYNC_TIMEOUT",
   "WC_BINDABLE_INVALID_ACK_OPTIONS",
   // This implementation's own admission limit. A producer that could send it
   // would steer a caller into its back-off branch.
@@ -547,6 +548,13 @@ export class RemoteCoreProxy extends EventTarget {
    * malformed message handling, the late-or-duplicate-`sync` row).
    */
   private _syncAnswered = false;
+  /**
+   * The `update` envelopes that arrived while a `sync` response was being
+   * applied, in arrival order; `null` the rest of the time. Each was sent
+   * after the snapshot, so it is applied after it, not in the middle of it
+   * (SPEC-extensions.md § Remote proxy lifecycle, SyncProcessing).
+   */
+  private _heldUpdates: Record<string, unknown>[] | null = null;
   /**
    * FIFO queue of pre-sync `set` / `setWithAck` / `invoke` calls waiting for the
    * first `sync` response. Drained in caller order when the response
@@ -1076,7 +1084,7 @@ export class RemoteCoreProxy extends EventTarget {
       const triggerError = createCodedError(
         "WC_BINDABLE_PROTOCOL_ERROR",
         "RemoteCoreProxy: declaration protocol identifier mismatch between client and server " +
-          `(local="${localProtocol}", remote="${remoteProtocol}"). Continuing past this would let ` +
+          `(local=${describePeerValue(localProtocol)}, remote=${describePeerValue(remoteProtocol)}). Continuing past this would let ` +
           "the consumer silently process envelopes of a different wire-protocol version. " +
           "Update one side so both declarations advertise the same `protocol` identifier.",
       );
@@ -1142,6 +1150,7 @@ export class RemoteCoreProxy extends EventTarget {
     // the bound is reached).
     this._isPreSync = true;
     this._syncAnswered = false;
+    this._heldUpdates = null;
     // A new transport is a new peer as far as the log budget goes.
     this._peerWarnings.reset();
 
@@ -1191,8 +1200,10 @@ export class RemoteCoreProxy extends EventTarget {
       this._syncTimer = null;
       /* v8 ignore next -- every path that drops or replaces the transport clears this timer first */
       if (generation !== this._transportGeneration) return;
+      // A code of its own: unlike a refused response, a missing one may
+      // arrive on the next connection (SPEC-extensions.md § Retry guidance).
       this._terminate(createCodedError(
-        "WC_BINDABLE_PROTOCOL_ERROR",
+        "WC_BINDABLE_SYNC_TIMEOUT",
         `RemoteCoreProxy: the producer did not answer the sync request within syncTimeoutMs=${timeoutMs}ms`,
       ));
     }, timeoutMs);
@@ -1305,6 +1316,19 @@ export class RemoteCoreProxy extends EventTarget {
         }
         const getterFailures = new Set(sync.getterFailures ?? []);
         const undefinedProperties = new Set(sync.undefinedProperties ?? []);
+        // A bind() callback can dispose the proxy while the response is
+        // processed, and its transport can end then (SPEC-extensions.md
+        // § Remote proxy lifecycle, SyncProcessing). Either takes the proxy
+        // out of SyncProcessing, and the rest of the processing stops: no
+        // further event is dispatched, the cache is not written, and the
+        // queue is not replayed.
+        const generation = this._transportGeneration;
+        const leftSyncProcessing = () => generation !== this._transportGeneration;
+        // An `update` delivered from here on — a transport may deliver one
+        // synchronously, from code a `bind()` callback runs — was sent after
+        // the snapshot, and is newer than the value the snapshot carries. It
+        // waits until the snapshot has been applied.
+        this._heldUpdates = [];
         // SPEC-extensions.md § getterFailures semantics: the producer could not
         // read (or could not transmit) these values. The cache keeps whatever it
         // had, and the consumer MUST say so.
@@ -1315,6 +1339,7 @@ export class RemoteCoreProxy extends EventTarget {
         }
         // Populate cache and dispatch events for each initial value.
         for (const [name, value] of Object.entries(sync.values)) {
+          if (leftSyncProcessing()) return;
           const eventName = this._eventsByName.get(name);
           if (!eventName) {
             this._peerWarnings.warn(`RemoteCoreProxy: ignored sync value for undeclared property ${describePeerValue(name)}`);
@@ -1341,6 +1366,7 @@ export class RemoteCoreProxy extends EventTarget {
         // the consumer's behalf (§ Cache validity across transport lifecycle
         // → "Re-sync re-notification").
         for (const name of undefinedProperties) {
+          if (leftSyncProcessing()) return;
           const eventName = this._eventsByName.get(name);
           if (!eventName) {
             this._peerWarnings.warn(`RemoteCoreProxy: ignored sync undefinedProperties entry for undeclared property ${describePeerValue(name)}`);
@@ -1349,6 +1375,7 @@ export class RemoteCoreProxy extends EventTarget {
           this._values[name] = undefined;
           this._dispatchValue(eventName, undefined);
         }
+        if (leftSyncProcessing()) return;
         // The producer accounts for every property it has: in `values`, in
         // `undefinedProperties` or in `getterFailures` (the wire baseline
         // requires both lists' capabilities). A cached name in none of them
@@ -1363,6 +1390,15 @@ export class RemoteCoreProxy extends EventTarget {
           if (undefinedProperties.has(name) || getterFailures.has(name)) continue;
           delete this._values[name];
         }
+        // The updates that arrived meanwhile, in arrival order, and before
+        // the replay: an update the replay causes is newer still.
+        const held = this._heldUpdates;
+        this._heldUpdates = null;
+        for (const update of held) {
+          if (leftSyncProcessing()) return;
+          this._dispatch(update as unknown as ServerMessage);
+        }
+        if (leftSyncProcessing()) return;
         // Replay any pre-sync queued setWithAck / invoke in caller order
         // AFTER initial-sync events have dispatched. Doing this here (as
         // opposed to before value processing) preserves the spec's
@@ -1381,6 +1417,10 @@ export class RemoteCoreProxy extends EventTarget {
         // deliver the initial state twice (CONFORMANCE.md vector 47); after a
         // reconnect it would change the cache before the new snapshot does.
         if (!this._syncAnswered) break;
+        if (this._heldUpdates !== null) {
+          this._heldUpdates.push(envelope);
+          break;
+        }
         // Update local cache by property name, then dispatch a per-property
         // event so local bind() picks it up. The proxy uses synthetic event
         // names (see createRemoteCoreProxy) to avoid collisions when multiple
@@ -1713,9 +1753,9 @@ export function createRemoteCoreProxy(
 
   const proxyDeclaration: WcBindableDeclaration = {
     protocol: "wc-bindable",
-    // SPEC.md § Discovery Contract: a wrapper MUST report the wrapped
-    // declaration's `version`. It also feeds the local fingerprint, which the
-    // producer's fingerprint is compared against.
+    // SPEC.md § Discovery Contract: the proxy reports the `version` of the
+    // declaration it was constructed with, not the producer's. It also feeds
+    // the local fingerprint, which the producer's is compared against.
     version: declaration.version,
     properties: proxyProperties,
     inputs: declaration.inputs,

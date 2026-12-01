@@ -1,4 +1,5 @@
 import type { ClientMessage, RemoteCapabilities, ServerMessage } from "../types.js";
+import { describePeerValue } from "../logger.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -90,7 +91,7 @@ export function describeMalformedSync(envelope: unknown): string | null {
   // come from a non-conforming producer, and `values["__proto__"] = x` on a
   // plain cache object would mutate its prototype.
   for (const key of Object.keys(envelope.values)) {
-    if (isReservedRemoteName(key)) return `\`values\` holds the reserved name ${JSON.stringify(key)}`;
+    if (isReservedRemoteName(key)) return `\`values\` holds the reserved name ${describePeerValue(key)}`;
   }
   // The wire baseline: the three capabilities and the fingerprint are what
   // tells a consumer the producer speaks the format it supports. Without
@@ -102,6 +103,18 @@ export function describeMalformedSync(envelope: unknown): string | null {
   }
   if (envelope.undefinedProperties !== undefined && !isStringArray(envelope.undefinedProperties)) {
     return "`undefinedProperties` is not an array of strings";
+  }
+  // Every property the producer has is in exactly one of the three lists
+  // (SPEC-extensions.md § Undefined enumeration). A name in two of them, or
+  // twice in one, would leave the consumer to guess which one holds.
+  const seen = new Set<string>(Object.keys(envelope.values));
+  for (const list of [envelope.undefinedProperties, envelope.getterFailures] as (string[] | undefined)[]) {
+    for (const name of list ?? []) {
+      if (seen.has(name)) {
+        return `the name ${describePeerValue(name)} appears more than once in \`values\`, \`undefinedProperties\` and \`getterFailures\``;
+      }
+      seen.add(name);
+    }
   }
   return describeMalformedFingerprint(envelope.declarationFingerprint);
 }

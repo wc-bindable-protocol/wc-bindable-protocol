@@ -40,12 +40,13 @@ function toJsonText(data: unknown): string | null {
   return null;
 }
 /**
- * MUST-level default per SPEC-extensions.md § Wire framing and encoding rule 3
- * — every conformant proxy / shell MUST enforce a maximum decoded envelope
- * byte length at the transport-frame layer before JSON parsing. 1 MiB is the
- * spec-pinned baseline; raise it explicitly for legitimate large-payload
- * deployments or lower it for tighter untrusted-peer hardening via the
- * `maxFrameBytes` constructor option.
+ * SPEC-extensions.md § Wire framing and encoding rule 3 and § Transport
+ * adapter contract invariant 10: a receiving transport MUST refuse, before
+ * JSON parsing, a frame whose UTF-8 length exceeds its limit — 1 MiB unless
+ * configured otherwise. Raise it explicitly for legitimate large-payload
+ * deployments, or lower it for tighter untrusted-peer hardening, via the
+ * `maxFrameBytes` constructor option. The shell is handed parsed messages and
+ * never sees a byte length.
  */
 const DEFAULT_MAX_FRAME_BYTES = 1_048_576;
 

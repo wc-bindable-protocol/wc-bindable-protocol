@@ -7,10 +7,11 @@ const WS_CLOSING = 2;
 const WS_CLOSED = 3;
 
 /**
- * MUST-level default per SPEC-extensions.md § Wire framing and encoding rule 3
- * — the consumer-side proxy / shell MUST enforce a maximum decoded envelope
- * byte length at the transport-frame layer before JSON parsing. 1 MiB is the
- * spec-pinned baseline; configurable via the `maxFrameBytes` option.
+ * SPEC-extensions.md § Wire framing and encoding rule 3 and § Transport
+ * adapter contract invariant 10: a receiving transport MUST refuse, before
+ * JSON parsing, a frame whose UTF-8 length exceeds its limit — 1 MiB unless
+ * configured otherwise with the `maxFrameBytes` option. The proxy is handed
+ * parsed messages and never sees a byte length.
  */
 const DEFAULT_MAX_FRAME_BYTES = 1_048_576;
 

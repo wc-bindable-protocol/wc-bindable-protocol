@@ -1776,3 +1776,76 @@ describe("vector 39: syncOn define — the non-deferral matrix", () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+
+describe("vector 61: a later `version`, and keys this revision does not define, are accepted", () => {
+  const base = () => ({
+    protocol: "wc-bindable",
+    version: 1,
+    properties: [{ name: "value", event: "t:value-changed" }],
+    inputs: [{ name: "url", attribute: "url" }],
+    commands: [{ name: "fetch", async: true, requires: ["url"] }],
+  });
+  type Declaration = ReturnType<typeof base> & Record<string, unknown>;
+
+  const laterVersion = (n: number) => (d: Declaration): Declaration => ({ ...d, version: n });
+  const unknownRootKeys = (d: Declaration): Declaration => ({
+    ...d,
+    description: "Fetches a URL",
+    initial: { value: null },
+    "myTool:docs": { en: "Fetches a URL" },
+    future: null,
+  });
+  const unknownDescriptorKeys = (d: Declaration): Declaration => ({
+    ...d,
+    properties: [{ ...d.properties[0], description: 42, attribute: 42, "myTool:unit": "ms" } as never],
+    inputs: [{ ...d.inputs[0], async: "not a boolean", requires: 7, initial: null } as never],
+    commands: [{ ...d.commands[0], attribute: 42, signature: ["string"] } as never],
+  });
+
+  const variants: Array<[string, (d: Declaration) => Declaration]> = [
+    ["version 2", laterVersion(2)],
+    ["version 2 ** 31", laterVersion(2 ** 31)],
+    ["unknown root keys", unknownRootKeys],
+    ["unknown descriptor keys", unknownDescriptorKeys],
+    ["all of them", (d) => unknownDescriptorKeys(unknownRootKeys(laterVersion(2)(d)))],
+  ];
+
+  const targetFor = (declaration: unknown) => targetWith(declaration, { value: "v0", url: "/a", fetch() {} });
+
+  /** The vector's Action on one declaration: discovery, then a bind, an event, an unbind and one more event. */
+  function run(declaration: Declaration) {
+    const target = targetFor(declaration);
+    const discovered = getWcBindableDeclaration(target);
+    const bindable = isWcBindable(target);
+    const listeners = recordListeners(target);
+    const calls: Update[] = [];
+    const unbind = bind(target, (name, value) => { calls.push([name, value]); });
+    target.dispatchEvent(new CustomEvent("t:value-changed", { detail: "v1" }));
+    unbind();
+    target.dispatchEvent(new CustomEvent("t:value-changed", { detail: "v2" }));
+    return { target, discovered, bindable, listeners, calls };
+  }
+
+  it("vector 61: the version-1 declaration, for comparison", () => {
+    const outcome = run(base());
+
+    expect(outcome.discovered).toBe((outcome.target.constructor as unknown as { wcBindable: unknown }).wcBindable);
+    expect(outcome.bindable).toBe(true);
+    expect(outcome.listeners).toEqual({ added: ["t:value-changed"], removed: ["t:value-changed"] });
+    expect(outcome.calls).toEqual([["value", "v0"], ["value", "v1"]]);
+  });
+
+  it.each(variants)("vector 61: %s — discovery returns the declaration itself, and bind() behaves as for version 1", (_label, variant) => {
+    const declaration = variant(base());
+    const outcome = run(declaration);
+    const reference = run(base());
+
+    expect(outcome.discovered).toBe(declaration);
+    expect(outcome.discovered).toEqual(declaration);
+    expect(outcome.bindable).toBe(true);
+    expect(outcome.listeners).toEqual(reference.listeners);
+    expect(outcome.calls).toEqual(reference.calls);
+  });
+});

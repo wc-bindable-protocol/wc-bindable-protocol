@@ -76,7 +76,12 @@ describe("messageValidation", () => {
     const reservedSyncValues = JSON.parse('{"__proto__":{"polluted":true}}') as Record<string, unknown>;
 
     expect(isServerMessage(sync())).toBe(true);
-    expect(isServerMessage(sync({ values: { value: 1 }, getterFailures: ["value"] }))).toBe(true);
+    expect(isServerMessage(sync({ values: { value: 1 }, getterFailures: ["loading"] }))).toBe(true);
+    // A name in more than one of the three lists, or twice in one, is malformed.
+    expect(isServerMessage(sync({ values: { value: 1 }, getterFailures: ["value"] }))).toBe(false);
+    expect(isServerMessage(sync({ values: { value: 1 }, undefinedProperties: ["value"] }))).toBe(false);
+    expect(isServerMessage(sync({ undefinedProperties: ["loading"], getterFailures: ["loading"] }))).toBe(false);
+    expect(isServerMessage(sync({ undefinedProperties: ["loading", "loading"] }))).toBe(false);
     expect(isServerMessage(sync({ undefinedProperties: ["loading", "value"] }))).toBe(true);
     expect(isServerMessage(sync({ values: null }))).toBe(false);
     expect(isServerMessage(sync({ values: reservedSyncValues }))).toBe(false);

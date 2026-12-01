@@ -42,6 +42,7 @@ const WITNESSES = [
   "callIsRejectedByThrow",
   "callIsRejectedByMalformedReply",
   "callIsRejectedByRefusedSync",
+  "callIsRejectedByMissingSync",
   "callIsRejectedByTerminalFailure",
   "callIsRejectedByDispose",
   "callIsAborted",

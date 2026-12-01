@@ -75,6 +75,10 @@ describe("vector 7 additions — consumer-side JsonValue gate", () => {
     ["[undefined]", [undefined]],
     ["1n", 1n],
     ["Array subclass", SubArray.from([1])],
+    // A string is a sequence of Unicode scalar values (RFC 7493 § 2.1).
+    ["an unpaired high surrogate", "\uD800"],
+    ["an unpaired low surrogate", "a\uDC00"],
+    ["a key with an unpaired surrogate", { "\uD83D": 1 }],
   ];
   for (const synced of [false, true]) {
     it(`rejects with INVALID_JSON_VALUE and sends nothing (synced=${synced})`, async () => {
@@ -89,6 +93,20 @@ describe("vector 7 additions — consumer-side JsonValue gate", () => {
       expect(sent.length).toBe(before);
     });
   }
+
+  it("vector 7: accepts a string and a key that hold a surrogate pair", async () => {
+    const { proxy, sent, sync } = recordingClient();
+    sync();
+    const before = sent.length;
+
+    proxy.set("x", "\u{1F600}");
+    proxy.set("x", { "\u{1F600}": 1 });
+
+    expect(sent.slice(before)).toEqual([
+      { type: "set", name: "x", value: "\u{1F600}" },
+      { type: "set", name: "x", value: { "\u{1F600}": 1 } },
+    ]);
+  });
 
   it("rejects through the Proxy set trap", () => {
     const { proxy, sent, sync } = recordingClient();
@@ -342,7 +360,7 @@ describe("vector 30(h) — producer code reaches err.code", () => {
     // An older producer forwarded thrown objects as-is, so the envelope could
     // carry any code. Codes reserved for consumer-side synthesis never come
     // from a producer legitimately.
-    for (const code of ["WC_BINDABLE_DISPOSED", "WC_BINDABLE_TERMINAL_FAILURE", "WC_BINDABLE_TIMEOUT"]) {
+    for (const code of ["WC_BINDABLE_DISPOSED", "WC_BINDABLE_TERMINAL_FAILURE", "WC_BINDABLE_TIMEOUT", "WC_BINDABLE_SYNC_TIMEOUT"]) {
       const { proxy, sent, sync, handler } = recordingClient();
       sync();
       const pending = proxy.invoke("f");

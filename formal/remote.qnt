@@ -38,7 +38,8 @@ module remoteTypes {
   type Cause =
     | ByDispose            // WC_BINDABLE_DISPOSED
     | ByTerminalFailure    // WC_BINDABLE_TERMINAL_FAILURE
-    | ByRefusedSync        // WC_BINDABLE_PROTOCOL_ERROR: the sync response was refused, or never came
+    | ByRefusedSync        // WC_BINDABLE_PROTOCOL_ERROR: the sync response was refused
+    | ByMissingSync        // WC_BINDABLE_SYNC_TIMEOUT: no sync response within syncTimeoutMs
     | ByMalformedReply     // WC_BINDABLE_PROTOCOL_ERROR: a malformed return / throw
     | ByThrow              // a `throw` from the producer
 
@@ -346,25 +347,32 @@ module remote {
 
   /// The `sync` response is refused, or the wait for it is over: the queue is
   /// rejected, the proxy enters TerminalFailure and releases the transport.
-  action refusesSync = all {
-    consumer' = drained(consumer, ByRefusedSync, TerminalFailure),
+  /// → TerminalFailure, the handshake having failed for `cause`.
+  action endsSync(cause: Cause): bool = all {
+    consumer' = drained(consumer, cause, TerminalFailure),
     channel' = closedChannel,
     producer' = shellGone,
     seen' = seen,
   }
 
+  action refusesSync = endsSync(ByRefusedSync)
+
   /// PreSync → TerminalFailure: no `sync` response within `syncTimeoutMs`.
   action syncTimesOut = all {
     RULE_SYNC_TIMEOUT,
     consumer.lifecycle == PreSync,
-    refusesSync,
+    endsSync(ByMissingSync),
     budget' = budget,
   }
 
   /// → TerminalFailure: the transport reports its close. Either end can be
-  /// the cause; the shell is disposed with its transport.
+  /// the cause; the shell is disposed with its transport. A close can come
+  /// before the `sync` request has been sent (Constructed, Reconnecting —
+  /// sending it can throw, too), and while a response is processed
+  /// (SyncProcessing), after which nothing is replayed.
   action transportCloses = all {
-    consumer.lifecycle == PreSync or consumer.lifecycle == Active or consumer.lifecycle == TransientFailure,
+    consumer.lifecycle == Constructed or consumer.lifecycle == Reconnecting or consumer.lifecycle == PreSync
+      or consumer.lifecycle == SyncProcessing or consumer.lifecycle == Active or consumer.lifecycle == TransientFailure,
     consumer' = drained(consumer, ByTerminalFailure, TerminalFailure),
     channel' = closedChannel,
     producer' = shellGone,
@@ -483,7 +491,12 @@ module remote {
         }
     }
 
-  /// The consumer takes the next frame off the channel.
+  /// The consumer takes the next frame off the channel. In SyncProcessing it
+  /// takes none: a frame that arrives while the `sync` response is processed
+  /// waits, as § Remote proxy lifecycle holds such an `update` until the
+  /// snapshot has been applied. (The reference implementation applies the held
+  /// updates just before the queue is replayed, the model just after; nothing
+  /// the model observes tells the two apart.)
   action consumerReceives = {
     nondet malformed = Set(false, true).oneOf()
     all {
@@ -917,6 +930,7 @@ module remote {
   observation callIsRejectedByThrow = someCall(call => call.phase == Rejected(ByThrow))
   observation callIsRejectedByMalformedReply = someCall(call => call.phase == Rejected(ByMalformedReply))
   observation callIsRejectedByRefusedSync = someCall(call => call.phase == Rejected(ByRefusedSync))
+  observation callIsRejectedByMissingSync = someCall(call => call.phase == Rejected(ByMissingSync))
   observation callIsRejectedByTerminalFailure = someCall(call => call.phase == Rejected(ByTerminalFailure))
   observation callIsRejectedByDispose = someCall(call => call.phase == Rejected(ByDispose))
   observation callIsAborted = someCall(call => call.phase == Aborted)

@@ -563,3 +563,91 @@ describe("WebSocketServerTransport", () => {
     });
   });
 });
+
+describe("vector 60: a transport refuses a frame over its limit before parsing it (WebSocketServerTransport)", () => {
+  /** A well-formed envelope whose UTF-8 encoding is exactly `bytes` long. */
+  function frame(bytes: number): string {
+    const empty = JSON.stringify({ type: "set", name: "x", value: "" }); // 36 bytes
+    return JSON.stringify({ type: "set", name: "x", value: "x".repeat(bytes - empty.length) });
+  }
+  // 51 UTF-16 code units, 66 bytes of UTF-8.
+  const wide = JSON.stringify({ type: "set", name: "x", value: "é".repeat(15) });
+  const bytesOf = (text: string) => new TextEncoder().encode(text);
+
+  /** A browser-style socket (`addEventListener`, `event.data`) or a `ws`-style one (`on`, the data itself). */
+  function open(style: "browser" | "ws", maxFrameBytes?: number) {
+    const listeners = new Map<string, ((value: unknown) => void)[]>();
+    const emitterSocket = {
+      readyState: 1,
+      send: vi.fn(),
+      on(type: string, listener: (value: unknown) => void) {
+        listeners.set(type, [...(listeners.get(type) ?? []), listener]);
+      },
+    };
+    const browserSocket = new MockBrowserWebSocket(WebSocket.OPEN);
+    const warns: unknown[][] = [];
+    const transport = new WebSocketServerTransport(
+      (style === "browser" ? browserSocket : emitterSocket) as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0],
+      {
+        ...(maxFrameBytes === undefined ? {} : { maxFrameBytes }),
+        logger: { warn: (...args: unknown[]) => { warns.push(args); }, error: () => {} },
+      },
+    );
+    const received: unknown[] = [];
+    const closed = vi.fn();
+    transport.onMessage((message) => { received.push(message); });
+    transport.onClose(closed);
+    const deliver = style === "browser"
+      ? (data: unknown) => browserSocket.emit("message", { data })
+      : (data: unknown) => { for (const listener of listeners.get("message") ?? []) listener(data); };
+    return { deliver, received, warns, closed };
+  }
+
+  for (const style of ["browser", "ws"] as const) {
+    it(`vector 60: a frame at the limit is delivered; one byte over, or over when counted in bytes, is dropped with a warning and settles nothing — ${style}-style socket`, () => {
+      expect(bytesOf(frame(64)).byteLength).toBe(64);
+      expect(wide.length).toBe(51);
+      expect(bytesOf(wide).byteLength).toBe(66);
+      const { deliver, received, warns, closed } = open(style, 64);
+
+      deliver(frame(64));
+      expect(received).toEqual([JSON.parse(frame(64))]);
+
+      deliver(frame(65));
+      expect(received).toHaveLength(1);
+      expect(warns).toHaveLength(1);
+      expect(closed).not.toHaveBeenCalled();
+
+      deliver(wide);
+      expect(received).toHaveLength(1);
+      expect(warns).toHaveLength(2);
+
+      deliver(frame(64));
+      expect(received).toHaveLength(2);
+      expect(closed).not.toHaveBeenCalled();
+    });
+  }
+
+  it("vector 60: the default limit is 1 MiB", () => {
+    const { deliver, received } = open("browser");
+
+    deliver(frame(1_048_576));
+    deliver(frame(1_048_577));
+
+    expect(received).toHaveLength(1);
+  });
+
+  it.each([
+    ["Buffer", (text: string) => Buffer.from(text, "utf8")],
+    ["Uint8Array", (text: string) => bytesOf(text)],
+    ["ArrayBuffer", (text: string) => bytesOf(text).buffer],
+  ] as Array<[string, (text: string) => unknown]>)("vector 60: a binary message is counted by its bytes — %s", (_label, encode) => {
+    const { deliver, received, closed } = open("ws", 64);
+
+    deliver(encode(frame(64)));
+    deliver(encode(frame(65)));
+
+    expect(received).toEqual([JSON.parse(frame(64))]);
+    expect(closed).not.toHaveBeenCalled();
+  });
+});
