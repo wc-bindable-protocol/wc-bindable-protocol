@@ -566,6 +566,7 @@ export class RemoteCoreProxy extends EventTarget {
     options: RemoteCoreProxyOptions = {},
   ) {
     super();
+    assertNoReservedNames(declaration);
     this._eventsByName = new Map(declaration.properties.map((prop) => [prop.name, prop.event]));
     this._inputs = new Set((declaration.inputs ?? []).map((input) => input.name));
     this._commands = new Set((declaration.commands ?? []).map((command) => command.name));
@@ -1493,18 +1494,27 @@ export class RemoteCoreProxy extends EventTarget {
     }
   }
 
+  // The four members below are what the Proxy handler of
+  // `createRemoteCoreProxy` needs from the instance it wraps. They are not
+  // part of the API: `@internal` keeps them out of the emitted `.d.ts`
+  // (`stripInternal`), and scripts/check-api.mjs fails if one comes back.
+
+  /** @internal */
   _hasDeclaredProperty(name: string): boolean {
     return this._eventsByName.has(name);
   }
 
+  /** @internal */
   _hasCachedValue(name: string): boolean {
     return Object.prototype.hasOwnProperty.call(this._values, name);
   }
 
+  /** @internal */
   _isDeclaredInput(name: string): boolean {
     return this._inputs.has(name);
   }
 
+  /** @internal */
   _getCachedValue(name: string): unknown {
     return this._values[name];
   }
@@ -1599,28 +1609,11 @@ const RESERVED_PROXY_MEMBER_NAMES: ReadonlySet<string> = (() => {
 })();
 
 /**
- * Create a RemoteCoreProxy with an isolated `constructor.wcBindable`.
- *
- * Each call generates a unique subclass so that `isWcBindable()` and
- * `bind()` read the correct declaration per instance — multiple proxies
- * with different declarations can safely coexist on the same page.
- *
- * The returned object is wrapped in a Proxy so that declared property
- * names (e.g. `proxy.value`, `proxy.loading`) resolve from the internal
- * cache. This is required for `bind()`'s initial value synchronization.
- *
- * The proxy declaration rewrites each property's `event` to a synthetic
- * per-property name. This prevents collisions when the original Core
- * declares multiple properties on the same event (e.g. `value` and
- * `status` both driven by `my-fetch:response` with different getters) —
- * the wire protocol is property-centric, so the proxy must dispatch
- * per-property events internally for local `bind()` to discriminate.
+ * Reject a declaration that uses a reserved name. Called by the constructor,
+ * so that it holds for every way a proxy is made: through
+ * `createRemoteCoreProxy()` and through `new RemoteCoreProxy()`.
  */
-export function createRemoteCoreProxy(
-  declaration: WcBindableDeclaration,
-  transport: ClientTransport,
-  options?: RemoteCoreProxyOptions,
-): RemoteCoreProxy {
+function assertNoReservedNames(declaration: WcBindableDeclaration): void {
   // Two separate reasons a declared name must be rejected here — both are
   // reserved-name rejections and carry `WC_BINDABLE_RESERVED_NAME`
   // (SPEC-extensions.md § Reserved names; CONFORMANCE.md vectors 15 and 20):
@@ -1674,7 +1667,32 @@ export function createRemoteCoreProxy(
       );
     }
   }
+}
 
+/**
+ * Create a RemoteCoreProxy with an isolated `constructor.wcBindable`.
+ *
+ * Each call generates a unique subclass so that `isWcBindable()` and
+ * `bind()` read the correct declaration per instance — multiple proxies
+ * with different declarations can safely coexist on the same page.
+ *
+ * The returned object is wrapped in a Proxy so that declared property
+ * names (e.g. `proxy.value`, `proxy.loading`) resolve from the internal
+ * cache. This is required for `bind()`'s initial value synchronization.
+ *
+ * The proxy declaration rewrites each property's `event` to a synthetic
+ * per-property name. This prevents collisions when the original Core
+ * declares multiple properties on the same event (e.g. `value` and
+ * `status` both driven by `my-fetch:response` with different getters) —
+ * the wire protocol is property-centric, so the proxy must dispatch
+ * per-property events internally for local `bind()` to discriminate.
+ */
+export function createRemoteCoreProxy(
+  declaration: WcBindableDeclaration,
+  transport: ClientTransport,
+  options?: RemoteCoreProxyOptions,
+): RemoteCoreProxy {
+  // Reserved names are rejected by the constructor (see `assertNoReservedNames`).
   // Create a unique subclass per declaration so that
   // constructor.wcBindable is isolated per proxy instance.
   //

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createRemoteCoreProxy, PENDING_LIMIT_ERROR_CODE } from "../src/RemoteCoreProxy.js";
+import { createRemoteCoreProxy, PENDING_LIMIT_ERROR_CODE, RemoteCoreProxy } from "../src/RemoteCoreProxy.js";
 import { MAX_ID_LENGTH, RemoteShellProxy, SHELL_PENDING_LIMIT_ERROR_CODE } from "../src/RemoteShellProxy.js";
 import { describePeerValue, PEER_WARNING_BUDGET } from "../src/logger.js";
 import type { ClientMessage, ClientTransport, ServerMessage, ServerTransport } from "../src/types.js";
@@ -451,6 +451,27 @@ describe("RemoteCoreProxy: what a producer can write into the log", () => {
 
     const line = lines(logger.warn).find((entry) => entry.includes("fingerprint mismatch"))!;
     expect(line.length).toBeLessThan(2000);
+  });
+});
+
+describe("RemoteCoreProxy: a reserved name is rejected however the proxy is made", () => {
+  const transport = (): ClientTransport => ({ send: () => {}, onMessage: () => {} });
+  const withProperty = (name: string) => ({
+    protocol: "wc-bindable" as const,
+    version: 1 as const,
+    properties: [{ name, event: "e" }],
+  });
+
+  it.each(["__proto__", "constructor", "prototype", "set", "addEventListener"])("%s, through the factory and through the class", (name) => {
+    expect(() => createRemoteCoreProxy(withProperty(name), transport())).toThrow(expect.objectContaining({ code: "WC_BINDABLE_RESERVED_NAME" }));
+    // The class is exported; constructing it directly used to skip the check.
+    expect(() => new RemoteCoreProxy(withProperty(name), transport())).toThrow(expect.objectContaining({ code: "WC_BINDABLE_RESERVED_NAME" }));
+  });
+
+  it("sends nothing for a declaration it rejects", () => {
+    const send = vi.fn();
+    expect(() => new RemoteCoreProxy(withProperty("__proto__"), { send, onMessage: () => {} })).toThrow();
+    expect(send).not.toHaveBeenCalled();
   });
 });
 

@@ -98,6 +98,29 @@ output are unchanged.
 Found while preparing the real-browser tests of the adapters
 ([#55](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/55)).
 
+## The public API is written down
+
+([#49](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/49)) `api/<package>.api.md` lists what each entry point of each
+package exports, with its declaration, generated from the built `.d.ts`. CI
+fails when a package's public API differs from its report, so a change to it
+has to be made on purpose.
+
+- **Breaking, for code that reached into the proxy:** four members of
+  `RemoteCoreProxy` that existed for its own Proxy handler were public in the
+  types: `_hasDeclaredProperty`, `_hasCachedValue`, `_isDeclaredInput`,
+  `_getCachedValue`. They are no longer declared. Use `name in proxy` and
+  `proxy[name]`.
+- `new RemoteCoreProxy(declaration, transport)` now rejects a reserved name,
+  as `createRemoteCoreProxy()` does. The factory remains the way to make a
+  proxy that `bind()` can read.
+- The `WCB_REMOTE_` prefix stays the namespace of the error codes that are
+  this package's own (`WCB_REMOTE_PENDING_LIMIT`,
+  `WCB_REMOTE_SHELL_PENDING_LIMIT`); the `WC_BINDABLE_` prefix belongs to the
+  specification's registry.
+- The README says what every adapter does and where the adapters differ:
+  which give state, which a call for every update, and where the bound
+  element is. The differences are intended.
+
 ## Breaking: the APIs announced for removal in 1.0 are removed
 
 Each of these was marked deprecated, or documented as going away in 1.0, in an

@@ -82,6 +82,8 @@ npm run test:integration --workspaces --if-present
 
 All must pass. The integration suites need the build first.
 
+`node scripts/check-api.mjs` (after the build) compares each package's public API with `api/<package>.api.md`. It must pass too. A release that changes the public API carries the regenerated report and says so in the release notes; after 1.0 that is a major release unless the change only adds.
+
 **If an integration test fails, do not assume a regression.** A tightening in `@wc-bindable/remote` can make a test stale: a test that reaches a failure mode through an undeclared name now fails earlier, at the name check. Triage each failure:
 
 - **Stale test** — production behavior is intentionally stricter than the test assumed. Fix the test so that it exercises the path it is named for, and commit that **separately, before** the release commit.
