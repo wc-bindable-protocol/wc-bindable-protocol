@@ -34,9 +34,12 @@ npm run test:integration --workspace @wc-bindable/alpine  # real upgrade, throug
 npm run test:integration --workspace @wc-bindable/composite  # real upgrade of a composite element: inputs written beforehand, and what it carries before it connects
 npm run test:integration --workspace @wc-bindable/angular  # a real Angular application, built with the Angular CLI at the lowest supported Angular and at the workspace's; needs the network, about a minute per version
 npm run test:integration --workspaces --if-present       # every suite, as CI runs them
+npm run test:adapters                                    # every other framework adapter, on the examples' development server
 ```
 
 The `core`, `alpine` and `composite` suites exist for one reason: **happy-dom does not implement custom element upgrade**, which is the platform behavior `syncOn: "define"` (and a composite element's handling of inputs written before it upgrades) is built on. Two divergences (verified against happy-dom 20.8.3) make the relevant cases untestable under vitest — an instance created before `customElements.define()` keeps `constructor === HTMLElement` forever even after `customElements.upgrade()`, and an element already in the document has its *node replaced* by `define()` rather than upgraded in place. The unit tests simulate the prototype swap, which pins our logic but not the platform's half of the contract; these suites cover the rest. Anything that depends on a real upgrade belongs here, not in `tests/*.test.ts`.
+
+`npm run test:adapters` ([integration/adapters/](integration/adapters/lateDefinition.spec.ts)) is the same question for the framework adapters: each one mounts on a tag that is not defined yet, the element is defined afterwards, and the value has to reach what the framework renders. The fixtures are the `late` page of each framework under `examples/` (`examples/<framework>/late/`), compiled by the examples' own Vite development server, which the suite starts; `examples/vite.config.ts` already has every framework's compiler. An adapter added to the repository gets a `late` page and a line in the suite's list. Alpine and Angular are covered by their own suites instead, and the Qwik 2.x entry point is not run.
 
 The model check ([formal/](formal/README.md)) is a package of its own, outside the workspaces, and needs a JDK (17 or later):
 

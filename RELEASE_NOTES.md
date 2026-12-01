@@ -187,6 +187,16 @@ earlier release ([#46](https://github.com/wc-bindable-protocol/wc-bindable-proto
   `@wc-bindable/qwik` is experimental, and `@wc-bindable/composite` implements
   tiers T1 and T2 of the profile and not T3.
 
+## Examples
+
+- **The Svelte examples did not run.** `mount(...) is not available on the
+  server`: from Vite 6 on, a list of resolve conditions set by a plugin
+  replaces the default one, and the default one is where `browser` comes
+  from. The examples' Vite configuration now names the default conditions.
+  The packages were not affected.
+- Each framework's examples gain a `late` page, the fixture of the adapter
+  suite below.
+
 ## Tests
 
 - **Type tests, and type-checked tests** ([#54](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/54)). Every package has
@@ -199,6 +209,12 @@ earlier release ([#46](https://github.com/wc-bindable-protocol/wc-bindable-proto
   security review closed, and the generated-sequence tests send names and ids
   that cannot be converted to a string
   ([#65](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/65)).
+- **Every adapter in a real browser** (`npm run test:adapters`). Fifteen
+  adapters each mount on a tag that is not defined yet; the element is then
+  defined, and the bound value has to reach what the framework renders. The
+  unit tests could only simulate this, because their environment does not
+  implement custom element upgrade. All fifteen pass. Alpine has its own
+  suite, and so does Angular:
 - **The Angular adapter in a real application**, built with the Angular CLI at
   the lowest supported Angular and at the workspace's
   ([#55](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/55)).

@@ -10,6 +10,13 @@ export namespace Components {
     }
     interface StencilFetchApp {
     }
+    /**
+     * A fixture of the real-browser adapter suite (integration/adapters): the
+     * controller is bound to `<my-late>`, a tag that is not defined when this
+     * component renders. See examples/late-fixture.ts.
+     */
+    interface StencilLateApp {
+    }
     interface StencilLitTodoApp {
     }
 }
@@ -26,6 +33,17 @@ declare global {
         prototype: HTMLStencilFetchAppElement;
         new (): HTMLStencilFetchAppElement;
     };
+    /**
+     * A fixture of the real-browser adapter suite (integration/adapters): the
+     * controller is bound to `<my-late>`, a tag that is not defined when this
+     * component renders. See examples/late-fixture.ts.
+     */
+    interface HTMLStencilLateAppElement extends Components.StencilLateApp, HTMLStencilElement {
+    }
+    var HTMLStencilLateAppElement: {
+        prototype: HTMLStencilLateAppElement;
+        new (): HTMLStencilLateAppElement;
+    };
     interface HTMLStencilLitTodoAppElement extends Components.StencilLitTodoApp, HTMLStencilElement {
     }
     var HTMLStencilLitTodoAppElement: {
@@ -35,6 +53,7 @@ declare global {
     interface HTMLElementTagNameMap {
         "stencil-counter-app": HTMLStencilCounterAppElement;
         "stencil-fetch-app": HTMLStencilFetchAppElement;
+        "stencil-late-app": HTMLStencilLateAppElement;
         "stencil-lit-todo-app": HTMLStencilLitTodoAppElement;
     }
 }
@@ -43,11 +62,19 @@ declare namespace LocalJSX {
     }
     interface StencilFetchApp {
     }
+    /**
+     * A fixture of the real-browser adapter suite (integration/adapters): the
+     * controller is bound to `<my-late>`, a tag that is not defined when this
+     * component renders. See examples/late-fixture.ts.
+     */
+    interface StencilLateApp {
+    }
     interface StencilLitTodoApp {
     }
     interface IntrinsicElements {
         "stencil-counter-app": StencilCounterApp;
         "stencil-fetch-app": StencilFetchApp;
+        "stencil-late-app": StencilLateApp;
         "stencil-lit-todo-app": StencilLitTodoApp;
     }
 }
@@ -57,6 +84,12 @@ declare module "@stencil/core" {
         interface IntrinsicElements {
             "stencil-counter-app": LocalJSX.IntrinsicElements["stencil-counter-app"] & JSXBase.HTMLAttributes<HTMLStencilCounterAppElement>;
             "stencil-fetch-app": LocalJSX.IntrinsicElements["stencil-fetch-app"] & JSXBase.HTMLAttributes<HTMLStencilFetchAppElement>;
+            /**
+             * A fixture of the real-browser adapter suite (integration/adapters): the
+             * controller is bound to `<my-late>`, a tag that is not defined when this
+             * component renders. See examples/late-fixture.ts.
+             */
+            "stencil-late-app": LocalJSX.IntrinsicElements["stencil-late-app"] & JSXBase.HTMLAttributes<HTMLStencilLateAppElement>;
             "stencil-lit-todo-app": LocalJSX.IntrinsicElements["stencil-lit-todo-app"] & JSXBase.HTMLAttributes<HTMLStencilLitTodoAppElement>;
         }
     }

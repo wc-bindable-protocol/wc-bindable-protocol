@@ -1,0 +1,22 @@
+import { wcBindable } from "@wc-bindable/marko";
+import { ready, shown } from "../../late-fixture.ts";
+
+class {
+  onCreate() {
+    this.state = { value: "" };
+  }
+  onMount() {
+    this.unbind = wcBindable(this.getEl("target"), (name, value) => {
+      if (name === "value") this.state.value = shown(value);
+    });
+    ready();
+  }
+  onDestroy() {
+    if (this.unbind) this.unbind();
+  }
+}
+
+$ const LATE_TAG = "my-late";
+
+<${LATE_TAG} key="target" id="target"/>
+<span id="out">${state.value}</span>

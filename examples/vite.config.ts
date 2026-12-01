@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { defineConfig } from "vite";
+import { defaultClientConditions, defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import react from "@vitejs/plugin-react";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
@@ -82,6 +82,12 @@ export default defineConfig({
     riot(),
   ],
   resolve: {
+    // The Solid and Svelte plugins each add a condition of their own. From
+    // Vite 6 on, a configured list replaces the default one instead of
+    // extending it, and the default one is where `browser` comes from.
+    // Without it `svelte` resolves to its server build, and `mount()` throws
+    // "not available on the server" in the page.
+    conditions: [...defaultClientConditions],
     alias: {
       "@wc-bindable/core": path.resolve(__dirname, "../packages/core/src/index.ts"),
       "@wc-bindable/marko": path.resolve(__dirname, "../packages/marko/src/index.ts"),

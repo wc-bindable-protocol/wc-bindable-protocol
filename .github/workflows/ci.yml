@@ -92,10 +92,15 @@ jobs:
       # which installs Angular from the registry and builds an application
       # per version.
       - run: npm run test:integration --workspaces --if-present
+      # Every other framework adapter on an element that is defined after the
+      # adapter has mounted, served by the examples' development server.
+      - run: npm run test:adapters
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
         with:
           name: playwright-results
-          path: packages/*/test-results/
+          path: |
+            packages/*/test-results/
+            test-results/
           if-no-files-found: ignore
           retention-days: 7
