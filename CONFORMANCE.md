@@ -87,6 +87,7 @@ Compound shorthand: `{1O, 2}` means "Level 1 observer facet + Level 2"; `{3-cons
 | 51 | Caller order across queued and directly sent calls | `{3-consumer}` and `{3-both}` | An entry that waited in the pre-sync queue keeps its place in caller order after it has been sent: when the pending table is drained by a transport close or by `dispose()`, it rejects before a call made after it and sent directly. A `send` that throws while the queue is being replayed rejects the entries already sent and the entries still queued together, in caller order, and nothing further is sent | [SPEC-extensions.md § Pre-sync call state machine](SPEC-extensions.md#pre-sync-call-state-machine) + [§ Pending-call lifecycle](SPEC-extensions.md#pending-call-lifecycle-setwithack--setwithackoptions--invoke--invokewithoptions) |
 | 52 | A declared property the Core does not have | `{3-producer}` and `{3-both}` | A declared property for which `name in core` is `false` appears in none of `values`, `undefinedProperties` and `getterFailures` of a `sync` response, and is not logged as a failure. A later change event for it is forwarded as an `update`. A consumer therefore sees what a local `bind()` on the same Core sees. An `in` check that throws (a `has` trap) is a read failure: the name goes to `getterFailures` | [SPEC-extensions.md § Undefined enumeration](SPEC-extensions.md#undefined-enumeration) |
 | 53 | Nothing is lost on the way to the consumer | Any transport adapter packaged with `{3-consumer}` / `{3-producer}` / `{3-both}` | For as long as a transport has not reported a close, every server → client message handed to `send()` reaches the consumer's `onMessage`, once and in order. A transport that cannot guarantee that across an outage does not mask the outage: it reports a close. The consumer then enters TerminalFailure, keeps its last value, and is brought up to date by the `sync` response on the next transport. A message on its way to the producer MAY be lost during a masked outage (the at-most-once gap of fire-and-forget `set`) | [SPEC-extensions.md § Transport adapter contract](SPEC-extensions.md#transport-adapter-contract) invariant 8 |
+| 54 | An `id` is at most 256 UTF-16 code units | `{3-consumer}` and `{3-both}` (allocation); `{3-producer}` and `{3-both}` (a longer one) | A consumer never puts an `id` longer than 256 UTF-16 code units on the wire. A producer that receives a longer one either handles the message as it would with any other well-formed `id`, or treats the `id` as malformed: the message is logged and dropped, the Core is not touched, and nothing is sent back. It does not keep such an `id` beyond that | [SPEC-extensions.md § Message types — client → server](SPEC-extensions.md#message-types--client--server) |
 
 ## Known divergences in the reference implementation
 
@@ -2754,6 +2755,24 @@ bind(proxy, (name, value) => seen.push(value));   // after the handshake: [0]
 **Not covered.** The other direction. A message on its way to the producer MAY be lost during an outage the transport masks; an acknowledged call that loses its message settles by its deadline.
 
 **Spec reference.** [SPEC-extensions.md § Transport adapter contract](SPEC-extensions.md#transport-adapter-contract) invariant 8.
+
+### 54. An `id` is at most 256 UTF-16 code units
+
+**Setup.** A consumer-side proxy on a recording transport, synchronized, for a declaration with one input `x` and one command `run`. Separately, a producer-side shell on a recording transport, for a Core that counts the calls of `run` and the assignments of `x`.
+
+**Action and Expected — the consumer.** Make a number of acknowledged calls: `proxy.setWithAck("x", 1)`, `proxy.invoke("run")`, and both again after a `reconnect()`.
+- Every `id` the proxy handed to the transport is a non-empty string of at most 256 UTF-16 code units.
+
+**Action and Expected — the producer, an `id` at the limit.** Deliver `{ type: "cmd", id: "i".repeat(256), name: "run", args: [] }`.
+- `run` was called once, and one `return` with that `id` was sent.
+
+**Action and Expected — the producer, a longer `id`.** Deliver the same `cmd` with `id: "i".repeat(257)`, and `{ type: "set", id: "i".repeat(257), name: "x", value: 1 }`.
+- Either both messages are handled as with any other `id` — `run` is called, `x` is assigned, and each gets its reply — or both are treated as carrying a malformed `id`: `run` is not called, `x` is not assigned, nothing is sent, and each is logged.
+- The reference producer takes the second path.
+
+**What the vector forbids.** A consumer that derives an `id` from caller data without a bound. A producer that accepts a long `id`, holds it for a pending call, and has no other bound on what one peer can make it hold.
+
+**Spec reference.** [SPEC-extensions.md § Message types — client → server](SPEC-extensions.md#message-types--client--server).
 
 ---
 

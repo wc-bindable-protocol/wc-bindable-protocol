@@ -3,6 +3,7 @@
  * consumerOps.ts and reports what a caller can observe, in the shape the
  * reference model reports it.
  */
+import { unprintable } from "./fcConfig.js";
 import { bind } from "@wc-bindable/core";
 import { createRemoteCoreProxy } from "../../src/index.js";
 import type { ClientMessage, ClientTransport, RemoteCoreProxy, ServerMessage } from "../../src/index.js";
@@ -411,7 +412,7 @@ export class ConsumerHarness {
       case "update": {
         const envelope: Record<string, unknown> = { type: "update" };
         if (message.name.k === "name") envelope.name = message.name.v;
-        if (message.name.k === "nonString") envelope.name = 7;
+        if (message.name.k === "nonString") envelope.name = unprintable();
         return withValue(envelope, message.value);
       }
       case "return":
@@ -420,7 +421,7 @@ export class ConsumerHarness {
         const target = message.target;
         if (target.k === "call") envelope.id = this.idFor(target.call);
         if (target.k === "unknownId") envelope.id = "no-such-id";
-        if (target.k === "nonStringId") envelope.id = 42;
+        if (target.k === "nonStringId") envelope.id = unprintable();
         return message.t === "return"
           ? withValue(envelope, message.value)
           : { ...envelope, ...buildError(message.error) };

@@ -28,6 +28,8 @@ A change to a lifecycle table of SPEC-extensions.md also changes the formal mode
 | Class | Change |
 |---|---|
 | Clarification | **SPEC-extensions.md § Stability at 1.0** (new) states, for the core protocol, each extension and each hint, whether it is stable, informational or experimental at 1.0. Extension 4's tier T3 is experimental: it has no implementation. The section lists the open questions and whether each can be answered additively after 1.0. No requirement changes. |
+| Tightened | **§ Message types — client → server**: an `id` is at most 256 UTF-16 code units. A consumer MUST NOT allocate a longer one, and a producer MAY treat a longer one as malformed. Before, any non-empty string was well-formed, and a producer had to keep it for as long as the call was pending. No release of the reference consumer allocates an `id` longer than 36 characters. Vector 54. |
+| Clarification | **§ Design invariants, invariant 3** (informative part): the reference implementation applies its nesting-depth limit to the values it receives as well as to the ones it sends, with the same default on both sides. The requirement itself, a SHOULD for implementations at an untrusted boundary, is unchanged. **§ Remote Security Profile** names the reference implementation's bound on the producer's pending calls. |
 | Clarification | **SPEC.md § Versioning** says that everything in SPEC.md is stable at 1.0, and that version `1` is the specification as released at 1.0: the additions made before 1.0 are part of version `1`, and the bump rules apply to the revisions after it. |
 
 ## 0.12.1

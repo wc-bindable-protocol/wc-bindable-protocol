@@ -428,7 +428,7 @@ describe("WebSocketServerTransport", () => {
     expect(ws.on).not.toHaveBeenCalled();
   });
 
-  it("handles non-string data via toString()", () => {
+  it("handles a Buffer payload", () => {
     let listener: ((event: { data: unknown }) => void) | null = null;
     const ws: WebSocketLike = {
       send: vi.fn(),
@@ -441,8 +441,7 @@ describe("WebSocketServerTransport", () => {
 
     transport.onMessage(handler);
     const msg: ClientMessage = { type: "sync" };
-    // Simulate Buffer-like object with toString.
-    const bufferLike = { toString: () => JSON.stringify(msg) };
+    const bufferLike = Buffer.from(JSON.stringify(msg));
     listener!({ data: bufferLike });
 
     expect(handler).toHaveBeenCalledWith(msg);

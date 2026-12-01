@@ -1,7 +1,6 @@
 import type { ClientTransport, ClientMessage, ServerMessage } from "../types.js";
 import { isServerMessage } from "./messageValidation.js";
-import { type Logger, resolveLogger } from "../logger.js";
-
+import { type Logger, PeerWarnings, resolveLogger } from "../logger.js";
 const WS_CONNECTING = 0;
 const WS_OPEN = 1;
 const WS_CLOSING = 2;
@@ -15,9 +14,13 @@ const WS_CLOSED = 3;
  */
 const DEFAULT_MAX_FRAME_BYTES = 1_048_576;
 
+/** Messages held before the socket opens, by default. Equal to the proxy's default limits. */
+const DEFAULT_MAX_PRE_OPEN_QUEUE = 1024;
+
 function normalizeLimit(value: number | undefined, label: string): number {
-  if (value === undefined) return Number.POSITIVE_INFINITY;
-  if (!Number.isFinite(value) || value < 1 || !Number.isInteger(value)) {
+  if (value === undefined) return DEFAULT_MAX_PRE_OPEN_QUEUE;
+  if (value === Number.POSITIVE_INFINITY) return value;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
     throw new Error(
       `WebSocketClientTransport: ${label} must be a positive integer or omitted; use Infinity for no limit`,
     );
@@ -34,6 +37,23 @@ function normalizeFrameBytesLimit(value: number | undefined): number {
   }
   return value;
 }
+
+/** Sixteen frames of the default size. */
+const DEFAULT_MAX_BUFFERED_BYTES = 16 * 1_048_576;
+
+function normalizeBufferedBytesLimit(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_MAX_BUFFERED_BYTES;
+  if (value === Number.POSITIVE_INFINITY) return value;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    throw new Error(
+      "WebSocketClientTransport: maxBufferedBytes must be a positive integer, Infinity or omitted",
+    );
+  }
+  return value;
+}
+
+/** Stays on a socket after `dispose()`: see there. */
+const ignoreSocketError = (): void => {};
 
 function frameByteLength(data: unknown): number {
   if (typeof data === "string") {
@@ -78,7 +98,7 @@ function isBinaryMessagePayload(data: unknown): boolean {
 
 function parseServerMessage(
   data: unknown,
-  logger: Logger,
+  logger: PeerWarnings,
   maxFrameBytes: number,
 ): ServerMessage | null {
   if (typeof Blob !== "undefined" && data instanceof Blob) {
@@ -107,7 +127,12 @@ function parseServerMessage(
   }
 
   try {
-    const message = JSON.parse(typeof data === "string" ? data : String(data));
+    // Only text is parsed. Anything else is not converted with String():
+    // that has no size the limit above could have checked.
+    if (typeof data !== "string") {
+      throw new Error("the payload is not text; expected a text JSON frame");
+    }
+    const message = JSON.parse(data);
     if (!isServerMessage(message)) {
       // A malformed `sync` is handed on instead of dropped. Dropping it
       // leaves the proxy waiting for an answer the producer already gave;
@@ -146,7 +171,7 @@ export interface WebSocketClientTransportOptions {
    * Soft cap on the pre-open send() buffer. When a send() would push the
    * buffer past this count before the socket has opened, it throws
    * synchronously instead of letting the buffer grow unboundedly.
-   * Defaults to `Infinity` (no limit) to preserve prior behavior.
+   * Defaults to 1 024. A positive integer, or `Infinity` for no limit.
    */
   maxPreOpenQueue?: number;
   /**
@@ -160,6 +185,17 @@ export interface WebSocketClientTransportOptions {
    * provided.
    */
   maxFrameBytes?: number;
+  /**
+   * How many bytes may wait in the socket's send buffer. When
+   * `bufferedAmount` passes it after a send, the peer is not reading what it
+   * is sent: the transport reports a close and tears the socket down, so the
+   * buffer cannot grow for as long as the peer likes. Closing is the only
+   * safe reaction, because a message must not be dropped while the
+   * connection stays up (SPEC-extensions.md § Transport adapter contract,
+   * invariant 8). Defaults to 16 MiB. A positive integer, or `Infinity` to
+   * disable. Has no effect on a socket that does not expose `bufferedAmount`.
+   */
+  maxBufferedBytes?: number;
   /**
    * Logger used for diagnostic output (invalid server frames, unexpected
    * binary payloads, oversized inbound frames). Defaults to `console.warn`.
@@ -182,7 +218,11 @@ export class WebSocketClientTransport implements ClientTransport {
   private _warnedBinaryPayload = false;
   private _maxPreOpenQueue: number;
   private _maxFrameBytes: number;
+  private _maxBufferedBytes: number;
   private _logger: Logger;
+  private _peerWarnings: PeerWarnings;
+  /** The close handler the proxy registered, so that the transport can report a close itself. */
+  private _reportClose: (() => void) | null = null;
   private _openListener: (() => void) | null = null;
   private _failListener: (() => void) | null = null;
   private _messageListener: ((event: MessageEvent) => void) | null = null;
@@ -193,8 +233,9 @@ export class WebSocketClientTransport implements ClientTransport {
     this._ws = ws;
     this._maxPreOpenQueue = normalizeLimit(options.maxPreOpenQueue, "maxPreOpenQueue");
     this._maxFrameBytes = normalizeFrameBytesLimit(options.maxFrameBytes);
+    this._maxBufferedBytes = normalizeBufferedBytesLimit(options.maxBufferedBytes);
     this._logger = resolveLogger(options.logger);
-
+    this._peerWarnings = new PeerWarnings(this._logger, "WebSocketClientTransport");
     if (ws.readyState === WS_CLOSING || ws.readyState === WS_CLOSED) {
       // Already dead on arrival — no listeners needed.
       this._buffer = null;
@@ -245,11 +286,27 @@ export class WebSocketClientTransport implements ClientTransport {
     const payload = JSON.stringify(message);
     if (this._buffer !== null) {
       this._buffer.push(payload);
-    } else {
-      this._ws.send(payload);
+      return;
     }
+    this._ws.send(payload);
+    const buffered = this._ws.bufferedAmount;
+    if (typeof buffered !== "number" || buffered <= this._maxBufferedBytes) return;
+    // The peer is not reading. Report a close and end the connection: the
+    // buffer must not grow without a bound, and a message must not be
+    // dropped while the connection stays up.
+    this._logger.error(
+      `WebSocketClientTransport: ${buffered} bytes are waiting to be sent, more than maxBufferedBytes=${this._maxBufferedBytes}; ` +
+        "the peer is not reading. Closing the connection.",
+    );
+    this._closed = true;
+    const report = this._reportClose;
+    try {
+      this._ws.close(1013, "send buffer limit exceeded");
+    } catch (error) {
+      this._logger.error("WebSocketClientTransport: closing the connection failed:", error);
+    }
+    report?.();
   }
-
   onMessage(handler: (message: ServerMessage) => void): void {
     if (this._messageListener) {
       this._ws.removeEventListener("message", this._messageListener);
@@ -262,7 +319,7 @@ export class WebSocketClientTransport implements ClientTransport {
           "WebSocketClientTransport: received a binary message payload; this transport expects text JSON frames from the server. Check the server framing or browser binaryType.",
         );
       }
-      const msg = parseServerMessage(event.data, this._logger, this._maxFrameBytes);
+      const msg = parseServerMessage(event.data, this._peerWarnings, this._maxFrameBytes);
       /* v8 ignore next -- invalid frames are dropped after parseServerMessage logs a warning */
       if (!msg) return;
       handler(msg);
@@ -306,6 +363,7 @@ export class WebSocketClientTransport implements ClientTransport {
     };
     closeListener = guard;
     errorListener = guard;
+    this._reportClose = guard;
     this._closeListener = closeListener;
     this._errorListener = errorListener;
     this._ws.addEventListener("close", closeListener);
@@ -317,7 +375,14 @@ export class WebSocketClientTransport implements ClientTransport {
     this._disposed = true;
     this._buffer = null;
     this._closed = true;
-
+    this._reportClose = null;
+    // An EventEmitter-style socket (a client socket of the `ws` library)
+    // raises an `error` with no listener as an uncaught exception, and the
+    // listeners removed below are the only ones this transport knows of.
+    // `dispose()` does not close the socket, so leave a listener that does
+    // nothing. A browser `WebSocket` has no `on` and is not touched.
+    const emitter = this._ws as unknown as { on?: (type: "error", listener: () => void) => void };
+    if (typeof emitter.on === "function") emitter.on("error", ignoreSocketError);
     /* v8 ignore start -- each listener is optional depending on connection state and which APIs were registered */
     if (this._openListener) {
       this._ws.removeEventListener("open", this._openListener);

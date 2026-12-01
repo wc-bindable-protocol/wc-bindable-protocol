@@ -27,3 +27,14 @@ export function runParameters<T>(defaultNumRuns: number): fc.Parameters<T> {
   if (path !== undefined && path !== "") parameters.path = path;
   return parameters;
 }
+
+/**
+ * What the harnesses send where an operation asks for a `name` or an `id`
+ * that is not a string. It is valid JSON, and converting it to a string
+ * throws: neither `toString` nor `valueOf` is callable. A receiver that puts
+ * the field into a message before it has checked the type throws with it,
+ * which a plain number would not show.
+ */
+export function unprintable(): unknown {
+  return JSON.parse('{"toString":1,"valueOf":1}');
+}

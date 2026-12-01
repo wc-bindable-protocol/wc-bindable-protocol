@@ -47,7 +47,7 @@ Attack surface that follows from exposing a `RemoteShellProxy` to an arbitrary p
 
 - The peer can drive any declared `input` to any JSON value the Core's setter accepts (including values the local UI would never produce).
 - The peer can invoke any declared `command` with arbitrary args and observe the `return`/`throw` envelope, including the `name` and `message` of thrown `Error` values unless the Core sanitizes its errors — and their `stack` / `cause` if the shell opts in with `includeStack` / `includeCause`.
-- The peer can issue unbounded `setWithAck` / `invoke` calls — use `maxPendingInvocations` (see Back-pressure) to bound in-flight state on the client, and add admission control on the server.
+- The peer can issue `setWithAck` / `invoke` calls as fast as it likes. The package bounds what is held, not the rate: the shell keeps at most `maxPendingCalls` (1 024) calls unanswered and the proxy at most `maxPendingInvocations` (1 024); see [Limits and their defaults](#limits-and-their-defaults). Rate limiting belongs upstream.
 - The peer can issue repeated `sync` requests to force full snapshot builds. If a getter is expensive, enforce rate limits at the transport layer.
 
 Recommended practices when a peer is untrusted or semi-trusted:
@@ -55,10 +55,27 @@ Recommended practices when a peer is untrusted or semi-trusted:
 1. Authenticate the WebSocket connection (session cookie, signed token, mTLS) at the server, and reject the handshake before instantiating `WebSocketServerTransport`.
 2. Wrap `RemoteShellProxy` behind a `ServerTransport` adapter that inspects each incoming `ClientMessage` and filters by identity/role (e.g. allow-list of `input.name`s and `command.name`s per connection). The transport interface is intentionally small to make such wrapping straightforward.
 3. Do not expose a Core whose commands have operator-level side effects (deleting records, mutating other users' state) without per-message authorization in that adapter.
-4. Pair the back-pressure options (`maxPendingInvocations`, `maxPreOpenQueue`, `maxSyncUpdateBuffer`) with upstream rate limiting; soft caps make misbehavior detectable, not impossible.
+4. Pair the limits of this package ([Limits and their defaults](#limits-and-their-defaults)) with upstream rate limiting. The limits bound memory; they do not bound how often a peer may try.
 5. Leave `includeStack` / `includeCause` off (the default), so a thrown error's `stack` and `cause` stay on the server. `name` and `message` always cross the wire: sanitize thrown errors on the server side if internal messages should not — serialization happens after the throw, not before.
 
 If these guarantees are not acceptable, the Core should sit behind an additional service that owns the trust boundary.
+
+### What the package does on its own
+
+Reviewed against the threat model of [SPEC-extensions.md § Threat model](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC-extensions.md#threat-model-shared-by-extensions-1-and-2) for 1.0. Against a hostile peer, with the default options:
+
+- **A message cannot throw out of a handler.** The shell and the proxy check a message before they format or use any part of it, read each field once, and catch what is left: one frame does not end the process, on the bundled transports or on a custom one that only runs `JSON.parse`.
+- **What one peer can make a side hold is bounded**: the calls the shell has not answered (`maxPendingCalls`), the calls the proxy waits for (`maxPendingInvocations`, `maxPreSyncQueue`), the length of an `id` (256), the size of a frame (`maxFrameBytes`), the bytes waiting to be sent to a peer that does not read (`maxBufferedBytes`), and the nesting of a value in either direction (`maxDepth`).
+- **What a peer can write into the log is bounded and escaped.** A peer-supplied `name` or `id` is quoted, cut to 64 characters, and has its control characters escaped wherever it is logged or sent back. Each transport lifetime gets 32 warnings caused by the peer, then one line that says the rest are not logged (see [Logging](#logging)).
+- **What goes back to a peer is not more than it needs.** `stack` and `cause` are not sent unless asked for. A return value that is not a `JsonValue` is reported as such, and where it failed — which names fields and classes of a server-side object — goes to the producer's log only.
+
+What it leaves to you, in addition to the list above:
+
+- **Every connected peer receives every declared property's value**, and the names of every property, input and command (the `sync` response and its declaration fingerprint). An allow-list in front of the shell can filter what a peer sends; it does not filter what the shell sends. If two peers must not see the same properties, give them different Cores or declarations.
+- **The socket is yours.** `dispose()` on a transport, or on the shell or proxy that owns it, detaches from the socket and does not close it. Close it when the session ends. After `dispose()` the transport leaves one listener for `error` on an EventEmitter-style socket (the `ws` library), which does nothing: without it, a peer that breaks the framing after `dispose()` raises an uncaught exception.
+- **The per-node `JsonValue` limits** (`maxArrayLength`, `maxObjectProperties`, `maxTotalNodes`) are not enforced. Their right values depend on the application's payloads, the frame limit already bounds the number of nodes a frame can carry, and validation is linear in that number. Starting values are [below](#starting-point-values-for-jsonvalue-resource-limits).
+- **A transport must hand over plain data.** The bundled transports parse JSON. A custom transport that passes live objects — getters, Proxies — is outside the contract ([Transport contract](#transport-contract)); the handlers read each field once and do not throw, but a nested object that changes after it was validated is not defended against.
+- **`maxSyncUpdateBuffer` warns and does not limit.** A remote peer cannot fill that buffer, and an update must not be dropped while the connection stays up.
 
 ### Deployment checklist for untrusted peers
 
@@ -71,7 +88,7 @@ Before exposing `RemoteShellProxy` to untrusted peers:
 - [ ] **Rate limiting per peer.** Configurable separately for `sync` (expensive — full snapshot) and `set` / `cmd` (cheap). Enforced at the transport or upstream proxy.
 - [ ] **Frame byte-length limit.** Reject oversized inbound frames at the WebSocket / transport layer before JSON parsing. The Node `ws` default (~100 MiB) is too permissive for almost every deployment — set it to your application's largest legitimate payload.
 - [ ] **`JsonValue` depth / node / array / property-count limits.** Enforce the resource limits enumerated in [SPEC-extensions.md § Design invariants](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC-extensions.md#design-invariants) invariant 3 on every inbound `set.value` / `cmd.args[i]`. See "Starting-point values" below.
-- [ ] **Pending-call cap.** Bound the producer-side pending-`id` table per connection (symmetric with the consumer-side `maxPendingInvocations` option).
+- [ ] **Pending-call cap.** The shell's `maxPendingCalls` (default 1 024) bounds the producer-side table of unanswered calls per connection. Lower it to what the application's slowest command needs.
 - [ ] **Producer-side `invoke` / `setWithAck` timeout.** A wall-clock deadline per acknowledged call so a hung command implementation cannot keep pending entries alive indefinitely.
 - [ ] **Structured audit logger.** Inject a `Logger` (per [§ Logging](#logging)) that records connection-open / -close events with established peer identity, every rejected `set` / `cmd` with the reason, and every emitted `throw` envelope with its `error.code`. The default `console.warn` / `console.error` logger is for development.
 - [ ] **`stack` redaction policy.** On untrusted boundaries, omit `stack` from `throw` envelopes by default; require explicit opt-in to include it. `RemoteShellProxy` does this: `stack` is sent only with `includeStack: true`. See [SPEC-extensions.md § Security note on `stack` and `cause`](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC-extensions.md).
@@ -84,7 +101,7 @@ Before exposing `RemoteShellProxy` to untrusted peers:
 | Limit | Starting point | Status in reference impl | Notes |
 |---|---|---|---|
 | `maxFrameBytes` | **1 MiB** | **Enforced by default** in both `WebSocketClientTransport` and `WebSocketServerTransport` (configurable via constructor option `maxFrameBytes`). Inbound frames exceeding the limit are dropped with a warn-log before `JSON.parse`; the transport stays open. | Per SPEC-extensions.md rule 3 MUST. Raise explicitly for legitimate large-payload deployments; lower for tighter untrusted-peer hardening. |
-| `maxDepth` | **32** | Enforced on the values each side **sends** — `RemoteCoreProxy` for `set.value` / `cmd.args[i]`, `RemoteShellProxy` for `sync` / `update` / `return` values — with a default of **256** (`maxDepth` option on both; `Infinity` disables). Inbound values are not depth-limited by default: the limit is not negotiated, so a receiving limit would silently drop writes the sender accepted. | Nesting depth of objects / arrays. Most application payloads are well under 10; 32 leaves headroom for legitimate nested data. |
+| `maxDepth` | **32** | Enforced on the values each side sends and on the values it receives, with a default of **256** (`maxDepth` option on both; `Infinity` disables). The limit is not negotiated: raise it on both sides together, or the receiver refuses what the sender accepted. | Nesting depth of objects / arrays. Most application payloads are well under 10; 32 leaves headroom for legitimate nested data. |
 | `maxArrayLength` | **10 000** | Not enforced by the reference transports — wire at the application layer. | Per single array node. Size to your largest legitimate array (paginated lists, batch operations). |
 | `maxObjectProperties` | **1 000** | Not enforced by the reference transports — wire at the application layer. | Per single object node. Generous default for property bags; lower for tightly schema'd payloads. |
 | `maxTotalNodes` | **50 000** | Not enforced by the reference transports — wire at the application layer. | Across the whole value. Guards against wide-but-shallow shapes that pass each per-node limit individually. |
@@ -270,7 +287,29 @@ A few practical reminders that flow from the spec:
 
 ### Back-pressure
 
-This package does **not** implement built-in back-pressure or queue limits by default. In particular, `WebSocketClientTransport` buffers pre-open outbound messages without a cap, `RemoteCoreProxy` still keeps pending acknowledged requests in memory until they settle or hit their timeout, and `RemoteShellProxy` buffers synchronous `update` messages while a `sync` snapshot is being built. Opt-in soft caps (`maxPreOpenQueue`, `maxPendingInvocations`, `maxSyncUpdateBuffer`) are available — see the Error handling section for details. In production, pair them with admission control, connection quotas, reverse-proxy limits, or per-client rate limiting if untrusted or slow peers are possible.
+The package bounds what it holds; it does not slow a peer down. Every limit has a finite default, listed under [Limits and their defaults](#limits-and-their-defaults). In production, pair them with admission control, connection quotas, reverse-proxy limits or per-client rate limiting if untrusted or slow peers are possible.
+
+### Limits and their defaults
+
+| Option | On | Default | At the limit |
+|---|---|---|---|
+| `maxFrameBytes` | both transports | 1 MiB (1 048 576) | The inbound frame is dropped before `JSON.parse`, with a warning. The connection stays up. |
+| `maxBufferedBytes` | both transports | 16 MiB | The peer is not reading what it is sent. The transport reports a close and ends the connection. `Infinity` disables. No effect on a socket without `bufferedAmount`. |
+| `maxPreOpenQueue` | `WebSocketClientTransport` | 1 024 messages | `send()` throws. `Infinity` disables. |
+| `maxPreSyncQueue` | `createRemoteCoreProxy` | 1 024 calls | The call rejects with `WC_BINDABLE_PRE_SYNC_QUEUE_FULL`; a fire-and-forget `set()` throws it. |
+| `maxPendingInvocations` | `createRemoteCoreProxy` | 1 024 calls | The call rejects with `WCB_REMOTE_PENDING_LIMIT`. `Infinity` disables. |
+| `syncTimeoutMs` | `createRemoteCoreProxy` | 30 000 ms | The channel ends: pending and queued calls reject with `WC_BINDABLE_PROTOCOL_ERROR`. Cannot be disabled. |
+| `timeoutMs` (per call) | `setWithAckOptions` / `invokeWithOptions` | 30 000 ms | The call rejects with `WC_BINDABLE_TIMEOUT`. `0` disables it for that call. |
+| `maxDepth` | `createRemoteCoreProxy`, `RemoteShellProxy` | 256 levels | A value to send: the call rejects with `WC_BINDABLE_INVALID_JSON_VALUE`. A received value: refused like any value that fails validation. `Infinity` disables. |
+| `maxPendingCalls` | `RemoteShellProxy` | 1 024 calls | The call is not started and is answered with a `throw` whose code is `WCB_REMOTE_SHELL_PENDING_LIMIT`. `Infinity` disables. |
+| `maxSyncUpdateBuffer` | `RemoteShellProxy` | 16 384 updates | One warning; buffering goes on. A diagnostic threshold, not a limit. `Infinity` never warns. |
+| `includeStack`, `includeCause` | `RemoteShellProxy` | `false` | — |
+| Length of an `id` | fixed | 256 UTF-16 code units | The shell treats a longer one as malformed: logged and dropped. |
+| Warnings caused by the peer | every class | 32 per transport lifetime | One more line says that further ones are not logged. |
+
+Not enforced: `maxArrayLength`, `maxObjectProperties`, `maxTotalNodes`. See [Starting-point values](#starting-point-values-for-jsonvalue-resource-limits).
+
+Up to 0.12, `maxPendingInvocations`, `maxPreOpenQueue` and `maxSyncUpdateBuffer` had no limit unless one was set, and the options that are new in 0.13 did not exist.
 
 ### Logging
 
@@ -290,17 +329,19 @@ const shell = new RemoteShellProxy(core, transport, { logger });
 const proxy = createRemoteCoreProxy(declaration, clientTransport, { logger });
 ```
 
+**What a peer can cause in the log.** Warnings that a peer can cause by what it sends — a malformed message, an undeclared name, an unknown `id`, a bad frame — are counted per transport lifetime, for each of the proxy, the shell and the transports. The first 32 are written. Then one line says that further ones are not logged, and the count starts again on a new transport (`reconnect()`, a new connection). Errors that come from this side, such as a setter that throws or a failed send, are not counted. A peer-supplied string in a message is quoted, cut to 64 characters with its full length noted, and has its control characters escaped; the extras passed after the message are structured data and are not cut.
+
 The `Logger` contract is intentionally minimal (`{ warn(message, ...extras): void; error(message, ...extras): void }`) so any logger can be adapted in a few lines. Pass the same `logger` to every component you construct on the same side of the wire to keep diagnostics correlated.
 
 ## API
 
 | Export | Description |
 |---|---|
-| `createRemoteCoreProxy(declaration, transport, options?)` | Create a client-side proxy. Returns an EventTarget compatible with `bind()`. `options` accepts `maxPreSyncQueue` (default 1 024; see Back-pressure), `syncTimeoutMs` (default 30 000; deadline for the `sync` response), `maxPendingInvocations` (default `Infinity`; see Back-pressure), `maxDepth` (default 256; nesting limit for outbound values), and `logger` (see Logging). |
+| `createRemoteCoreProxy(declaration, transport, options?)` | Create a client-side proxy. Returns an EventTarget compatible with `bind()`. `options` accepts `maxPreSyncQueue` (default 1 024), `syncTimeoutMs` (default 30 000; deadline for the `sync` response), `maxPendingInvocations` (default 1 024), `maxDepth` (default 256; nesting limit for values sent and received), and `logger` (see Logging). |
 | `RemoteCoreProxy` | The underlying proxy class (use `createRemoteCoreProxy` for property access support). |
-| `RemoteShellProxy` | Server-side proxy that connects a real Core to the transport. Constructor accepts an options bag with `maxSyncUpdateBuffer` and `logger`. |
-| `WebSocketClientTransport` | `ClientTransport` implementation using the standard `WebSocket` API. Constructor accepts an options bag with `maxFrameBytes` (default 1 MiB; SPEC-extensions.md § Wire framing and encoding rule 3 MUST — enforced on inbound frames before `JSON.parse`), `maxPreOpenQueue` (default `Infinity`), and `logger`. |
-| `WebSocketServerTransport` | `ServerTransport` implementation using any `WebSocketLike` object. Constructor accepts an options bag with `maxFrameBytes` (default 1 MiB; SPEC-extensions.md § Wire framing and encoding rule 3 MUST — enforced on inbound frames before `JSON.parse`) and `logger`. |
+| `RemoteShellProxy` | Server-side proxy that connects a real Core to the transport. Constructor accepts an options bag with `maxPendingCalls`, `maxDepth`, `maxSyncUpdateBuffer`, `includeStack`, `includeCause` and `logger`. |
+| `WebSocketClientTransport` | `ClientTransport` implementation using the standard `WebSocket` API. Constructor accepts an options bag with `maxFrameBytes` (default 1 MiB; SPEC-extensions.md § Wire framing and encoding rule 3 MUST — enforced on inbound frames before `JSON.parse`), `maxPreOpenQueue` (default 1 024), `maxBufferedBytes` (default 16 MiB), and `logger`. |
+| `WebSocketServerTransport` | `ServerTransport` implementation using any `WebSocketLike` object. Constructor accepts an options bag with `maxFrameBytes` (default 1 MiB; SPEC-extensions.md § Wire framing and encoding rule 3 MUST — enforced on inbound frames before `JSON.parse`), `maxBufferedBytes` (default 16 MiB), and `logger`. |
 | `Logger`, `consoleLogger` | Logger contract (`{ warn, error }`) and the default implementation that forwards to `console`. See Logging. |
 
 ### RemoteCoreProxy
@@ -335,7 +376,7 @@ The `code` values you will encounter:
 | `WC_BINDABLE_PRE_SYNC_QUEUE_FULL` | The proxy's pre-sync queue (the buffer holding calls issued before the `sync` response arrives) is at its `maxPreSyncQueue` bound (default 1 024). The new call is rejected — `set()` throws — and in-queue entries are NOT evicted. Bound the producer-controlled latency surface. |
 | `WC_BINDABLE_PROTOCOL_ERROR` | A wire-protocol bug. A malformed `sync` response — one that lacks the wire baseline included, which is what a producer older than 0.7.1 sends — a declaration `protocol` mismatch and a `sync`-response timeout (`syncTimeoutMs`, default 30 s) end the channel: the proxy transitions to TerminalFailure as part of the rejection. A malformed reply — a `return` whose value is not a `JsonValue`, or a `throw` whose `error` is not an object with a string `name` and `message` — rejects only the call it answers, and the proxy stays usable. Distinct from `WC_BINDABLE_TERMINAL_FAILURE` (this code is the *trigger* for the terminal transition; the `TERMINAL_FAILURE` code is for *subsequent* calls against an already-terminal proxy — see [SPEC-extensions.md § Error envelope](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC-extensions.md#error-envelope) for the three-way split). |
 | `WC_BINDABLE_RESERVED_NAME` | `createRemoteCoreProxy()` / `new RemoteShellProxy()` rejected a declaration whose `properties` / `inputs` / `commands` `name` matches a reserved-namespace rule (`@wc-bindable/` prefix in any letter case, `__proto__`, `constructor`, `prototype`). Thrown synchronously at construction. `createRemoteCoreProxy()` rejects with the same code a name that would shadow a member of the proxy object itself — `set`, `setWithAck`, `invoke`, `reconnect`, `dispose`, `addEventListener` and the other public methods. |
-| `WCB_REMOTE_PENDING_LIMIT` | The `maxPendingInvocations` option's limit was reached; the new `setWithAck` / `invoke` is rejected. This limit is this package's own, not the protocol's, so the code is outside the reserved `WC_BINDABLE_` namespace. Exported as `PENDING_LIMIT_ERROR_CODE`. |
+| `WCB_REMOTE_PENDING_LIMIT` | The `maxPendingInvocations` option's limit was reached; the new `setWithAck` / `invoke` is rejected. This limit is this package's own, not the protocol's, so the code is outside the reserved `WC_BINDABLE_` namespace. Exported as `PENDING_LIMIT_ERROR_CODE`. |,| `WCB_REMOTE_SHELL_PENDING_LIMIT` | Sent by the shell, in a `throw`: it already holds `maxPendingCalls` unanswered calls, and this one was not started. The call can be retried once others have settled. Like the code above it is this package's own. Exported as `SHELL_PENDING_LIMIT_ERROR_CODE`. |
 | `WC_BINDABLE_REMOTE_THROW` | An application-level failure on the producer side that the shell had to label. It is **not** added to an ordinary application error: an `Error` thrown without a `code` arrives with `err.code === undefined`, and one thrown with an application-namespaced `code` keeps it (`code: "MYAPP_X"` arrives as `err.code === "MYAPP_X"`). The shell replaces any application code in the reserved `WC_BINDABLE_` namespace with `WC_BINDABLE_REMOTE_THROW`. The consumer does the same for a consumer-only code (`WC_BINDABLE_DISPOSED`, `WC_BINDABLE_TIMEOUT`, …) that arrives in a `throw` envelope, so an application value cannot impersonate a lifecycle state. Also used when a declared command is not implemented on the Core. A thrown non-`Error` value arrives as an `Error` named `NonErrorThrow`. |
 
 **Conformant pattern.** Switch on `code`. A rejection whose `code` is `undefined` is an application error from the Core, not a protocol failure — surface it rather than swallow it:
@@ -382,12 +423,12 @@ try {
 - **Back-pressure controls.** Two of the back-pressure / framing limits are MUST-level per spec and **enforced by default in the reference implementation**:
   - `maxFrameBytes` (`WebSocketClientTransport` and `WebSocketServerTransport` constructor option) — inbound frame byte-length bound, **default 1 MiB**. Frames exceeding the limit are dropped before `JSON.parse` with a warn-log; the transport stays open. Per [SPEC-extensions.md § Wire framing and encoding](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC-extensions.md#wire-framing-and-encoding) rule 3.
   - `maxPreSyncQueue` (`createRemoteCoreProxy` option) — bound on the pre-sync queue depth, **default 1 024 entries**. Calls exceeding the bound reject with `error.code === "WC_BINDABLE_PRE_SYNC_QUEUE_FULL"`. A fire-and-forget `set()` past the bound throws the same code synchronously. Per [SPEC-extensions.md § Pre-sync call state machine](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC-extensions.md#pre-sync-call-state-machine).
-  - The remaining limits stay opt-in (`Infinity` default) for backward compatibility with existing local-binding use:
-    - `createRemoteCoreProxy(decl, transport, { maxPendingInvocations: N })` rejects further `setWithAck` / `invoke` calls once the pending map is at capacity.
-    - `new WebSocketClientTransport(ws, { maxPreOpenQueue: N })` throws when a `send()` would grow the pre-open buffer past N.
-    - `new RemoteShellProxy(core, transport, { maxSyncUpdateBuffer: N })` logs a `console.warn` per sync cycle when a getter side-effect pushes the queued-updates buffer past N (buffering continues so wire-level ordering is preserved).
+  - The other limits have finite defaults as well; all of them are in [Limits and their defaults](#limits-and-their-defaults):
+    - `createRemoteCoreProxy(decl, transport, { maxPendingInvocations: N })` rejects further `setWithAck` / `invoke` calls once N are waiting for their reply (default 1 024).
+    - `new WebSocketClientTransport(ws, { maxPreOpenQueue: N })` throws when a `send()` would grow the pre-open buffer past N (default 1 024).
+    - `new RemoteShellProxy(core, transport, { maxSyncUpdateBuffer: N })` logs one warning when a getter side-effect pushes the queued-updates buffer past N (default 16 384). Buffering continues, so wire-level ordering is preserved.
   - Each accepts positive integers only.
-- **`set()` validation.** Undeclared names throw synchronously with `WC_BINDABLE_UNDECLARED_INPUT`. `JsonValue`-invalid values throw synchronously with `WC_BINDABLE_INVALID_JSON_VALUE`; the proxy sends a validated copy, so later mutation of the caller's value cannot reach the wire. `set(name, undefined)` throws `WC_BINDABLE_INVALID_JSON_VALUE` like any other non-`JsonValue`; assign `null` to reset an input. (For compatibility, the shell still applies the `set` without `value` that consumers before 0.10 sent for `set(name, undefined)` as an assignment of `undefined`.) The proxy disposed / transport terminal throws are covered by `WC_BINDABLE_DISPOSED` / `WC_BINDABLE_TERMINAL_FAILURE` above. For declared inputs on a healthy transport, `set()` remains fire-and-forget — **at-most-once delivery**, can be silently dropped on transient transport outages. Prefer `setWithAck()` when the input is not idempotent or a later call depends on the assignment having landed; see the security callout near the top of this README.
+- **`set()` validation.** Undeclared names throw synchronously with `WC_BINDABLE_UNDECLARED_INPUT`. `JsonValue`-invalid values throw synchronously with `WC_BINDABLE_INVALID_JSON_VALUE`; the proxy sends a validated copy, so later mutation of the caller's value cannot reach the wire. `set(name, undefined)` throws `WC_BINDABLE_INVALID_JSON_VALUE` like any other non-`JsonValue`; assign `null` to reset an input. (A `set` without `value`, which consumers before 0.10 sent for `set(name, undefined)`, is malformed: the shell answers an acknowledged one with `WC_BINDABLE_PROTOCOL_ERROR` and drops a fire-and-forget one.) The proxy disposed / transport terminal throws are covered by `WC_BINDABLE_DISPOSED` / `WC_BINDABLE_TERMINAL_FAILURE` above. For declared inputs on a healthy transport, `set()` remains fire-and-forget — **at-most-once delivery**, can be silently dropped on transient transport outages. Prefer `setWithAck()` when the input is not idempotent or a later call depends on the assignment having landed; see the security callout near the top of this README.
 - **`WC_BINDABLE_SET_ACK_UNSUPPORTED` is retired.** Up to 0.11 the proxy rejected `setWithAck()` with it against a server whose `sync` response did not advertise `capabilities.setAck`. Such a response is now refused as a whole (see [Compatibility with older peers](#compatibility-with-older-peers)), so the proxy never builds this code. A `case` for it in existing code is dead, not harmful.
 - **Fire-and-forget setter failures** on plain `set()` are caught and logged via the injected `Logger` on the server so they do not escape the transport's message handler or terminate the connection.
 - **Server send failures** while forwarding `sync`, `update`, `return`, or `throw` messages are caught and logged via the injected `Logger`. The failing message is dropped; the connection is not closed automatically.
@@ -398,7 +439,7 @@ try {
 
 | Method | Description |
 |---|---|
-| `constructor(core, transport, options?)` | Connect a Core to the transport. Subscribes to Core events and listens for client messages. `options.maxSyncUpdateBuffer` logs a one-shot warning when a runaway getter side-effect pushes the sync-time queue past the threshold (see Back-pressure). `options.includeStack` / `options.includeCause` send a thrown error's `stack` / `cause` in `throw` envelopes (see below). |
+| `constructor(core, transport, options?)` | Connect a Core to the transport. Subscribes to Core events and listens for client messages. `options.maxPendingCalls` bounds the calls held unanswered, `options.maxDepth` the nesting of values sent and received, and `options.maxSyncUpdateBuffer` is the threshold of a one-shot warning (see [Limits and their defaults](#limits-and-their-defaults)). `options.includeStack` / `options.includeCause` send a thrown error's `stack` / `cause` in `throw` envelopes (see below). |
 | `dispose()` | Unsubscribe from Core events and release transport-owned listeners if supported. Call when the connection closes. |
 
 #### Error disclosure: `includeStack` / `includeCause`
