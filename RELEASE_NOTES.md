@@ -1,41 +1,33 @@
-# Unreleased
+# v0.13.0
 
-Changes since v0.12.1. The release commit sets the version and the package
-table.
+Pre-1.0 minor release, and the last one to break anything before 1.0. It
+removes the APIs that were announced for removal, gives the limits that were
+unlimited a default, changes the error code of the `sync` deadline in
+`@wc-bindable/remote`, and raises four peer ranges. The rest fixes defects,
+states what the packages and the specification promise at 1.0, and tests it.
+Every package is released at the same version, as every release is.
 
 **Upgrading from 0.x to 1.0:** [MIGRATION.md](MIGRATION.md) says what to
 change, with an example before and after each change that needs code. This
 release carries every breaking change of 1.0.
 
-## Security: `@wc-bindable/remote` reviewed against its threat model
+## Breaking: the APIs announced for removal in 1.0 are removed
 
-The package was reviewed as a whole against the threat model of
-SPEC-extensions.md, for a hostile consumer and for a hostile producer
-([#65](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/65)). Two of the findings let one peer end the process of the
-other side. **Upgrade if a `RemoteShellProxy` of yours faces peers you do not
-control.**
+Each of these was marked deprecated, or documented as going away in 1.0, in an
+earlier release ([#46](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/46)).
 
-| Finding | Who could do it | Fixed by |
+| Removed | Package | Use instead |
 |---|---|---|
-| **One message ends the process.** A `set` or `cmd` whose `name` is an object that cannot be converted to a string (`{"toString":1}` is valid JSON) made the shell throw out of its message handler; a `return` or `throw` with such an `id` did the same to the proxy. Under a socket library that is an uncaught exception. | Any peer, through a transport that runs `JSON.parse` and does not check the shape. The bundled WebSocket transports dropped these frames first. | The handlers check a message before they format any part of it, read each field once, and catch what is left. |
-| **One frame after `dispose()` ends the process.** A transport's `dispose()` removed the only `error` listener it had put on the socket and left the socket open. On the `ws` library an `error` without a listener is an uncaught exception. | A peer that breaks the WebSocket framing after the application has disposed the shell and before the socket is closed, for example between `shell.dispose()` and the end of the closing handshake. | `dispose()` leaves a listener that does nothing. The socket is still the application's to close. |
-| The shell kept the `id` of every unanswered call, without a limit on their number or their length. | A peer that keeps a slow command busy. | `maxPendingCalls` (default 1 024): a call beyond it is answered at once with a `throw`, code `WCB_REMOTE_SHELL_PENDING_LIMIT`. An `id` longer than 256 characters is malformed. |
-| A peer-supplied `name` or `id` went into the log as it was: a megabyte line, a forged line after a newline, a terminal escape sequence. Each bad frame cost a warning with a stack trace, without a limit. | Any peer. | Peer-supplied strings are quoted, cut to 64 characters and escaped. Each transport lifetime gets 32 warnings caused by the peer, then one line that says the rest are not logged. |
-| A received value could be nested as deep as the validator's own stack allowed, which is thousands of levels. The application was then handed a value that `JSON.stringify` and `structuredClone` refuse. | Any peer. | `maxDepth` (256) applies to received values too. |
-| Nothing bounded the bytes waiting to be sent to a peer that does not read. Each `sync` request, 15 bytes, is answered with the whole state: against a Core that holds 100 KB, a thousand of them queue 100 MB. | A consumer that sends and does not read. | `maxBufferedBytes` (default 16 MiB) on both transports: past it, the transport reports a close and ends the connection. |
-| `maxFrameBytes` did not apply to a payload that was neither text nor bytes, such as the array the `ws` library delivers with `binaryType = "fragments"`. It was converted with `String()` and parsed. | A consumer, on a server configured that way. | Such a payload is refused. |
-| The reply for a return value that is not a `JsonValue` said where it failed, for example `return.user.createdAt is Date`: field and class names of a server-side object. | Any consumer that can call such a command. | The reply says that the value could not be sent. The path goes to the producer's log. |
+| `SUPPORTED_PROTOCOL_VERSION` | `@wc-bindable/core` | `MIN_COMPATIBLE_VERSION`. It is the same value, `1`. |
+| `invokeWithOptions(name, options, ...args)` | `@wc-bindable/remote` | `invokeWithOptions(name, args, options)`: the wire arguments as one array, the options last. `invokeWithOptions("save", { timeoutMs: 0 }, 1, 2)` becomes `invokeWithOptions("save", [1, 2], { timeoutMs: 0 })`. |
+| The `preSyncBehavior` option of `createRemoteCoreProxy`, with its `"eager"` mode | `@wc-bindable/remote` | Nothing: remove the option. Calls made before the `sync` response are held and sent in caller order once it has been processed, which was the default. |
+| The `RemoteInvokeOptions` type | `@wc-bindable/remote` | `RemoteRequestOptions`. It is the same type. |
 
-Smaller ones: a `sync` value and the `cause` of a `throw` are validated like an
-`update` value; the proxy's own `WCB_REMOTE_PENDING_LIMIT` can no longer be
-sent by a producer; a message of an unknown `type` is logged by the shell and
-the proxy, as the spec asks, and not only by the bundled transports; a byte
-order mark is rejected for `ArrayBuffer` payloads as it was for a `Buffer`.
-
-What the review accepted, and why, is in the README of the package under
-"What the package does on its own": every connected peer receives every
-property, the per-node `JsonValue` limits stay with the application, and a
-transport has to hand over plain data.
+| What to check | Why |
+|---|---|
+| JavaScript that still calls `invokeWithOptions(name, options, ...args)`. TypeScript reports it at compile time. | The options object is now read as the argument array, and the call rejects with `WC_BINDABLE_INVALID_JSON_VALUE` ("args is not an array"). Nothing is sent. |
+| Code that passes `preSyncBehavior: "eager"`. | The option is ignored, so the calls are no longer on the wire before the `sync` response. A call made before the response now waits for it, bounded by `syncTimeoutMs`, and counts against `maxPreSyncQueue`. Nothing reaches a producer whose `sync` response the proxy refuses. |
+| Code that passes `preSyncBehavior: "queue"`. | Remove the option. The behavior is unchanged. |
 
 ## Breaking: limits that were unlimited have a default
 
@@ -68,6 +60,57 @@ Each of them accepts `Infinity` for the old behavior. Kept as they were: the
 | Code that reads the message of a `WC_BINDABLE_INVALID_RETURN_VALUE` rejection to find the failing path. | The path is in the producer's log. |
 | A Core that compares a received value by identity with what a same-process transport handed over. | The shell hands the Core the validated copy. |
 | Log assertions and log processing. | Names and ids in messages are quoted as before, but cut to 64 characters and escaped; after 32 warnings caused by one peer on one transport, the rest are not logged. |
+
+## Breaking: the `sync` deadline has an error code of its own
+
+When the server does not answer the `sync` request within `syncTimeoutMs`,
+the calls made since the transport was attached now reject with
+`WC_BINDABLE_SYNC_TIMEOUT`; they rejected with `WC_BINDABLE_PROTOCOL_ERROR`,
+which stays the code of a `sync` response that arrived and was refused. The
+two call for different handling: a missing response may arrive on the next
+connection, so reconnect with a backoff; a refused one is refused again until
+the server or the client changes. Code that branches on
+`WC_BINDABLE_PROTOCOL_ERROR` to detect the timeout has to branch on the new
+code. See "The specification reviewed layer by layer" below.
+
+## Breaking: Node.js 22, and four peer ranges that start higher
+
+Every package declares `engines.node >=22`. Four adapters raise the lowest
+version of their framework to one their tests run on: `@wc-bindable/alpine`
+to `alpinejs >=3.11.0`, `@wc-bindable/preact` to `preact >=10.5.0`,
+`@wc-bindable/vue` to `vue >=3.2.13` and `@wc-bindable/mithril` to
+`mithril >=2.0.1`. The adapter did not work, or was never run, on the versions
+below. See "Supported environments are stated, and tested at both ends" below.
+
+## Security: `@wc-bindable/remote` reviewed against its threat model
+
+The package was reviewed as a whole against the threat model of
+SPEC-extensions.md, for a hostile consumer and for a hostile producer
+([#65](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/65)). Two of the findings let one peer end the process of the
+other side. **Upgrade if a `RemoteShellProxy` of yours faces peers you do not
+control.**
+
+| Finding | Who could do it | Fixed by |
+|---|---|---|
+| **One message ends the process.** A `set` or `cmd` whose `name` is an object that cannot be converted to a string (`{"toString":1}` is valid JSON) made the shell throw out of its message handler; a `return` or `throw` with such an `id` did the same to the proxy. Under a socket library that is an uncaught exception. | Any peer, through a transport that runs `JSON.parse` and does not check the shape. The bundled WebSocket transports dropped these frames first. | The handlers check a message before they format any part of it, read each field once, and catch what is left. |
+| **One frame after `dispose()` ends the process.** A transport's `dispose()` removed the only `error` listener it had put on the socket and left the socket open. On the `ws` library an `error` without a listener is an uncaught exception. | A peer that breaks the WebSocket framing after the application has disposed the shell and before the socket is closed, for example between `shell.dispose()` and the end of the closing handshake. | `dispose()` leaves a listener that does nothing. The socket is still the application's to close. |
+| The shell kept the `id` of every unanswered call, without a limit on their number or their length. | A peer that keeps a slow command busy. | `maxPendingCalls` (default 1 024): a call beyond it is answered at once with a `throw`, code `WCB_REMOTE_SHELL_PENDING_LIMIT`. An `id` longer than 256 characters is malformed. |
+| A peer-supplied `name` or `id` went into the log as it was: a megabyte line, a forged line after a newline, a terminal escape sequence. Each bad frame cost a warning with a stack trace, without a limit. | Any peer. | Peer-supplied strings are quoted, cut to 64 characters and escaped. Each transport lifetime gets 32 warnings caused by the peer, then one line that says the rest are not logged. |
+| A received value could be nested as deep as the validator's own stack allowed, which is thousands of levels. The application was then handed a value that `JSON.stringify` and `structuredClone` refuse. | Any peer. | `maxDepth` (256) applies to received values too. |
+| Nothing bounded the bytes waiting to be sent to a peer that does not read. Each `sync` request, 15 bytes, is answered with the whole state: against a Core that holds 100 KB, a thousand of them queue 100 MB. | A consumer that sends and does not read. | `maxBufferedBytes` (default 16 MiB) on both transports: past it, the transport reports a close and ends the connection. |
+| `maxFrameBytes` did not apply to a payload that was neither text nor bytes, such as the array the `ws` library delivers with `binaryType = "fragments"`. It was converted with `String()` and parsed. | A consumer, on a server configured that way. | Such a payload is refused. |
+| The reply for a return value that is not a `JsonValue` said where it failed, for example `return.user.createdAt is Date`: field and class names of a server-side object. | Any consumer that can call such a command. | The reply says that the value could not be sent. The path goes to the producer's log. |
+
+Smaller ones: a `sync` value and the `cause` of a `throw` are validated like an
+`update` value; the proxy's own `WCB_REMOTE_PENDING_LIMIT` can no longer be
+sent by a producer; a message of an unknown `type` is logged by the shell and
+the proxy, as the spec asks, and not only by the bundled transports; a byte
+order mark is rejected for `ArrayBuffer` payloads as it was for a `Buffer`.
+
+What the review accepted, and why, is in the README of the package under
+"What the package does on its own": every connected peer receives every
+property, the per-node `JsonValue` limits stay with the application, and a
+transport has to hand over plain data.
 
 ## Fixed: `@wc-bindable/angular` could not be used in an Angular application
 
@@ -174,24 +217,6 @@ has to be made on purpose.
 - The README says what every adapter does and where the adapters differ:
   which give state, which a call for every update, and where the bound
   element is. The differences are intended.
-
-## Breaking: the APIs announced for removal in 1.0 are removed
-
-Each of these was marked deprecated, or documented as going away in 1.0, in an
-earlier release ([#46](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/46)).
-
-| Removed | Package | Use instead |
-|---|---|---|
-| `SUPPORTED_PROTOCOL_VERSION` | `@wc-bindable/core` | `MIN_COMPATIBLE_VERSION`. It is the same value, `1`. |
-| `invokeWithOptions(name, options, ...args)` | `@wc-bindable/remote` | `invokeWithOptions(name, args, options)`: the wire arguments as one array, the options last. `invokeWithOptions("save", { timeoutMs: 0 }, 1, 2)` becomes `invokeWithOptions("save", [1, 2], { timeoutMs: 0 })`. |
-| The `preSyncBehavior` option of `createRemoteCoreProxy`, with its `"eager"` mode | `@wc-bindable/remote` | Nothing: remove the option. Calls made before the `sync` response are held and sent in caller order once it has been processed, which was the default. |
-| The `RemoteInvokeOptions` type | `@wc-bindable/remote` | `RemoteRequestOptions`. It is the same type. |
-
-| What to check | Why |
-|---|---|
-| JavaScript that still calls `invokeWithOptions(name, options, ...args)`. TypeScript reports it at compile time. | The options object is now read as the argument array, and the call rejects with `WC_BINDABLE_INVALID_JSON_VALUE` ("args is not an array"). Nothing is sent. |
-| Code that passes `preSyncBehavior: "eager"`. | The option is ignored, so the calls are no longer on the wire before the `sync` response. A call made before the response now waits for it, bounded by `syncTimeoutMs`, and counts against `maxPreSyncQueue`. Nothing reaches a producer whose `sync` response the proxy refuses. |
-| Code that passes `preSyncBehavior: "queue"`. | Remove the option. The behavior is unchanged. |
 
 ## Fixed: smaller defects of `@wc-bindable/remote`
 
@@ -442,6 +467,35 @@ revision does not define, are accepted). Vectors 7, 20, 23, 26, 31, 36, 44,
   throw in the deferred initial sync reaches the page as an uncaught error,
   not as an unhandled rejection, after the listener and the observer have
   been torn down. Both pass in Chromium, Firefox and WebKit.
+
+## Packages
+
+Every package now ships the LICENSE file: `@wc-bindable/alpine`,
+`@wc-bindable/composite`, `@wc-bindable/preact` and `@wc-bindable/remote` did
+not.
+
+| Package | Version |
+|---------|---------|
+| `@wc-bindable/core` | 0.13.0 |
+| `@wc-bindable/react` | 0.13.0 |
+| `@wc-bindable/vue` | 0.13.0 |
+| `@wc-bindable/angular` | 0.13.0 |
+| `@wc-bindable/svelte` | 0.13.0 |
+| `@wc-bindable/alpine` | 0.13.0 |
+| `@wc-bindable/lit` | 0.13.0 |
+| `@wc-bindable/marko` | 0.13.0 |
+| `@wc-bindable/mithril` | 0.13.0 |
+| `@wc-bindable/preact` | 0.13.0 |
+| `@wc-bindable/qwik` | 0.13.0 |
+| `@wc-bindable/riot` | 0.13.0 |
+| `@wc-bindable/solid` | 0.13.0 |
+| `@wc-bindable/stencil` | 0.13.0 |
+| `@wc-bindable/vanjs` | 0.13.0 |
+| `@wc-bindable/mobx` | 0.13.0 |
+| `@wc-bindable/rxjs` | 0.13.0 |
+| `@wc-bindable/signals` | 0.13.0 |
+| `@wc-bindable/composite` | 0.13.0 |
+| `@wc-bindable/remote` | 0.13.0 |
 
 ---
 

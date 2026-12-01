@@ -1,6 +1,6 @@
 {
   "name": "@wc-bindable/svelte",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "description": "Svelte adapter for wc-bindable protocol",
   "type": "module",
   "main": "dist/index.js",
@@ -22,7 +22,7 @@
     "prepublishOnly": "node ../../scripts/check-publish.mjs"
   },
   "dependencies": {
-    "@wc-bindable/core": "^0.12.1"
+    "@wc-bindable/core": "^0.13.0"
   },
   "peerDependencies": {
     "svelte": ">=4.0.0"
