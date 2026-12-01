@@ -632,12 +632,21 @@ function bindDeclared(
     }
   };
 
+  // Each descriptor is read once, at registration: the listener uses the
+  // name and getter read here, its removal the event name read here, and
+  // the initial sync walks the names read here. A declaration that changes
+  // while the binding is live is not observed by it, and cannot make the
+  // removal miss the listener the registration added.
+  const names: string[] = [];
   runOrCleanup(() => {
     for (const prop of properties) {
+      const name = prop.name;
+      const eventName = prop.event;
       const getter = prop.getter ?? DEFAULT_GETTER;
-      const handler = (event: Event) => onUpdate(prop.name, getter(event));
-      et.addEventListener(prop.event, handler);
-      cleanups.push(() => et.removeEventListener(prop.event, handler));
+      const handler = (event: Event) => onUpdate(name, getter(event));
+      et.addEventListener(eventName, handler);
+      cleanups.push(() => et.removeEventListener(eventName, handler));
+      names.push(name);
     }
   });
 
@@ -649,16 +658,16 @@ function bindDeclared(
   // listeners and any deferred-sync observer are torn down before the
   // error reaches the caller.
   const initialSync = () => {
-    for (const prop of properties) {
+    for (const name of names) {
       // Checked before every property: an onUpdate that unbinds ends the
       // sync, and nothing more is delivered to it.
       if (disposed || cancelled()) return;
       // Use `in` so that a property whose current value is `undefined` is
       // still observable on first sync — distinguishing "value is undefined"
       // from "property is not exposed on the target".
-      if (prop.name in et) {
-        const current = (et as unknown as Record<string, unknown>)[prop.name];
-        onUpdate(prop.name, current);
+      if (name in et) {
+        const current = (et as unknown as Record<string, unknown>)[name];
+        onUpdate(name, current);
       }
     }
   };
@@ -682,7 +691,7 @@ function bindDeclared(
   let deferral: { ObserverCtor: typeof MutationObserver; observed: Document } | undefined;
   if (
     deferUntilConnected &&
-    properties.length > 0 &&
+    names.length > 0 &&
     HTMLElementCtor !== undefined &&
     documentRef !== undefined &&
     MutationObserverCtor !== undefined

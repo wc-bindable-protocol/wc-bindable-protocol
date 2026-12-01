@@ -215,6 +215,32 @@ describe("bind(): an onUpdate that unbinds during a deferred initial sync", () =
   });
 });
 
+describe("bind(): a declaration changed while the binding is live", () => {
+  it("is not observed by it: the listener keeps the name it was registered with, and unbind() removes that listener", () => {
+    const declaration = { protocol: "wc-bindable", version: 1, properties: [{ name: "v", event: "t:v" }] };
+    class T extends EventTarget {
+      static wcBindable = declaration;
+      v = "current";
+    }
+    const target = new T();
+    const removed: string[] = [];
+    const realRemove = target.removeEventListener.bind(target) as AnyFn;
+    target.removeEventListener = ((type: string, ...rest: unknown[]) => { removed.push(type); realRemove(type, ...rest); }) as typeof target.removeEventListener;
+    const updates: Update[] = [];
+    const unbind = bind(target, (name, value) => updates.push([name, value]));
+
+    // The descriptor object itself changes, as a mutated declaration would.
+    declaration.properties[0].name = "w";
+    declaration.properties[0].event = "t:w";
+    target.dispatchEvent(new CustomEvent("t:v", { detail: "next" }));
+    unbind();
+    target.dispatchEvent(new CustomEvent("t:v", { detail: "after" }));
+
+    expect(updates).toEqual([["v", "current"], ["v", "next"]]);
+    expect(removed).toEqual(["t:v"]);
+  });
+});
+
 describe("bind(): a registry whose whenDefined() returns no promise", () => {
   it("bind() does not throw, and leaves no wait behind for a later bind to join", async () => {
     const tag = uniqueTag("t-no-promise");
