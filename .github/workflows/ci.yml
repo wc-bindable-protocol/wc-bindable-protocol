@@ -117,10 +117,18 @@ jobs:
 
   integration:
     name: Integration tests (real browser)
-    # Pinned: a Playwright version has browser builds for the Ubuntu versions
-    # of its time, and ubuntu-latest moves on. Move this forward together
-    # with the Playwright version.
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
+    # The three browsers and the system libraries they need come with the
+    # image. `playwright install --with-deps` fetched the libraries from the
+    # Ubuntu package mirror, and whenever that was slow the job ran into its
+    # time limit before a test had started.
+    #
+    # The tag is the Playwright version of the lockfile: move the two together.
+    # With another version the suites fail at once, saying which image they need.
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.2-resolute
+      # The user of the runner: the checkout belongs to it.
+      options: --user 1001
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -131,7 +139,6 @@ jobs:
       - run: npm ci --legacy-peer-deps
       # The suites load each package's built dist/ through an import map.
       - run: npm run build
-      - run: npx playwright install --with-deps chromium firefox webkit
       # Every workspace that defines test:integration: the Playwright suites
       # (core, remote, alpine, composite), marko's own config, and angular,
       # which installs Angular from the registry and builds an application
