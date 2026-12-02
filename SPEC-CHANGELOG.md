@@ -16,7 +16,7 @@ A change to a lifecycle table of SPEC-extensions.md also changes the formal mode
 
 ---
 
-## Unreleased
+## 0.13.0
 
 | Class | Change |
 |---|---|
