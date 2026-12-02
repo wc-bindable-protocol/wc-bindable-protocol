@@ -2,7 +2,7 @@
 
 This guide is for code that uses the `@wc-bindable/*` packages at a 0.x version and moves to 1.0. It says what to change, with an example before and after each change that needs code.
 
-**0.13.0 carries every breaking change of 1.0.** Upgrade to 0.13.0 first, work through this guide, and 1.0 then follows with no further breaking change. Every package has the same version, so upgrade them together.
+**0.13.0 carries every breaking change of 1.0.** Upgrade to 0.13.0 or 0.14.0 first, work through this guide, and 1.0 then follows with no further breaking change. Every package has the same version, so upgrade them together.
 
 **On 0.12.0?** Its packages on npm were published from the wrong source tree, and every one of them is deprecated. Move to 0.12.1, or straight to 0.13.0.
 
@@ -10,6 +10,7 @@ Which sections apply depends on where you start:
 
 | You are on | Read |
 |---|---|
+| 0.13.0 or 0.14.0 | Nothing: neither the release candidate nor 1.0 changes anything for you |
 | 0.12.1 | [Environments](#1-environments), then everything marked **0.13** |
 | 0.10.x or 0.11.x | Everything. The changes marked **0.12** came first |
 | 0.9 or older | Everything, and [§ 3.4](#34-peers-older-than-010-are-no-longer-supported-012): a client or server older than 0.10 no longer interoperates |
