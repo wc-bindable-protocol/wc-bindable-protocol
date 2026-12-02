@@ -1,3 +1,72 @@
+# v1.0.0-rc.1
+
+The first release candidate of 1.0. It is the code of 0.14.0: no package changes
+its code or its public API. It is published under the dist-tag `next`, so a plain
+`npm install` keeps getting 0.14.0.
+
+```bash
+npm install @wc-bindable/core@next @wc-bindable/react@next
+```
+
+Install every `@wc-bindable/*` package of an application from `next`. A package
+of the candidate depends on the candidate's `@wc-bindable/core`, and npm puts it
+next to a 0.14 one instead of replacing it.
+
+**Coming from 0.13 or 0.14:** nothing has to change. **Coming from 0.12 or
+earlier:** 0.13.0 carries the breaking changes of 1.0, and
+[MIGRATION.md](MIGRATION.md) says what to change.
+
+## What the candidate is for
+
+1.0.0 is this code, if a real project uses it for four weeks and needs no change
+that breaks something. A fix that breaks nothing is the next candidate, and the
+four weeks go on. A fix that breaks something is the next candidate too, and they
+start again.
+
+From 1.0.0 on, these change incompatibly only in a new major version:
+
+- the public API and the behavior of every package that the README's Stability
+  column calls *Stable*. The API is the one the reports in [api/](api/) record;
+- the stable parts of the specification:
+  [SPEC-extensions.md § Stability at 1.0](SPEC-extensions.md#stability-at-10)
+  lists them, and [SPEC.md § Versioning](SPEC.md#versioning) is the promise;
+- the wire format, which peers from 0.10 on speak.
+
+If one of them has to change, now is the time to say so: open an issue.
+
+Two parts are experimental and not covered by the promise: the Qwik 2 entry point
+`@wc-bindable/qwik/v2`, and tier T3 of the composition profile, which has no
+implementation.
+
+## Packages
+
+No package changes its code since 0.14.0.
+
+| Package | Version |
+|---------|---------|
+| `@wc-bindable/core` | 1.0.0-rc.1 |
+| `@wc-bindable/react` | 1.0.0-rc.1 |
+| `@wc-bindable/vue` | 1.0.0-rc.1 |
+| `@wc-bindable/angular` | 1.0.0-rc.1 |
+| `@wc-bindable/svelte` | 1.0.0-rc.1 |
+| `@wc-bindable/alpine` | 1.0.0-rc.1 |
+| `@wc-bindable/lit` | 1.0.0-rc.1 |
+| `@wc-bindable/marko` | 1.0.0-rc.1 |
+| `@wc-bindable/mithril` | 1.0.0-rc.1 |
+| `@wc-bindable/preact` | 1.0.0-rc.1 |
+| `@wc-bindable/qwik` | 1.0.0-rc.1 |
+| `@wc-bindable/riot` | 1.0.0-rc.1 |
+| `@wc-bindable/solid` | 1.0.0-rc.1 |
+| `@wc-bindable/stencil` | 1.0.0-rc.1 |
+| `@wc-bindable/vanjs` | 1.0.0-rc.1 |
+| `@wc-bindable/mobx` | 1.0.0-rc.1 |
+| `@wc-bindable/rxjs` | 1.0.0-rc.1 |
+| `@wc-bindable/signals` | 1.0.0-rc.1 |
+| `@wc-bindable/composite` | 1.0.0-rc.1 |
+| `@wc-bindable/remote` | 1.0.0-rc.1 |
+
+---
+
 # v0.14.0
 
 Pre-1.0 minor release with no breaking change, which 1.0 asks for before its
