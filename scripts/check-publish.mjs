@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Run by every package's `prepublishOnly`. It refuses to publish unless the
- * checkout is exactly the release:
+ * checkout is exactly the release, and the release goes to the dist-tag meant
+ * for it:
  *
  *   1. HEAD is the commit that the tag `v<version>` points to, where <version>
  *      is the version in the package's own package.json;
@@ -9,12 +10,18 @@
  *      untracked file outside .gitignore;
  *   3. the last root `npm run build` ran at that same commit, on a clean tree
  *      (`.build-stamp.json`, which scripts/stamp-build.mjs writes at the end
- *      of the root build).
+ *      of the root build);
+ *   4. a prerelease (`1.0.0-rc.1`) is published with `--tag next`, and a
+ *      release is not.
  *
  * What a package publishes is `dist/`, which is not in the repository, and
  * the package.json and README on disk. `npm publish` takes whatever is
  * there. 0.12.0 went out that way from a checkout that was on an unreleased
  * branch, with `dist/` built from yet another one.
+ *
+ * The dist-tag `latest` is what a plain `npm install` gets. npm 10 puts a
+ * prerelease there when it is given no tag; npm 11 refuses that, and still
+ * accepts `--tag latest`.
  *
  * Running `npm publish --ignore-scripts` skips this check. Do not.
  */
@@ -28,8 +35,14 @@ const git = (...args) => {
   return { ok: result.status === 0, out: (result.stdout ?? "").trimEnd() };
 };
 
+/** The dist-tag of prereleases. scripts/check-release.mjs names it too. */
+const PRERELEASE_TAG = "next";
+
 const manifest = JSON.parse(readFileSync("package.json", "utf8"));
 const tag = `v${manifest.version}`;
+const prerelease = /^\d+\.\d+\.\d+-/.test(manifest.version);
+// npm hands a setting to a script as `npm_config_*` when it is not the default, which for the tag is "latest".
+const distTag = process.env.npm_config_tag ?? "latest";
 const problems = [];
 
 const top = git("rev-parse", "--show-toplevel");
@@ -69,8 +82,14 @@ if (!existsSync(stampPath)) {
   }
 }
 
+if (prerelease && distTag !== PRERELEASE_TAG) {
+  problems.push(`${manifest.version} is a prerelease and would go to the dist-tag "${distTag}". Publish it with \`--tag ${PRERELEASE_TAG}\`.`);
+} else if (!prerelease && distTag === PRERELEASE_TAG) {
+  problems.push(`${manifest.version} is a release and would go to the dist-tag "${distTag}", where a plain \`npm install\` does not look. Publish it without \`--tag\`.`);
+}
+
 if (problems.length > 0) {
   console.error(`${manifest.name}@${manifest.version} is not published:\n${problems.map((text) => `  - ${text}`).join("\n")}`);
   process.exit(1);
 }
-console.log(`${manifest.name}@${manifest.version}: the checkout is ${tag}, clean, and built at that commit.`);
+console.log(`${manifest.name}@${manifest.version}: the checkout is ${tag}, clean, and built at that commit. It goes to the dist-tag "${distTag}".`);
