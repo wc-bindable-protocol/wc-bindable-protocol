@@ -16,6 +16,10 @@ A change to a lifecycle table of SPEC-extensions.md also changes the formal mode
 
 ---
 
+## 0.14.0
+
+No change to the normative documents.
+
 ## 0.13.0
 
 | Class | Change |
