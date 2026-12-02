@@ -1,7 +1,21 @@
 import { describe, it, expect, vi } from "vitest";
+import * as solid from "solid-js";
 import { createRoot } from "solid-js";
-import { wcBindable, createWcBindable } from "../src/index.js";
+import { wcBindable, wcBindableRef, createWcBindable } from "../src/index.js";
 import type { WcBindableDeclaration } from "@wc-bindable/core";
+
+// These tests run with the Solid of the lockfile, with the lowest one the
+// package supports, and with Solid 2 (scripts/test-peer-minimum.mjs). The two
+// majors differ in what they allow inside a `ref` and in when a write shows.
+
+const runRefCallback = (solid as unknown as { runRefCallback?: (fn: () => void) => void }).runRefCallback;
+const isSolid2 = runRefCallback !== undefined;
+
+/** Calls `fn` the way Solid calls a `ref`: Solid 2 does it under a guard that refuses `onCleanup`. */
+const inRef = (fn: () => void) => (runRefCallback ? runRefCallback(fn) : fn());
+
+/** Solid 2 shows a write once it has flushed its batch, in a microtask; Solid 1 shows it at once. */
+const flushed = () => new Promise<void>((resolve) => setTimeout(resolve));
 
 const TAG = "solid-test-input";
 
@@ -20,6 +34,11 @@ if (!customElements.get(TAG)) {
   customElements.define(TAG, SolidTestInput);
 }
 
+const emitValue = (el: Element, detail: unknown) =>
+  el.dispatchEvent(new CustomEvent("solid-test-input:value-changed", { detail }));
+const emitChecked = (el: Element, detail: unknown) =>
+  el.dispatchEvent(new CustomEvent("solid-test-input:checked-changed", { detail }));
+
 describe("wcBindable directive", () => {
   it("calls onUpdate when a bindable event is dispatched", () => {
     createRoot((dispose) => {
@@ -28,7 +47,7 @@ describe("wcBindable directive", () => {
 
       wcBindable(el, () => onUpdate);
 
-      el.dispatchEvent(new CustomEvent("solid-test-input:value-changed", { detail: "hello" }));
+      emitValue(el, "hello");
       expect(onUpdate).toHaveBeenCalledWith("value", "hello");
 
       dispose();
@@ -42,14 +61,14 @@ describe("wcBindable directive", () => {
     createRoot((dispose) => {
       wcBindable(el, () => onUpdate);
 
-      el.dispatchEvent(new CustomEvent("solid-test-input:value-changed", { detail: "before" }));
+      emitValue(el, "before");
       expect(onUpdate).toHaveBeenCalledWith("value", "before");
 
       dispose();
     });
 
     onUpdate.mockClear();
-    el.dispatchEvent(new CustomEvent("solid-test-input:value-changed", { detail: "after" }));
+    emitValue(el, "after");
     expect(onUpdate).not.toHaveBeenCalled();
   });
 
@@ -65,43 +84,235 @@ describe("wcBindable directive", () => {
       dispose();
     });
   });
+
+  it.runIf(isSolid2)("leaves nothing bound where Solid 2 refuses the cleanup", () => {
+    const el = document.createElement(TAG);
+    const onUpdate = vi.fn();
+
+    const dispose = createRoot((d) => {
+      expect(() => inRef(() => wcBindable(el, () => onUpdate))).toThrow(/onCleanup/);
+      return d;
+    });
+
+    emitValue(el, "hello");
+    expect(onUpdate).not.toHaveBeenCalled();
+    dispose();
+  });
+});
+
+describe("wcBindableRef", () => {
+  it("calls onUpdate for the initial value and for every event", () => {
+    const el = Object.assign(document.createElement(TAG), { value: "initial" });
+    const onUpdate = vi.fn();
+
+    const dispose = createRoot((d) => {
+      const ref = wcBindableRef(onUpdate);
+      inRef(() => ref(el));
+      return d;
+    });
+
+    expect(onUpdate.mock.calls).toEqual([["value", "initial"]]);
+    emitValue(el, "a");
+    emitValue(el, "a");
+    expect(onUpdate.mock.calls.slice(1)).toEqual([["value", "a"], ["value", "a"]]);
+    dispose();
+  });
+
+  it("ends the binding with the owner it was made under", () => {
+    const el = document.createElement(TAG);
+    const onUpdate = vi.fn();
+
+    const dispose = createRoot((d) => {
+      const ref = wcBindableRef(onUpdate);
+      inRef(() => ref(el));
+      return d;
+    });
+    dispose();
+
+    emitValue(el, "after");
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  it("unbinds the first element when it is given another", () => {
+    const first = document.createElement(TAG);
+    const second = document.createElement(TAG);
+    const onUpdate = vi.fn();
+
+    const dispose = createRoot((d) => {
+      const ref = wcBindableRef(onUpdate);
+      inRef(() => ref(first));
+      inRef(() => ref(second));
+      return d;
+    });
+
+    emitValue(first, "first");
+    emitValue(second, "second");
+    expect(onUpdate.mock.calls).toEqual([["value", "second"]]);
+    dispose();
+  });
+
+  it("is a no-op for non-bindable elements", () => {
+    const onUpdate = vi.fn();
+    const dispose = createRoot((d) => {
+      const ref = wcBindableRef(onUpdate);
+      inRef(() => ref(document.createElement("div")));
+      return d;
+    });
+    expect(onUpdate).not.toHaveBeenCalled();
+    dispose();
+  });
 });
 
 describe("createWcBindable", () => {
-  it("returns a signal and directive that track property values", () => {
-    createRoot((dispose) => {
-      const el = document.createElement(TAG);
-      const [values, directive] = createWcBindable();
-
-      directive(el);
-
-      el.dispatchEvent(new CustomEvent("solid-test-input:value-changed", { detail: "hello" }));
-      expect(values().value).toBe("hello");
-
-      el.dispatchEvent(new CustomEvent("solid-test-input:checked-changed", { detail: true }));
-      expect(values().checked).toBe(true);
-
-      dispose();
+  /** Creates one under a root of its own, as a component does. */
+  function create(initialValues?: Record<string, unknown>) {
+    return createRoot((dispose) => {
+      const [values, directive] = createWcBindable(initialValues);
+      return { values, directive, dispose };
     });
+  }
+
+  it("returns a signal and directive that track property values", async () => {
+    const el = document.createElement(TAG);
+    const { values, directive, dispose } = create();
+
+    inRef(() => directive(el));
+
+    emitValue(el, "hello");
+    await flushed();
+    expect(values().value).toBe("hello");
+
+    emitChecked(el, true);
+    await flushed();
+    expect(values()).toEqual({ value: "hello", checked: true });
+
+    dispose();
   });
 
-  it("stops listening after dispose", () => {
+  it("keeps every property of a burst", async () => {
     const el = document.createElement(TAG);
-    let values: () => Record<string, unknown>;
+    const { values, directive, dispose } = create();
 
-    createRoot((dispose) => {
+    inRef(() => directive(el));
+    emitValue(el, "a");
+    emitChecked(el, true);
+    emitValue(el, "b");
+    await flushed();
+
+    expect(values()).toEqual({ value: "b", checked: true });
+    dispose();
+  });
+
+  it("stops listening after dispose", async () => {
+    const el = document.createElement(TAG);
+    const { values, directive, dispose } = create();
+    inRef(() => directive(el));
+
+    emitValue(el, "before");
+    await flushed();
+    expect(values().value).toBe("before");
+
+    dispose();
+    emitValue(el, "after");
+    await flushed();
+    expect(values().value).toBe("before");
+  });
+
+  it("stops listening after dispose when the ref runs while the component does", async () => {
+    const el = document.createElement(TAG);
+    const { values, dispose } = createRoot((d) => {
       const [v, directive] = createWcBindable();
-      values = v;
-      directive(el);
-
-      el.dispatchEvent(new CustomEvent("solid-test-input:value-changed", { detail: "before" }));
-      expect(values().value).toBe("before");
-
-      dispose();
+      inRef(() => directive(el));
+      return { values: v, dispose: d };
     });
 
-    el.dispatchEvent(new CustomEvent("solid-test-input:value-changed", { detail: "after" }));
-    expect(values!().value).toBe("before");
+    emitValue(el, "before");
+    await flushed();
+    expect(values().value).toBe("before");
+
+    dispose();
+    emitValue(el, "after");
+    await flushed();
+    expect(values().value).toBe("before");
+  });
+
+  it("takes an event that is dispatched while a component runs", async () => {
+    const el = document.createElement(TAG);
+    const { values, dispose } = createRoot((d) => {
+      const [v, directive] = createWcBindable();
+      inRef(() => directive(el));
+      // Solid 2 refuses a write made here, unless the signal allows it.
+      emitValue(el, "from the component");
+      return { values: v, dispose: d };
+    });
+
+    await flushed();
+    expect(values().value).toBe("from the component");
+    dispose();
+  });
+
+  it.skipIf(isSolid2)("ends the binding with the branch that renders the element (Solid 1)", () => {
+    const el = document.createElement(TAG);
+    const { values, directive, dispose } = create();
+    const disposeBranch = createRoot((d) => {
+      directive(el);
+      return d;
+    });
+
+    emitValue(el, "before");
+    disposeBranch();
+    emitValue(el, "after");
+
+    expect(values().value).toBe("before");
+    dispose();
+  });
+
+  it.runIf(isSolid2)("ends the binding with the component, not with the branch (Solid 2)", async () => {
+    const el = document.createElement(TAG);
+    const { values, directive, dispose } = create();
+    const disposeBranch = createRoot((d) => {
+      inRef(() => directive(el));
+      return d;
+    });
+
+    disposeBranch();
+    emitValue(el, "still bound");
+    await flushed();
+    expect(values().value).toBe("still bound");
+
+    dispose();
+    emitValue(el, "after");
+    await flushed();
+    expect(values().value).toBe("still bound");
+  });
+
+  it("binds one element at a time when the directive is called without an owner", async () => {
+    const first = document.createElement(TAG);
+    const second = document.createElement(TAG);
+    const { values, directive, dispose } = create();
+
+    directive(first);
+    directive(second);
+    emitValue(first, "first");
+    emitChecked(second, true);
+    await flushed();
+    expect(values()).toEqual({ checked: true });
+
+    dispose();
+    emitChecked(second, false);
+    await flushed();
+    expect(values()).toEqual({ checked: true });
+  });
+
+  it("can be created without an owner", async () => {
+    const el = document.createElement(TAG);
+    const [values, directive] = createWcBindable({ value: "initial" });
+
+    directive(el);
+    emitValue(el, "hello");
+    await flushed();
+
+    expect(values().value).toBe("hello");
   });
 });
 
@@ -151,14 +362,36 @@ describe("late definition", () => {
     expect(onUpdate).not.toHaveBeenCalledWith("value", "gone");
   });
 
+  it("wcBindableRef() binds an element defined after the ref ran", async () => {
+    const tag = "solid-late-ref";
+    const el = document.createElement(tag);
+    const onUpdate = vi.fn();
+
+    const dispose = createRoot((d) => {
+      const ref = wcBindableRef(onUpdate);
+      inRef(() => ref(el));
+      return d;
+    });
+
+    defineLate(tag, "at-definition", el);
+    await customElements.whenDefined(tag);
+    await Promise.resolve();
+
+    expect(onUpdate.mock.calls).toEqual([["value", "at-definition"]]);
+    dispose();
+  });
+
   it("honours syncOn: \"call\" as an opt-out", async () => {
     const tag = "solid-late-optout";
     const el = document.createElement(tag);
     const onUpdate = vi.fn();
+    const onRefUpdate = vi.fn();
 
-    createRoot((dispose) => {
+    const dispose = createRoot((d) => {
       wcBindable(el, () => onUpdate, { syncOn: "call" });
-      dispose;
+      const ref = wcBindableRef(onRefUpdate, { syncOn: "call" });
+      inRef(() => ref(el));
+      return d;
     });
 
     defineLate(tag, "ignored", el);
@@ -167,24 +400,25 @@ describe("late definition", () => {
 
     el.dispatchEvent(new CustomEvent(`${tag}:value-changed`, { detail: "after" }));
     expect(onUpdate).not.toHaveBeenCalled();
+    expect(onRefUpdate).not.toHaveBeenCalled();
+    dispose();
   });
 
   it("createWcBindable() forwards the deferral to its directive", async () => {
     const tag = "solid-late-create";
     const el = document.createElement(tag);
-    let values!: () => Record<string, unknown>;
 
-    createRoot((dispose) => {
+    const { values, dispose } = createRoot((d) => {
       const [v, directive] = createWcBindable<{ value: string }>({ value: "" });
-      values = v as unknown as () => Record<string, unknown>;
-      directive(el);
-      dispose;
+      inRef(() => directive(el));
+      return { values: v, dispose: d };
     });
 
     defineLate(tag, "at-definition", el);
     await customElements.whenDefined(tag);
-    await Promise.resolve();
+    await flushed();
 
     expect(values().value).toBe("at-definition");
+    dispose();
   });
 });

@@ -6,7 +6,7 @@
 // locally. Each `expectTypeOf` is a compile-time assertion.
 import { describe, expectTypeOf, it } from "vitest";
 import type { Accessor } from "solid-js";
-import { createWcBindable, wcBindable, type WcBindableDirective, type WcBindableOptions } from "../src/index.js";
+import { createWcBindable, wcBindable, wcBindableRef, type WcBindableDirective, type WcBindableOptions } from "../src/index.js";
 
 interface Values {
   value: string;
@@ -25,6 +25,12 @@ describe("types of @wc-bindable/solid", () => {
     expectTypeOf(wcBindable).toEqualTypeOf<WcBindableDirective>();
     expectTypeOf<WcBindableDirective>().toEqualTypeOf<
       (el: HTMLElement, accessor: Accessor<(name: string, value: unknown) => void>, options?: WcBindableOptions) => void
+    >();
+  });
+
+  it("wcBindableRef takes the callback and options, and returns a ref function", () => {
+    expectTypeOf(wcBindableRef).toEqualTypeOf<
+      (onUpdate: (name: string, value: unknown) => void, options?: WcBindableOptions) => (el: HTMLElement) => void
     >();
   });
 });

@@ -33,3 +33,9 @@ export declare function createWcBindable<V extends object = Record<string, unkno
 ```ts
 export declare const wcBindable: WcBindableDirective;
 ```
+
+### `wcBindableRef`
+
+```ts
+export declare function wcBindableRef(onUpdate: (name: string, value: unknown) => void, options?: WcBindableOptions): (el: HTMLElement) => void;
+```

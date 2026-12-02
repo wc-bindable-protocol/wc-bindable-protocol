@@ -1,5 +1,5 @@
 {
-  "//": "The lowest version of each framework that an adapter supports, and what to install to test it. scripts/test-peer-minimum.mjs installs each set and runs the adapter's unit tests; with --check it compares each package's peer range with `minimum`. The lower bound of a peer range is what is tested here; raise both together.",
+  "//": "The lowest version of each framework that an adapter supports, and what to install to test it. `newer` is a major version that is out and newer than the one in the lockfile; `suite` is where it runs in a browser. scripts/test-peer-minimum.mjs installs each set and runs the adapter's unit tests; with --check it compares each package's peer range with `minimum`, and with --check-registry it looks for a major that nothing here tests. The lower bound of a peer range is what is tested here; raise both together.",
   "alpine": {
     "peer": "alpinejs",
     "minimum": "3.11.0",
@@ -17,7 +17,20 @@
       "@angular/platform-browser-dynamic@17.0.0",
       "zone.js@0.14.2"
     ],
-    "note": "The integration suite of the package builds a real application at this version as well."
+    "newer": {
+      "version": "22.3.2",
+      "install": [
+        "@angular/core@22.3.2",
+        "@angular/common@22.3.2",
+        "@angular/compiler@22.3.2",
+        "@angular/platform-browser@22.3.2",
+        "@angular/platform-browser-dynamic@22.3.2"
+      ],
+      "suite": "packages/angular/tests/integration",
+      "typescript": "6.0.3",
+      "node": "^22.22.3 || ^24.15.0 || >=26.0.0"
+    },
+    "note": "The integration suite of the package builds a real application at both versions as well."
   },
   "composite": {
     "peer": "lit",
@@ -33,7 +46,13 @@
   "marko": {
     "peer": "marko",
     "minimum": "5.0.0",
-    "install": ["marko@5.0.0"]
+    "install": ["marko@5.0.0"],
+    "newer": {
+      "version": "6.5.4",
+      "install": ["marko@6.5.4"],
+      "suite": "integration/majors"
+    },
+    "note": "The unit tests do not import marko: the adapter does not either. The browser suites do."
   },
   "mithril": {
     "peer": "mithril",
@@ -44,12 +63,22 @@
   "mobx": {
     "peer": "mobx",
     "minimum": "6.0.0",
-    "install": ["mobx@6.0.0"]
+    "install": ["mobx@6.0.0"],
+    "newer": {
+      "version": "7.1.8",
+      "install": ["mobx@7.1.8"],
+      "suite": "integration/majors"
+    }
   },
   "preact": {
     "peer": "preact",
     "minimum": "10.5.0",
     "install": ["preact@10.5.0"],
+    "newer": {
+      "version": "11.2.0",
+      "install": ["preact@11.2.0"],
+      "suite": "integration/majors"
+    },
     "note": "The tests fail on 10.4.0 and pass on 10.5.0. On 10.0.0 Node cannot resolve preact/hooks as an ES module."
   },
   "qwik": {
@@ -81,7 +110,12 @@
   "solid": {
     "peer": "solid-js",
     "minimum": "1.0.0",
-    "install": ["solid-js@1.0.0"]
+    "install": ["solid-js@1.0.0"],
+    "newer": {
+      "version": "2.0.4",
+      "install": ["solid-js@2.0.4"],
+      "suite": "integration/majors"
+    }
   },
   "stencil": {
     "peer": "@stencil/core",

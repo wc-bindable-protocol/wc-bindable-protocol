@@ -1,0 +1,15 @@
+import { wcBindable } from "@wc-bindable/marko";
+
+static const TAG = "my-late";
+
+<let/state={ value: "" }/>
+<${TAG}/inputEl id="target"/>
+<lifecycle
+  onMount() {
+    this.unbind = wcBindable(inputEl(), (name, value) => {
+      state = { ...state, [name]: value };
+    });
+  }
+  onDestroy() { this.unbind?.(); }
+/>
+<output id="out">${state.value}</output>
