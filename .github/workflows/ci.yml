@@ -92,10 +92,25 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --legacy-peer-deps
-      # The lockfile installs the newest version of each framework, which is
-      # what the unit job tests. This installs the oldest version each peer
-      # range admits, one framework at a time, and runs that adapter's tests.
+      # The unit job tests the version of each framework that is in the
+      # lockfile. This installs the oldest version each peer range admits,
+      # one framework at a time, and runs that adapter's tests.
       - run: node scripts/test-peer-minimum.mjs
+
+  newer-majors:
+    name: Newer framework majors
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --legacy-peer-deps
+      # The same for the majors that are out and newer than the lockfile's.
+      # The integration job runs them in a browser.
+      - run: node scripts/test-peer-minimum.mjs --newer
 
   integration:
     name: Integration tests (real browser)
@@ -122,6 +137,10 @@ jobs:
       # Every other framework adapter on an element that is defined after the
       # adapter has mounted, served by the examples' development server.
       - run: npm run test:adapters
+      # The adapters of the frameworks that have a major newer than the
+      # lockfile's, from a lockfile of their own. Angular's newer major is in
+      # the Angular suite above.
+      - run: npm run test:majors
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
         with:

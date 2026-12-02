@@ -22,6 +22,7 @@ Three rules that hold throughout:
 3. CI is green on `main`.
 4. Target version — if the user did not say one, read the top of [RELEASE_NOTES.md](../../../RELEASE_NOTES.md) and ask which bump (patch / minor / major). Establish `<NEW>` (e.g. `0.12.0`) and `<PREV>` (e.g. `0.11.0`). For a release candidate (`1.0.0-rc.1`), read § Release candidates first: it says what differs in the steps below.
 5. `git tag --list "v<NEW>"` and `git ls-remote --tags origin "v<NEW>"` are both empty. If not, stop: see Failure recovery.
+6. `node scripts/test-peer-minimum.mjs --check-registry` passes: no framework has a major that is out and that nothing here tests. The peer ranges have no upper bound, so the release would claim it. At 0.13.0 five majors were out untested, and with one of them, Solid 2, the adapter did not work. If it fails, test the major first: add it under `newer` in [peer-minimums.json](../../../peer-minimums.json), and run `--newer` and the browser suite. An adapter that does not work with it is a defect to fix before the release. The alternative, an upper bound on the range, is the user's decision: after 1.0 it is a breaking change.
 
 ## 1. Bump versions in lockstep
 
@@ -78,6 +79,8 @@ npm test
 npm run build
 node scripts/check-conformance.mjs
 npm run test:integration --workspaces --if-present
+npm run test:adapters
+npm run test:majors
 ```
 
 All must pass. The integration suites need the build first.

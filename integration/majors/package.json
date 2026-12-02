@@ -1,0 +1,16 @@
+{
+  "name": "wc-bindable-integration-majors",
+  "private": true,
+  "type": "module",
+  "description": "The adapters with a major version of their framework that is newer than the lockfile's. Not a workspace: see server.ts.",
+  "dependencies": {
+    "@marko/vite": "6.1.15",
+    "@solidjs/vite-plugin": "3.0.1",
+    "@solidjs/web": "2.0.4",
+    "marko": "6.5.4",
+    "mobx": "7.1.8",
+    "preact": "11.2.0",
+    "solid-js": "2.0.4",
+    "vite": "8.4.1"
+  }
+}
