@@ -167,7 +167,7 @@ describe("useWcBindable onUpdate", () => {
     expect(el.getAttribute("data-message")).toBe("nobody again");
   });
 
-  it("stops after unmount", () => {
+  it("stops after unmount", async () => {
     const callback = vi.fn();
 
     function App() {
@@ -177,7 +177,8 @@ describe("useWcBindable onUpdate", () => {
 
     const { container, unmount } = render(h(App, null));
     const el = container.querySelector(TAG)!;
-    unmount();
+    // Preact 11 runs the cleanup of an effect after the unmount, not in it: `act` waits for it.
+    await act(() => { unmount(); });
     callback.mockClear();
 
     emit(el, "late");

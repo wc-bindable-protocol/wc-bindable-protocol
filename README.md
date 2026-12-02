@@ -180,7 +180,7 @@ Every package below is published on npm at the same lockstep version, and each h
 | [@wc-bindable/preact](packages/preact/) | Preact hook — `useWcBindable()` | Stable |
 | [@wc-bindable/qwik](packages/qwik/) | Qwik composable — `useWcBindable()` (Qwik 1.x; Qwik 2.x via `/v2`, experimental) | Stable; the `/v2` entry point is experimental |
 | [@wc-bindable/riot](packages/riot/) | Riot.js helper — `wcBindable()` / `createWcBindable()` | Stable |
-| [@wc-bindable/solid](packages/solid/) | SolidJS primitive — `createWcBindable()` / `use:wcBindable` | Stable |
+| [@wc-bindable/solid](packages/solid/) | SolidJS primitive — `createWcBindable()` / `wcBindableRef()` / `use:wcBindable` | Stable |
 | [@wc-bindable/stencil](packages/stencil/) | Stencil controller — `WcBindableController` | Stable |
 | [@wc-bindable/vanjs](packages/vanjs/) | VanJS helper — `wcBindable()` / `createWcBindable()` | Stable |
 | [@wc-bindable/mobx](packages/mobx/) | MobX helper — `wcBindable()` / `createWcBindable()` | Stable |
@@ -198,32 +198,32 @@ What the packages are released for, and what CI runs to keep it true.
 | Node.js | 22 and later (`engines`) | 22, 24 and 26: the unit tests and the build |
 | Browsers | Any browser with ES2020 and custom elements | Current Chromium, Firefox and WebKit: the browser suites of `core`, `remote`, `composite`, `alpine`, and every other adapter on an element defined after it has mounted |
 | TypeScript | 5.0 and later | 5.0.4 and 7.0.2: a consumer of the published types of `core`, `remote` and `composite`. The packages are built with 5.9. An adapter's types also need what its framework's types need |
-| Frameworks | From the version in the table below | The lowest version, with each adapter's unit tests, and the newest one, with everything |
+| Frameworks | From the version in the table below | The lowest version, with each adapter's unit tests; the version in the lockfile, with everything; and a major that is newer than the lockfile's, with the unit tests and in a browser |
 
 <!-- supported-frameworks:start -->
 | Package | Framework | Lowest supported | Newest tested |
 |---|---|---|---|
 | `@wc-bindable/alpine` | `alpinejs` | 3.11.0 | 3.15.8 |
-| `@wc-bindable/angular` | `@angular/core` | 17.0.0 | 21.2.1 |
+| `@wc-bindable/angular` | `@angular/core` | 17.0.0 | 22.3.2 |
 | `@wc-bindable/composite` | `lit` | 2.0.0 | 3.3.2 |
 | `@wc-bindable/lit` | `lit` | 2.0.0 | 3.3.2 |
-| `@wc-bindable/marko` | `marko` | 5.0.0 | 5.38.39 |
+| `@wc-bindable/marko` | `marko` | 5.0.0 | 6.5.4 |
 | `@wc-bindable/mithril` | `mithril` | 2.0.1 | 2.3.8 |
-| `@wc-bindable/mobx` | `mobx` | 6.0.0 | 6.15.3 |
-| `@wc-bindable/preact` | `preact` | 10.5.0 | 10.29.0 |
+| `@wc-bindable/mobx` | `mobx` | 6.0.0 | 7.1.8 |
+| `@wc-bindable/preact` | `preact` | 10.5.0 | 11.2.0 |
 | `@wc-bindable/qwik` | `@builder.io/qwik` | 1.0.0 | 1.19.2 |
 | `@wc-bindable/react` | `react` | 18.0.0 | 19.2.4 |
 | `@wc-bindable/riot` | `riot` | 9.0.0 | 10.1.4 |
 | `@wc-bindable/rxjs` | `rxjs` | 7.0.0 | 7.8.2 |
 | `@wc-bindable/signals` | `signal-polyfill` | 0.2.0 | 0.2.2 |
-| `@wc-bindable/solid` | `solid-js` | 1.0.0 | 1.9.11 |
+| `@wc-bindable/solid` | `solid-js` | 1.0.0 | 2.0.4 |
 | `@wc-bindable/stencil` | `@stencil/core` | 3.0.0 | 4.43.4 |
 | `@wc-bindable/svelte` | `svelte` | 4.0.0 | 5.53.7 |
 | `@wc-bindable/vanjs` | `vanjs-core` | 1.5.0 | 1.6.0 |
 | `@wc-bindable/vue` | `vue` | 3.2.13 | 3.5.29 |
 <!-- supported-frameworks:end -->
 
-A peer range has no upper bound. A new major version of a framework is expected to work; it is added to the table once it is in the lockfile and tested. The Angular adapter is also built into a real application at both ends of its range. `@wc-bindable/qwik/v2` (experimental) pins one beta of `@qwik.dev/core` and is not in the table.
+A peer range has no upper bound. A new major version of a framework is expected to work. It is added to the table once it is tested, and no release is made while one is out that is not. The Angular adapter is also built into a real application at both ends of its range. `@wc-bindable/qwik/v2` (experimental) pins one beta of `@qwik.dev/core` and is not in the table.
 
 The packages run in a browser, and `engines` is about the Node.js they are tested and built on, which is also where `@wc-bindable/remote` runs a server.
 
@@ -279,7 +279,7 @@ Every other adapter follows the same pattern (`useWcBindable` / `createWcBindabl
 | [@wc-bindable/angular](packages/angular/README.md) | `wcBindable` directive emitting `(wcBindableChange)` |
 | [@wc-bindable/svelte](packages/svelte/README.md) | `use:wcBindable={{ onUpdate }}` action |
 | [@wc-bindable/preact](packages/preact/README.md) | `useWcBindable()` hook (React-shaped) |
-| [@wc-bindable/solid](packages/solid/README.md) | `createWcBindable()` returning `[values, directive]` |
+| [@wc-bindable/solid](packages/solid/README.md) | `createWcBindable()` returning `[values, directive]`, for Solid 1 and 2 |
 | [@wc-bindable/lit](packages/lit/README.md) | `WcBindableController` (Lit ReactiveController) |
 | [@wc-bindable/stencil](packages/stencil/README.md) | `WcBindableController` (Stencil controller) |
 | [@wc-bindable/alpine](packages/alpine/README.md) | `x-wc-bindable` directive (Alpine plugin) |
@@ -307,7 +307,7 @@ What the idiom is differs, on purpose. An adapter is a few dozen lines that fit 
 | React, Preact | `values`, second item of `useWcBindable()` | `onUpdate` option | third item of `useWcBindable()` |
 | Vue | `values` (reactive) | `onUpdate` option | `ref.value` |
 | Qwik | `values` (store) | — | `ref.value` |
-| Solid | `values()` from `createWcBindable()` | the `wcBindable` directive with a callback | your own `ref` |
+| Solid | `values()` from `createWcBindable()` | `wcBindableRef()` with a callback, or the `wcBindable` directive in Solid 1 | your own `ref` |
 | Lit, Stencil | `controller.values` | — | the target you gave the controller |
 | Alpine | written into `x-data` | — | `$el` |
 | Mithril, Riot | `values` from `createWcBindable()` | `wcBindable(el, onUpdate)` | the element you pass |

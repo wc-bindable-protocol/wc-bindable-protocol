@@ -10,8 +10,9 @@
  * not compile (NG2012) — which no test noticed.
  *
  * This suite builds the usage example of the README as an application (see
- * `app.ts`), at the lowest Angular the package's peer range admits and at the
- * version the workspace is installed with, and runs it in the browser:
+ * `app.ts`), at the lowest Angular the package's peer range admits, at the
+ * version the workspace is installed with, and at the newer major that
+ * `peer-minimums.json` names, and runs it in the browser:
  *
  *   - the application compiles, with the package's `.d.ts` type-checked;
  *   - the directive binds an element whose definition arrives after the
@@ -22,12 +23,15 @@
  * It needs `npm run build` first, and the network: each version's Angular is
  * installed from the registry into a temporary directory.
  *
+ * The command-line tools of the newer major can need a newer Node than the
+ * packages do. With an older one its tests are skipped, except in CI.
+ *
  * `ANGULAR_TARGETS` overrides the versions, as `angular@typescript` pairs
  * separated by commas, for trying one that is not in the list:
- * `ANGULAR_TARGETS=22.0.0@5.9.3 npm run test:integration`.
+ * `ANGULAR_TARGETS=22.0.0@6.0.3 npm run test:integration`.
  */
 import { test, expect, type Page } from "@playwright/test";
-import { buildApp, workspaceTarget, type AngularTarget, type BuiltApp } from "./app.js";
+import { buildApp, newerTarget, nodeRuns, workspaceTarget, type AngularTarget, type BuiltApp } from "./app.js";
 import { startServer, type IntegrationServer } from "./server.js";
 
 /** The lowest version `peerDependencies["@angular/core"]` admits, with a TypeScript its compiler accepts. */
@@ -42,7 +46,8 @@ function targets(): AngularTarget[] {
       return { angular, typescript };
     });
   }
-  return [MINIMUM, workspaceTarget()];
+  const newer = newerTarget();
+  return [MINIMUM, workspaceTarget(), ...(newer ? [newer] : [])];
 }
 
 /**
@@ -58,6 +63,12 @@ async function dispatchValue(page: Page, detail: string) {
 
 for (const target of targets()) {
   test.describe(`Angular ${target.angular}`, () => {
+    // Never in CI: there it fails, with what the command-line tools say.
+    test.skip(
+      !process.env.CI && target.node !== undefined && !nodeRuns(target.node),
+      `the command-line tools of Angular ${target.angular} need Node ${target.node}, and this is ${process.versions.node}`,
+    );
+
     let app: BuiltApp;
     let server: IntegrationServer;
 

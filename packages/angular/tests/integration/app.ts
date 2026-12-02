@@ -31,6 +31,8 @@ export interface AngularTarget {
   angular: string;
   /** A TypeScript version that this Angular's compiler accepts. */
   typescript: string;
+  /** The Node versions that this Angular's command-line tools accept, if they need a newer one than the packages do. */
+  node?: string;
 }
 
 const repoRoot = path.resolve(import.meta.dirname, "../../../../");
@@ -256,4 +258,25 @@ export function workspaceTarget(): AngularTarget {
   const version = (name: string) =>
     (JSON.parse(fs.readFileSync(path.join(repoRoot, "node_modules", name, "package.json"), "utf8")) as { version: string }).version;
   return { angular: version("@angular/core"), typescript: version("typescript") };
+}
+
+/** The major newer than the workspace's that `peer-minimums.json` names for Angular (`newer`), if it names one. */
+export function newerTarget(): AngularTarget | null {
+  const matrix = JSON.parse(fs.readFileSync(path.join(repoRoot, "peer-minimums.json"), "utf8")) as {
+    angular: { newer?: { version: string; typescript: string; node: string } };
+  };
+  const { newer } = matrix.angular;
+  return newer ? { angular: newer.version, typescript: newer.typescript, node: newer.node } : null;
+}
+
+/** Whether this Node is in `range`: `^a.b.c` and `>=a.b.c`, joined by `||`, which is how Angular's `engines.node` is written. */
+export function nodeRuns(range: string): boolean {
+  const [major, minor, patch] = process.versions.node.split(".").map(Number);
+  return range.split("||").some((part) => {
+    const match = /^(\^|>=)(\d+)\.(\d+)\.(\d+)$/.exec(part.trim());
+    if (!match) throw new Error(`not a range this suite reads: "${part}"`);
+    const [a, b, c] = match.slice(2).map(Number);
+    const atLeast = major !== a ? major > a : minor !== b ? minor > b : patch >= c;
+    return atLeast && (match[1] === ">=" || major === a);
+  });
 }

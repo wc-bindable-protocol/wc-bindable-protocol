@@ -1,3 +1,44 @@
+# Unreleased
+
+Changes since v0.13.0. The release commit sets the version and the package
+table.
+
+## Solid 2: `@wc-bindable/solid` works with it
+
+Solid 2.0.0 was released on 2026-11-17, and `npm install solid-js` installs
+Solid 2. With it, the adapter up to 0.13.0 stopped the application in Solid's
+development build as soon as an element got the `ref` that the README shows: it
+registered its cleanup in the `ref` callback, which Solid 2 refuses
+(`CLEANUP_IN_FORBIDDEN_SCOPE`). The same source now works in Solid 1 and 2.
+
+- **`createWcBindable()`** works in both. In Solid 2 its binding ends with the
+  component that called it, or when the directive is given another element. In
+  Solid 1 it ends with the branch that renders the element, as before.
+- **New: `wcBindableRef(onUpdate, options?)`** makes a `ref` that calls
+  `onUpdate` for every update:
+  `<my-input ref={wcBindableRef((name, value) => …)} />`. It works in both, and
+  its binding ends with the branch that renders the element. Solid 2 has no
+  `use:` directives; this is what takes the place of `use:wcBindable` there.
+- An event that an element dispatches while a component or a computation runs
+  reaches `values()` in Solid 2, which refuses such a write otherwise.
+- One change in Solid 1: a directive from `createWcBindable()` that is called
+  where Solid has no owner, from a timer for example, used to stay bound for
+  good, with a warning from Solid. Its binding now ends with the component that
+  called `createWcBindable()`, or when the directive is given another element.
+
+## Every framework major that is out is tested
+
+A peer range has no upper bound, so it admits a new major on the day it is
+released. Five were out that nothing here had run: Angular 22, Marko 6, MobX 7,
+Preact 11 and Solid 2. All five are tested now, with the adapter's unit tests
+and in a browser, and no release is made while one is out that is not.
+
+- The adapters work with Angular 22, MobX 7 and Preact 11 as they are.
+- **Marko 6:** the adapter works, and the example in its README did not. A tag
+  name with a hyphen has to be a dynamic tag, and the tag variable of an element
+  is a function, so the call is `wcBindable(inputEl(), …)`. The example is
+  corrected, and a test runs it as it is printed.
+
 # v0.13.0
 
 Pre-1.0 minor release, and the last one to break anything before 1.0. It
