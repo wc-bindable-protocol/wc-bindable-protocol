@@ -1,6 +1,6 @@
 {
   "name": "@wc-bindable/composite",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Composition profile for wc-bindable — expose many wc-bindable targets as one (Extension 4)",
   "type": "module",
   "main": "dist/index.js",
@@ -30,7 +30,7 @@
     "prepublishOnly": "node ../../scripts/check-publish.mjs"
   },
   "dependencies": {
-    "@wc-bindable/core": "^0.13.0"
+    "@wc-bindable/core": "^0.14.0"
   },
   "peerDependencies": {
     "lit": ">=2.0.0"

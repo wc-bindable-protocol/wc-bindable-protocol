@@ -1,7 +1,11 @@
-# Unreleased
+# v0.14.0
 
-Changes since v0.13.0. The release commit sets the version and the package
-table.
+Pre-1.0 minor release with no breaking change, which 1.0 asks for before its
+release candidate. It makes `@wc-bindable/solid` work with Solid 2, corrects the
+Marko 6 example, and tests every major version of a framework that is out.
+
+**Coming from 0.12 or earlier:** 0.13.0 carries the breaking changes of 1.0.
+[MIGRATION.md](MIGRATION.md) says what to change.
 
 ## Solid 2: `@wc-bindable/solid` works with it
 
@@ -38,6 +42,39 @@ and in a browser, and no release is made while one is out that is not.
   name with a hyphen has to be a dynamic tag, and the tag variable of an element
   is a function, so the call is `wcBindable(inputEl(), …)`. The example is
   corrected, and a test runs it as it is printed.
+- The browser suites run in Chromium 159, Firefox 159 and WebKit 27.2. For
+  0.13.0 they ran in the browsers of April 2026: Chromium 147, Firefox 148 and
+  WebKit 26.4.
+
+## Packages
+
+`@wc-bindable/solid` is the only package whose code changes, and
+`@wc-bindable/marko` changes in its README. The others are released in lockstep.
+
+| Package | Version |
+|---------|---------|
+| `@wc-bindable/core` | 0.14.0 |
+| `@wc-bindable/react` | 0.14.0 |
+| `@wc-bindable/vue` | 0.14.0 |
+| `@wc-bindable/angular` | 0.14.0 |
+| `@wc-bindable/svelte` | 0.14.0 |
+| `@wc-bindable/alpine` | 0.14.0 |
+| `@wc-bindable/lit` | 0.14.0 |
+| `@wc-bindable/marko` | 0.14.0 |
+| `@wc-bindable/mithril` | 0.14.0 |
+| `@wc-bindable/preact` | 0.14.0 |
+| `@wc-bindable/qwik` | 0.14.0 |
+| `@wc-bindable/riot` | 0.14.0 |
+| `@wc-bindable/solid` | 0.14.0 |
+| `@wc-bindable/stencil` | 0.14.0 |
+| `@wc-bindable/vanjs` | 0.14.0 |
+| `@wc-bindable/mobx` | 0.14.0 |
+| `@wc-bindable/rxjs` | 0.14.0 |
+| `@wc-bindable/signals` | 0.14.0 |
+| `@wc-bindable/composite` | 0.14.0 |
+| `@wc-bindable/remote` | 0.14.0 |
+
+---
 
 # v0.13.0
 
