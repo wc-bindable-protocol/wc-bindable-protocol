@@ -26,7 +26,7 @@
     "@angular/platform-browser-dynamic": "^21.2.1",
     "@builder.io/qwik": "^1.19.2",
     "@marko/vite": "5.4.10",
-    "@playwright/test": "^1.59.1",
+    "@playwright/test": "^1.65.2",
     "@qwik.dev/core": "^2.0.0-beta.35",
     "@riotjs/compiler": "^10.0.2",
     "@stencil/core": "^4.43.4",
