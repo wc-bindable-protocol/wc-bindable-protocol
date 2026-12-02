@@ -14,7 +14,14 @@
  * It also compares each package's `gitHead` — the commit npm records at
  * publish time — with the local tag `v<version>`, so a release published
  * from another checkout is caught. 0.12.0 was: the version was there, and the
- * code was an unreleased branch's.
+ * code was an unreleased branch's. And it looks at the dist-tag: `latest` for
+ * a release, `next` for a prerelease, with `latest` left on a release.
+ *
+ * The registry may list a version only minutes after the publish, and not in
+ * the order it was sent: at 0.13.0 the last of the twenty appeared about four
+ * minutes after the first. So `--published` asks again every 30 seconds for
+ * what is not there yet, for ten minutes; `--wait=<seconds>` changes that, and
+ * `--wait=0` asks once.
  *
  * The release checklist is .claude/skills/release/SKILL.md.
  */
@@ -27,6 +34,10 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (path) => readFileSync(join(root, path), "utf8");
 const json = (path) => JSON.parse(read(path));
 
+/** The dist-tag of prereleases. scripts/check-publish.mjs names it too. */
+const PRERELEASE_TAG = "next";
+const isPrerelease = (text) => /^\d+\.\d+\.\d+-/.test(text);
+
 const args = process.argv.slice(2);
 const published = args.includes("--published");
 const version = args.find((arg) => !arg.startsWith("--")) ?? null;
@@ -36,6 +47,11 @@ if (version !== null && !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
 }
 if (published && version === null) {
   console.error("--published needs the version that was published");
+  process.exit(2);
+}
+const waitSeconds = Number(args.find((arg) => arg.startsWith("--wait="))?.slice("--wait=".length) ?? 600);
+if (!(waitSeconds >= 0)) {
+  console.error("--wait takes a number of seconds");
   process.exit(2);
 }
 
@@ -164,33 +180,65 @@ if (version !== null && changelogHeadings.includes("Unreleased")) {
 }
 
 // --- The registry, after the operator has published -----------------------------------
+const distTag = version !== null && isPrerelease(version) ? PRERELEASE_TAG : "latest";
+
+/** What the registry holds for one package at the version, or why it did not say. */
+function ask(name) {
+  // --prefer-online: a packument npm cached before the publish says the version does not exist.
+  const result = spawnSync("npm", ["view", `${name}@${version}`, "version", "gitHead", "dist-tags", "--json", "--prefer-online"], {
+    cwd: root,
+    encoding: "utf8",
+    // npm is a .cmd on Windows; the arguments are package names from disk and the checked version.
+    shell: true,
+  });
+  let found = null;
+  try {
+    found = JSON.parse(result.stdout || "null");
+  } catch {
+    found = null;
+  }
+  if (result.status === 0 && found?.version === version) {
+    return { gitHead: found.gitHead ?? null, tags: found["dist-tags"] ?? {} };
+  }
+  // A version that is not there is E404 (or, from some npm versions, no output at all). Anything else is a question
+  // that was not answered: no network, a registry error.
+  const code = found?.error?.code ?? /npm error code (\S+)/.exec(result.stderr ?? "")?.[1];
+  return { absent: code === undefined || code === "E404" ? "is not on the registry" : `could not be checked (npm: ${code})` };
+}
+
 if (published && problems.length === 0) {
   const tagged = spawnSync("git", ["rev-parse", "-q", "--verify", `refs/tags/v${version}^{commit}`], { cwd: root, encoding: "utf8" });
   const tagCommit = tagged.status === 0 ? tagged.stdout.trim() : null;
   if (tagCommit === null) {
     problem(`there is no local tag v${version} to compare the published gitHead with`);
   }
-  for (const name of [...names].sort()) {
-    // --prefer-online: a packument npm cached before the publish says the version does not exist.
-    const result = spawnSync("npm", ["view", `${name}@${version}`, "version", "gitHead", "--json", "--prefer-online"], {
-      cwd: root,
-      encoding: "utf8",
-      // npm is a .cmd on Windows; the arguments are package names from disk and the checked version.
-      shell: true,
-    });
-    let found = null;
-    try {
-      found = JSON.parse(result.stdout || "null");
-    } catch {
-      found = null;
+  const deadline = Date.now() + waitSeconds * 1000;
+  let open = [...names].sort();
+  for (;;) {
+    // What time can still mend: a package or a dist-tag the registry does not list yet.
+    const pending = new Map();
+    for (const name of open) {
+      const { absent, gitHead, tags } = ask(name);
+      if (absent) {
+        pending.set(name, `${name}@${version} ${absent}`);
+      } else if (tagCommit !== null && gitHead !== tagCommit) {
+        problem(
+          `${name}@${version} was published from ${gitHead ? String(gitHead).slice(0, 7) : "no git commit"}, not from the tag v${version} (${tagCommit.slice(0, 7)})`,
+        );
+      } else if (isPrerelease(tags.latest ?? "")) {
+        problem(`${name}: the dist-tag "latest" is the prerelease ${tags.latest}, which every plain install now gets`);
+      } else if (tags[distTag] !== version) {
+        pending.set(name, `${name}: the dist-tag "${distTag}" is ${tags[distTag] ?? "not set"}, not ${version}`);
+      }
     }
-    if (result.status !== 0 || found === null || found.version !== version) {
-      problem(`${name}@${version} is not on the registry`);
-    } else if (tagCommit !== null && found.gitHead !== tagCommit) {
-      problem(
-        `${name}@${version} was published from ${found.gitHead ? String(found.gitHead).slice(0, 7) : "no git commit"}, not from the tag v${version} (${tagCommit.slice(0, 7)})`,
-      );
+    open = [...pending.keys()];
+    const left = deadline - Date.now();
+    if (open.length === 0 || problems.length > 0 || left <= 0) {
+      for (const text of pending.values()) problem(text);
+      break;
     }
+    console.log(`${open.length} of ${names.size} not listed yet (${open.map((name) => name.split("/")[1]).join(", ")}); asking again for up to ${Math.ceil(left / 60_000)} min.`);
+    await new Promise((resolve) => setTimeout(resolve, Math.min(30_000, left)));
   }
 }
 
@@ -200,7 +248,7 @@ if (problems.length > 0) {
 }
 
 if (published) {
-  console.log(`${names.size} packages are on the registry at ${version}, published from the tag v${version}. The tag can be pushed.`);
+  console.log(`${names.size} packages are on the registry at ${version}, published from the tag v${version}, and the dist-tag "${distTag}" names it. The tag can be pushed.`);
 } else if (version !== null) {
   console.log(`The tree is a consistent release of ${version}: ${names.size} packages, the lockfile and RELEASE_NOTES.md agree.`);
 } else {

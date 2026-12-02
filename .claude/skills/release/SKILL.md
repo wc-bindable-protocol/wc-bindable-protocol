@@ -20,7 +20,7 @@ Three rules that hold throughout:
 1. Working tree clean — `git status`. If dirty, stop and ask the user.
 2. On `main`, up to date — `git fetch && git status`. The release is prepared on a branch made from there.
 3. CI is green on `main`.
-4. Target version — if the user did not say one, read the top of [RELEASE_NOTES.md](../../../RELEASE_NOTES.md) and ask which bump (patch / minor / major). Establish `<NEW>` (e.g. `0.12.0`) and `<PREV>` (e.g. `0.11.0`).
+4. Target version — if the user did not say one, read the top of [RELEASE_NOTES.md](../../../RELEASE_NOTES.md) and ask which bump (patch / minor / major). Establish `<NEW>` (e.g. `0.12.0`) and `<PREV>` (e.g. `0.11.0`). For a release candidate (`1.0.0-rc.1`), read § Release candidates first: it says what differs in the steps below.
 5. `git tag --list "v<NEW>"` and `git ls-remote --tags origin "v<NEW>"` are both empty. If not, stop: see Failure recovery.
 
 ## 1. Bump versions in lockstep
@@ -123,7 +123,7 @@ npm publish --workspaces --access public --dry-run
 
 `npm ci` first: `node_modules/` may still hold another branch's dependencies. What is published is `dist/`, which is not in the repository, so it is built here. The root build ends by recording the commit it built (`.build-stamp.json`).
 
-Every package's `prepublishOnly` runs `scripts/check-publish.mjs`, for the dry-run as for the real publish. It refuses unless HEAD is the commit of the tag `v<NEW>`, the working tree is clean, and the last root build was made at that commit. If it refuses, do what it says; never pass `--ignore-scripts`.
+Every package's `prepublishOnly` runs `scripts/check-publish.mjs`, for the dry-run as for the real publish. It refuses unless HEAD is the commit of the tag `v<NEW>`, the working tree is clean, and the last root build was made at that commit. It also refuses a prerelease that is not published with `--tag next`, and a release that is. If it refuses, do what it says; never pass `--ignore-scripts`.
 
 Skim the file list of each package: `dist/`, `README.md`, `LICENSE` and `package.json` (the `files` field enforces this). If `node_modules/`, `tests/`, a source `.ts` or a tooling file shows up, stop and fix `files`.
 
@@ -145,12 +145,14 @@ npm publish --workspaces --access public --otp=<6-digit-code>
 node scripts/check-release.mjs <NEW> --published
 ```
 
-It asks the registry, past npm's cache, for every package at `<NEW>`, and fails if one is missing or if the `gitHead` npm recorded for it is not the commit of the local tag `v<NEW>`: a package published from another checkout is caught here.
+It asks the registry, past npm's cache, for every package at `<NEW>`, and fails if one is missing, if the `gitHead` npm recorded for it is not the commit of the local tag `v<NEW>` (a package published from another checkout is caught here), or if the dist-tag does not name it: `latest` for a release, `next` for a prerelease.
+
+**A package that is missing at first is not yet a partial publish.** npm may list a version only minutes after the publish, and not in the order it was sent. At 0.13.0 the operator had reported the publish done when the first check found 15 of the 20 missing; four minutes later all were there, with no action. So the script asks again every 30 seconds for ten minutes before it fails. Only what is still missing then, or what the operator's own output says has failed, counts as missing.
 
 If the publish stopped part-way (the code expired, the network failed):
 
 - Do **not** unpublish, and do not retry blindly. A published version cannot be uploaded again with different content.
-- The check above lists what is missing; `npm view @wc-bindable/<name> versions` shows what landed for one package.
+- The check above lists what is missing; `npm view @wc-bindable/<name> versions` shows what landed for one package. Ask the operator for the output of `npm publish`.
 - Cut a follow-up patch (`<NEW>+1`) that ships the missing packages. Do not try to complete a partial release at the same version.
 
 ## 10. Push the tag (confirm with the user first)
@@ -161,12 +163,31 @@ Only after step 9 passes:
 git push origin v<NEW>
 ```
 
+## Release candidates
+
+A release candidate publishes every package at `1.0.0-rc.N` by steps 1 to 10, with these differences. (1.0 gate D1, #62.)
+
+- **When.** Every other 1.0 gate is closed, and the last 0.x minor had no breaking change.
+- **Versions.** `<NEW>` is `1.0.0-rc.N`, counted from 1, and the ranges between workspaces are `^1.0.0-rc.N`. Such a range admits the later candidates and 1.0.0 itself.
+- **Dist-tag.** A candidate goes to `next`, so that a plain `npm install` keeps getting the last 0.x release. That is `--tag next` in step 7 and in step 8:
+
+  ```
+  npm publish --workspaces --access public --tag next --dry-run
+  npm publish --workspaces --access public --tag next --otp=<6-digit-code>
+  ```
+
+- **Notes.** The section `# v1.0.0-rc.N` says what changed since the release or candidate before it, and how to install the candidate: `npm install @wc-bindable/core@next`.
+- **The soak.** At least one real downstream project uses the candidate for the period agreed in #62. A fix that breaks nothing is the next candidate, and the period goes on. A breaking fix is the next candidate too, and the period starts again.
+- **1.0.0** is the code of the last candidate: between the two, only the versions, the release notes and the sentences that say "until 1.0" change. Its notes link [MIGRATION.md](../../../MIGRATION.md). It is published without `--tag`.
+- **Afterwards `next` still names the last candidate**, and `npm install @wc-bindable/core@next` would keep installing it. The operator removes it, one package at a time: `npm dist-tag rm @wc-bindable/<name> next`.
+
 ## Failure recovery
 
 - **A check fails before the merge**: nothing has been published. Fix the cause on the release branch and repeat from step 4.
 - **The tag already exists locally**: stop. An earlier attempt left it, or the version was cut before. Look at `git tag --list "v<NEW>"` and the remote before doing anything.
 - **The tag exists on the remote**: never move it, never force-push it. Cut a new patch version.
 - **The tag was pushed before the publish** (this happened in v0.11.0): finish the publish and run step 9. If the publish cannot be finished, cut a patch; the tag stays where it is.
+- **The dist-tag is wrong** — step 9 reports that `latest` is a prerelease, or that `next` or `latest` does not name the version. The versions themselves are fine: a dist-tag can be moved at any time. The operator puts it back, one package at a time: `npm dist-tag add @wc-bindable/<name>@<VERSION> latest` (or `next`). Put `latest` right first: every plain install gets what it names.
 - **A version was published from the wrong tree** — step 9 reports a `gitHead` that is not the tag (this happened in v0.12.0): stop any publish still running. Do not unpublish, and do not push the tag of that version: it would announce code that is not what npm has. Delete the local tag, cut a patch from the release commit with the same content and release notes that say what the bad version contained, publish it by this checklist, and have the operator deprecate the bad version, one package at a time: `npm deprecate "@wc-bindable/<name>@<BAD>" "Published from the wrong source tree. Use <PATCH>."`. Deprecation can be undone; an unpublished version number can never be used again.
 
 ## Decisions recorded here
