@@ -12,6 +12,9 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Every job below is a required status check on main, by its name: the
+# repository ruleset "main: CI must pass". Rename, add or remove a job together
+# with that ruleset. A required check that no job reports blocks every merge.
 jobs:
   unit:
     name: Unit tests and build (Node ${{ matrix.node }})
