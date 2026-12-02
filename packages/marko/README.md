@@ -32,14 +32,26 @@ Capture the element with a tag variable, then call the helper from `<lifecycle>`
 ```marko
 import { wcBindable } from "@wc-bindable/marko";
 
-<let/state = { value: "" } />
-<my-input/inputEl />
+static const TAG = "my-input";
+
+<let/state={ value: "" }/>
+<${TAG}/inputEl/>
 <lifecycle
-  onMount() { this.unbind = wcBindable(inputEl, (n, v) => state = { ...state, [n]: v }); }
+  onMount() {
+    this.unbind = wcBindable(inputEl(), (name, value) => {
+      state = { ...state, [name]: value };
+    });
+  }
   onDestroy() { this.unbind?.(); }
 />
 <output>${state.value}</output>
 ```
+
+- Marko 6 looks for a Marko component behind a tag name with a hyphen, and does
+  not compile if there is none. The dynamic tag, `<${TAG}/>`, renders the plain
+  element.
+- The tag variable of an element is a function that returns the element: pass
+  `inputEl()`, not `inputEl`.
 
 ## Marko 5 (class components)
 
@@ -88,7 +100,7 @@ wcBindable(el, onUpdate, { syncOn: "call" });
 
 See [SPEC.md § Deferring Discovery Until Definition](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC.md#deferring-discovery-until-definition).
 
-**Tested in a real browser.** This path depends on custom element upgrade, which the environment of the unit tests does not implement. It is exercised in Chromium by the repository's adapter suite ([integration/adapters](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/integration/adapters/lateDefinition.spec.ts)): the adapter mounts on a tag that is not defined yet, the element is defined afterwards, and the bound value has to follow.
+**Tested in a real browser.** This path depends on custom element upgrade, which the environment of the unit tests does not implement. It is exercised in Chromium by the repository's adapter suite ([integration/adapters](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/integration/adapters/lateDefinition.spec.ts)): the adapter mounts on a tag that is not defined yet, the element is defined afterwards, and the bound value has to follow. With Marko 6 it is exercised by [integration/majors](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/integration/majors/majors.spec.ts), whose page is the example above.
 
 ## Specification
 
