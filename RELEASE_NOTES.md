@@ -1,3 +1,79 @@
+# v1.0.0-rc.2
+
+The second release candidate of 1.0. It fixes an unsoundness in the TypeScript
+types of the stateful adapters when `initialValues` is omitted or partial (#113)
+and fixes `@wc-bindable/vue` when its template `ref` changes after mount (#114).
+It is published under the dist-tag `next`, so a plain `npm install` keeps
+getting 0.14.0.
+
+```bash
+npm install @wc-bindable/core@next @wc-bindable/react@next
+```
+
+Install every `@wc-bindable/*` package of an application from `next`. A package
+of the candidate depends on the candidate's `@wc-bindable/core`, and npm puts it
+next to a 0.14 one instead of replacing it.
+
+**Coming from 0.13, 0.14 or 1.0.0-rc.1:** nothing changes at run time except the
+Vue bug fix below; in TypeScript, a stateful adapter called with `V` and without
+complete `initialValues: V` now types its returned state as `Partial<V>` — see
+[MIGRATION.md § 5](MIGRATION.md#5-the-framework-adapters). **Coming from 0.12 or
+earlier:** 0.13.0 carries the rest of the breaking changes of 1.0, and
+[MIGRATION.md](MIGRATION.md) says what to change.
+
+Because tightening the omitted-`initialValues` return type is a breaking type
+change relative to `1.0.0-rc.1`, the four-week candidate trial starts from this
+candidate.
+
+## Fixes since `1.0.0-rc.1`
+
+- **Breaking (types) — omitted or partial `initialValues` are reflected in the
+  return type (#113).** Calling `useWcBindable<El, V>()` (React, Vue, Preact,
+  Qwik and `/v2`), `createWcBindable<V>()` (Solid, Mithril, Riot, MobX) or
+  `new WcBindableController<V>()` (Lit, Stencil) without complete
+  `initialValues: V` previously typed `values` / `state` as `V`, allowing
+  unguarded reads under `strict: true` that threw on the initial render before
+  `bind()` ran. Passing complete `initialValues: V` keeps `V`; omitting
+  `initialValues` or passing `Partial<V>` now types `values` / `state` as
+  `Partial<V>`, and in `@wc-bindable/rxjs`, `@wc-bindable/signals` and
+  `@wc-bindable/vanjs` types `subjects` / `signals` / `states` as
+  `Partial<…>`. Untyped calls keep `Record<string, unknown>`. The API reports in
+  [api/](api/) for the thirteen affected packages are updated.
+- **`@wc-bindable/vue` — `useWcBindable()` rebinds when the template `ref`
+  changes (#114).** `useWcBindable()` previously called `bind()` once in
+  `onMounted` and `unbind()` in `onUnmounted`. An element rendered conditionally
+  after mount (`v-if`) was never bound, and hiding or replacing an element left
+  the subscription on the detached node while ignoring the new one. It now
+  watches the template `ref`, tearing down the previous binding via `onCleanup`
+  and binding the current element whenever the ref changes.
+
+## Packages
+
+| Package | Version |
+|---------|---------|
+| `@wc-bindable/core` | 1.0.0-rc.2 |
+| `@wc-bindable/react` | 1.0.0-rc.2 |
+| `@wc-bindable/vue` | 1.0.0-rc.2 |
+| `@wc-bindable/angular` | 1.0.0-rc.2 |
+| `@wc-bindable/svelte` | 1.0.0-rc.2 |
+| `@wc-bindable/alpine` | 1.0.0-rc.2 |
+| `@wc-bindable/lit` | 1.0.0-rc.2 |
+| `@wc-bindable/marko` | 1.0.0-rc.2 |
+| `@wc-bindable/mithril` | 1.0.0-rc.2 |
+| `@wc-bindable/preact` | 1.0.0-rc.2 |
+| `@wc-bindable/qwik` | 1.0.0-rc.2 |
+| `@wc-bindable/riot` | 1.0.0-rc.2 |
+| `@wc-bindable/solid` | 1.0.0-rc.2 |
+| `@wc-bindable/stencil` | 1.0.0-rc.2 |
+| `@wc-bindable/vanjs` | 1.0.0-rc.2 |
+| `@wc-bindable/mobx` | 1.0.0-rc.2 |
+| `@wc-bindable/rxjs` | 1.0.0-rc.2 |
+| `@wc-bindable/signals` | 1.0.0-rc.2 |
+| `@wc-bindable/composite` | 1.0.0-rc.2 |
+| `@wc-bindable/remote` | 1.0.0-rc.2 |
+
+---
+
 # v1.0.0-rc.1
 
 The first release candidate of 1.0. It is the code of 0.14.0: no package changes

@@ -1,6 +1,6 @@
 {
   "name": "@wc-bindable/signals",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "description": "TC39 Signals (signal-polyfill) adapter for wc-bindable protocol",
   "type": "module",
   "main": "dist/index.js",
@@ -24,7 +24,7 @@
     "prepublishOnly": "node ../../scripts/check-publish.mjs"
   },
   "dependencies": {
-    "@wc-bindable/core": "^1.0.0-rc.1"
+    "@wc-bindable/core": "^1.0.0-rc.2"
   },
   "peerDependencies": {
     "signal-polyfill": ">=0.2.0"

@@ -1,6 +1,6 @@
 {
   "name": "@wc-bindable/remote",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "description": "Remote proxy for wc-bindable protocol — connect Core and Shell over a network",
   "type": "module",
   "main": "dist/index.js",
@@ -26,7 +26,7 @@
     "prepublishOnly": "node ../../scripts/check-publish.mjs"
   },
   "dependencies": {
-    "@wc-bindable/core": "^1.0.0-rc.1"
+    "@wc-bindable/core": "^1.0.0-rc.2"
   },
   "engines": {
     "node": ">=22"

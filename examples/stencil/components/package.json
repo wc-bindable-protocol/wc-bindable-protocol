@@ -8,8 +8,8 @@
     "dev": "stencil build --watch --dev"
   },
   "dependencies": {
-    "@wc-bindable/core": "^1.0.0-rc.1",
-    "@wc-bindable/stencil": "^1.0.0-rc.1"
+    "@wc-bindable/core": "^1.0.0-rc.2",
+    "@wc-bindable/stencil": "^1.0.0-rc.2"
   },
   "devDependencies": {
     "@stencil/core": "^4.43.4"
