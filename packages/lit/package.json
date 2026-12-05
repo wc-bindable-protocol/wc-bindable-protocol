@@ -1,6 +1,6 @@
 {
   "name": "@wc-bindable/lit",
-  "version": "1.0.0-rc.2",
+  "version": "1.0.0-rc.3",
   "description": "Lit adapter for wc-bindable protocol",
   "type": "module",
   "main": "dist/index.js",
@@ -22,7 +22,7 @@
     "prepublishOnly": "node ../../scripts/check-publish.mjs"
   },
   "dependencies": {
-    "@wc-bindable/core": "^1.0.0-rc.2"
+    "@wc-bindable/core": "^1.0.0-rc.3"
   },
   "peerDependencies": {
     "lit": ">=2.0.0"

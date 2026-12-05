@@ -1,6 +1,6 @@
 {
   "name": "@wc-bindable/core",
-  "version": "1.0.0-rc.2",
+  "version": "1.0.0-rc.3",
   "description": "Core protocol definitions and bind utility for wc-bindable",
   "type": "module",
   "main": "dist/index.js",
