@@ -43,7 +43,7 @@ Attach the ref with the **static** `ref="input"` attribute, naming the variable 
 | `ref` | `Ref<T \| null>` | Template ref to attach to the target element with a static `ref="name"` attribute. After mount, `ref.value` is the element — see [Inputs and commands](#inputs-and-commands) |
 | `values` | `V` | Reactive object containing the latest property values |
 
-- Binds on `onMounted` and cleans up on `onUnmounted`.
+- Binds when `ref` attaches to an element, rebinds if the element is replaced (for example via `v-if` or `:key`), and cleans up when the element is removed or the component unmounts.
 - If the element does not implement `wc-bindable` — and is not a custom element still waiting for its definition — the composable is a no-op. See [Late-defined elements](#late-defined-elements).
 
 ## Every update: `onUpdate`
