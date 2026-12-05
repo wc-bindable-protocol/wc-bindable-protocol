@@ -14,6 +14,17 @@ table.
   back on every reconnect, and a missing response can be transient. Nothing
   changes at run time or in the types.
 
+## Specification
+
+- **Two proposed descriptor fields are listed as open questions (#118, #67).**
+  SPEC-extensions.md § Stability at 1.0 → Open questions names them: a field on
+  a property descriptor that says whether an output is a current value, an
+  occurrence or a live resource, and a field on an input descriptor that says
+  which side holds the input's value when a binding is established. For each,
+  the table states the condition under which it can be added after 1.0 without
+  breaking. Neither field is part of 1.0, and no requirement changes
+  ([SPEC-CHANGELOG.md](SPEC-CHANGELOG.md)).
+
 # v1.0.0-rc.2
 
 The second release candidate of 1.0. It fixes an unsoundness in the TypeScript
