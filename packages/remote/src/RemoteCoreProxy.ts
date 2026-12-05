@@ -65,11 +65,18 @@ export interface RemoteCoreProxyOptions {
    * attached — at construction and on `reconnect()` — and cleared when the
    * `sync` response arrives.
    *
-   * If it elapses first, the proxy treats the silence as a wire-protocol
-   * failure: every pending and queued call rejects in caller order with
-   * `error.code === "WC_BINDABLE_PROTOCOL_ERROR"`, the proxy enters
+   * If it elapses first, the channel ends: every pending and queued call
+   * rejects in caller order with
+   * `error.code === "WC_BINDABLE_SYNC_TIMEOUT"`, the proxy enters
    * TerminalFailure (later calls fail with `WC_BINDABLE_TERMINAL_FAILURE`
    * until `reconnect()`), and the transport is disposed.
+   *
+   * A `sync` response that arrives and is refused rejects with
+   * `WC_BINDABLE_PROTOCOL_ERROR` instead, and the two ask for different
+   * handling. A refusal comes back on every reconnect until the server or
+   * the client has changed. A missing response can be transient, so the
+   * usual answer to this code is to reconnect with a backoff. Up to 0.12 the
+   * deadline rejected with `WC_BINDABLE_PROTOCOL_ERROR` too.
    *
    * This is the only bound on a call made with `timeoutMs: 0` before the
    * `sync` response, so it cannot be switched off. Defaults to 30 000. MUST be
@@ -1107,11 +1114,12 @@ export class RemoteCoreProxy extends EventTarget {
    * TerminalFailure (a fingerprint `protocol` mismatch, or no `sync`
    * response within `syncTimeoutMs`). Pending
    * entries reject in caller order with the supplied `triggerError`
-   * (carrying the trigger code per SPEC-extensions.md § Error envelope —
-   * e.g. `WC_BINDABLE_PROTOCOL_ERROR`); subsequent `set` / `setWithAck` /
-   * `invoke` calls reject with a `WC_BINDABLE_TERMINAL_FAILURE`-coded
-   * error, matching vector 34's terminal-path rule and vector 35's
-   * three-way code split.
+   * (carrying the trigger code per SPEC-extensions.md § Error envelope:
+   * `WC_BINDABLE_PROTOCOL_ERROR` for a refused `sync` response,
+   * `WC_BINDABLE_SYNC_TIMEOUT` for one that did not arrive); subsequent
+   * `set` / `setWithAck` / `invoke` calls reject with a
+   * `WC_BINDABLE_TERMINAL_FAILURE`-coded error, matching vector 34's
+   * terminal-path rule and vector 35's three-way code split.
    *
    * Distinct from `dispose()` (which is consumer-initiated and emits
    * `WC_BINDABLE_DISPOSED`) and from `_handleSendFailure` (which is
