@@ -21,9 +21,23 @@ export function useWcBindable<
   T extends Element = HTMLElement,
   V extends object = Record<string, unknown>,
 >(
+  initialValues: V,
+  options?: UseWcBindableOptions,
+): { ref: Signal<T | undefined>; values: V };
+export function useWcBindable<
+  T extends Element = HTMLElement,
+  V extends object = Record<string, unknown>,
+>(
+  initialValues?: Partial<V>,
+  options?: UseWcBindableOptions,
+): { ref: Signal<T | undefined>; values: Partial<V> };
+export function useWcBindable<
+  T extends Element = HTMLElement,
+  V extends object = Record<string, unknown>,
+>(
   initialValues: Partial<V> = {},
   options: UseWcBindableOptions = {},
-): { ref: Signal<T | undefined>; values: V } {
+) {
   const ref = useSignal<T>();
   const values = useStore<V>({ ...initialValues } as V);
   const syncOn = options.syncOn ?? "define";
@@ -47,5 +61,5 @@ export function useWcBindable<
     inlinedQrl(task, "wc_bindable_task", [ref, values, syncOn]),
   );
 
-  return { ref, values };
+  return { ref, values: values as never };
 }

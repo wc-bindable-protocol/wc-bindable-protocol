@@ -13,12 +13,26 @@ interface Values {
 }
 
 describe("types of @wc-bindable/riot", () => {
-  it("createWcBindable carries the values type into the binder", () => {
-    expectTypeOf(createWcBindable<Values>).returns.toEqualTypeOf<WcBindableBinder<Values>>();
+  it("createWcBindable preserves V for complete initial values and returns Partial<V> when omitted or partial", () => {
+    const withFull = () => createWcBindable<Values>({ value: "", count: 0 });
+    expectTypeOf<ReturnType<typeof withFull>>().toEqualTypeOf<WcBindableBinder<Values>>();
+
+    const withOmitted = () => createWcBindable<Values>();
+    expectTypeOf<ReturnType<typeof withOmitted>>().toEqualTypeOf<WcBindableBinder<Partial<Values>>>();
+
+    const withPartial = () => createWcBindable<Values>({ count: 0 });
+    expectTypeOf<ReturnType<typeof withPartial>>().toEqualTypeOf<WcBindableBinder<Partial<Values>>>();
+
     expectTypeOf<WcBindableBinder<Values>["values"]>().toEqualTypeOf<Values>();
     expectTypeOf<WcBindableBinder<Values>["bind"]>().toEqualTypeOf<(el: Element) => void>();
     expectTypeOf<WcBindableBinder<Values>["unbind"]>().toEqualTypeOf<() => void>();
-    expectTypeOf(createWcBindable<Values>).parameter(0).toEqualTypeOf<Partial<Values> | undefined>();
+    expectTypeOf<Parameters<typeof createWcBindable<Values>>[0]>().toEqualTypeOf<Partial<Values> | undefined>();
+
+    if (false as boolean) {
+      const binder = withOmitted();
+      // @ts-expect-error `value` is `string | undefined` before initial sync
+      binder.values.value.toUpperCase();
+    }
   });
 
   it("wcBindable takes an element and a (name, value) callback, and returns the unbind function", () => {

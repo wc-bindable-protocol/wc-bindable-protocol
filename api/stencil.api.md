@@ -8,12 +8,22 @@ A change here is a change to what callers can import: review it as one.
 ### `WcBindableController`
 
 ```ts
-export declare class WcBindableController<V extends object = Record<string, unknown>> {
+export interface WcBindableController<V extends object = Record<string, unknown>> {
     values: V;
-    constructor(host: WcBindableHost, target: WcBindableTarget, initialValues?: Partial<V>, options?: WcBindableControllerOptions);
     connect(): void;
     disconnect(): void;
     update(): void;
+}
+export declare const WcBindableController: WcBindableControllerConstructor;
+```
+
+### `WcBindableControllerConstructor`
+
+```ts
+export interface WcBindableControllerConstructor {
+    new <V extends object = Record<string, unknown>>(host: WcBindableHost, target: WcBindableTarget, initialValues: V, options?: WcBindableControllerOptions): WcBindableController<V>;
+    new <V extends object = Record<string, unknown>>(host: WcBindableHost, target: WcBindableTarget, initialValues?: Partial<V>, options?: WcBindableControllerOptions): WcBindableController<Partial<V>>;
+    readonly prototype: WcBindableController;
 }
 ```
 

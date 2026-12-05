@@ -14,9 +14,27 @@ interface Values {
 }
 
 describe("types of @wc-bindable/lit", () => {
-  it("the controller carries the values type", () => {
+  it("the controller carries V for complete initial values and Partial<V> when omitted or partial", () => {
     expectTypeOf<WcBindableController<Values>["values"]>().toEqualTypeOf<Values>();
     expectTypeOf<WcBindableController["values"]>().toEqualTypeOf<Record<string, unknown>>();
+
+    const withFull = (host: ReactiveControllerHost, el: HTMLElement) =>
+      new WcBindableController<Values>(host, el, { value: "", count: 0 });
+    expectTypeOf<ReturnType<typeof withFull>>().toEqualTypeOf<WcBindableController<Values>>();
+
+    const withOmitted = (host: ReactiveControllerHost, el: HTMLElement) =>
+      new WcBindableController<Values>(host, el);
+    expectTypeOf<ReturnType<typeof withOmitted>>().toEqualTypeOf<WcBindableController<Partial<Values>>>();
+
+    const withPartial = (host: ReactiveControllerHost, el: HTMLElement) =>
+      new WcBindableController<Values>(host, el, { count: 0 });
+    expectTypeOf<ReturnType<typeof withPartial>>().toEqualTypeOf<WcBindableController<Partial<Values>>>();
+
+    if (false as boolean) {
+      const c = withOmitted({} as ReactiveControllerHost, {} as HTMLElement);
+      // @ts-expect-error `value` is `string | undefined` before initial sync
+      c.values.value.toUpperCase();
+    }
   });
 
   it("it is constructed with a host, a target or a function that returns one, initial values and options", () => {

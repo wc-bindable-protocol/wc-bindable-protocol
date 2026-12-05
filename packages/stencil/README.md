@@ -67,11 +67,11 @@ this.controller = new WcBindableController(this, this.host);
 |---|---|---|
 | `host` | `HTMLElement \| object` | Stencil component instance or host element — passed to `forceUpdate()` when a bindable property changes |
 | `target` | `HTMLElement \| null \| undefined \| () => HTMLElement \| null \| undefined` | The bindable element, or a getter that returns it once it is rendered |
-| `initialValues` | `Partial<V>` | Optional initial values for bindable properties |
+| `initialValues` | `V \| Partial<V>` | Optional initial values for bindable properties |
 
 | Member | Type | Description |
 |---|---|---|
-| `values` | `V` | Latest property values; reading from `render()` becomes reactive via `forceUpdate(host)` |
+| `values` | `V` (when complete `initialValues` are passed) or `Partial<V>` | Latest property values; reading from `render()` becomes reactive via `forceUpdate(host)` |
 
 | Method | Description |
 |---|---|

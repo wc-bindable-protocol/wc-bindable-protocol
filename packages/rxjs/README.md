@@ -28,9 +28,9 @@ with each update (typically calling `.next()` on a `Subject` you control).
 Returns an `unbind` function. If `el` does not implement the wc-bindable
 protocol, the helper is a no-op and the returned function is safe to call.
 
-### `createWcBindable<V>(initialValues?, options?): WcBindableBinder<V>`
+### `createWcBindable<V>(initialValues?, options?)`
 
-Stateful helper. Pre-creates one `BehaviorSubject` per key in `initialValues`
+Stateful helper. Pre-creates one `BehaviorSubject` per key in `initialValues` (`WcBindableSubjects<V>` when complete `initialValues: V` are given, `Partial<WcBindableSubjects<V>>` when omitted or partial)
 and keeps each subject's value in sync with the component's matching declared
 property.
 

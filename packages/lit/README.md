@@ -50,11 +50,11 @@ this.controller = new WcBindableController(this, this);
 |---|---|---|
 | `host` | `ReactiveControllerHost` | Lit host (typically `this` inside a `LitElement`) |
 | `target` | `HTMLElement \| null \| undefined \| () => HTMLElement \| null \| undefined` | The bindable element, or a getter that returns it once it is rendered |
-| `initialValues` | `Partial<V>` | Optional initial values for bindable properties |
+| `initialValues` | `V \| Partial<V>` | Optional initial values for bindable properties |
 
 | Member | Type | Description |
 |---|---|---|
-| `values` | `V` | Latest property values; reading from `render()` is reactive |
+| `values` | `V` (when complete `initialValues` are passed) or `Partial<V>` | Latest property values; reading from `render()` is reactive |
 
 - Binds on `hostConnected` and unbinds on `hostDisconnected`.
 - On every host update the target is re-resolved; if it changed, listeners are rebound to the new element.

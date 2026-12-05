@@ -64,7 +64,7 @@ export const App = component$(() => {
 
 | Parameter | Type | Description |
 |---|---|---|
-| `initialValues` | `Partial<V>` | Optional initial values for bindable properties |
+| `initialValues` | `V \| Partial<V>` | Optional initial values for bindable properties |
 | `options` | `{ syncOn? }` | Forwarded to `bind()`. Defaults to `syncOn: "define"` — see [Late-defined elements](#late-defined-elements) |
 
 Returns `{ ref, values }`:
@@ -72,7 +72,7 @@ Returns `{ ref, values }`:
 | Member | Type | Description |
 |---|---|---|
 | `ref` | `Signal<T \| undefined>` | Pass to the bindable element's `ref` prop |
-| `values` | `V` (reactive store) | Latest property values; reading from a template is reactive |
+| `values` | `V` (when complete `initialValues` are passed) or `Partial<V>` (reactive store) | Latest property values; reading from a template is reactive |
 
 - Binding runs in `useVisibleTask$` — it activates client-side after the component becomes visible.
 - The task tracks `ref.value`, so swapping the referenced element automatically rebinds.

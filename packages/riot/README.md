@@ -28,9 +28,9 @@ calling `this.update({ ... })` to merge the value into component state).
 Returns an `unbind` function. If `el` does not implement the wc-bindable
 protocol, the helper is a no-op and the returned function is safe to call.
 
-### `createWcBindable<V>(initialValues?, options?): WcBindableBinder<V>`
+### `createWcBindable<V>(initialValues?, options?): WcBindableBinder<V> | WcBindableBinder<Partial<V>>`
 
-Stateful helper. Holds a values object, mutates it as events arrive, and calls
+Stateful helper. Holds a values object (`V` when complete `initialValues: V` are given, `Partial<V>` when omitted or partial), mutates it as events arrive, and calls
 the supplied `update` callback (typically `() => this.update()`) so your
 template rerenders automatically.
 

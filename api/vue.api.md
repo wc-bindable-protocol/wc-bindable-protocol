@@ -17,8 +17,12 @@ export interface UseWcBindableOptions {
 ### `useWcBindable`
 
 ```ts
-export declare function useWcBindable<T extends HTMLElement, V extends object = Record<string, unknown>>(initialValues?: Partial<V>, options?: UseWcBindableOptions): {
+export declare function useWcBindable<T extends HTMLElement, V extends object = Record<string, unknown>>(initialValues: V, options?: UseWcBindableOptions): {
     ref: Ref<T | null>;
     values: V;
+};
+export declare function useWcBindable<T extends HTMLElement, V extends object = Record<string, unknown>>(initialValues?: Partial<V>, options?: UseWcBindableOptions): {
+    ref: Ref<T | null>;
+    values: Partial<V>;
 };
 ```

@@ -2,7 +2,7 @@
 
 This guide is for code that uses the `@wc-bindable/*` packages at a 0.x version and moves to 1.0. It says what to change, with an example before and after each change that needs code.
 
-**0.13.0 carries every breaking change of 1.0.** Upgrade to 0.13.0 or 0.14.0 first, work through this guide, and 1.0 then follows with no further breaking change. Every package has the same version, so upgrade them together.
+**0.13.0 carries almost every breaking change of 1.0.** Upgrade to 0.13.0 or 0.14.0 first, work through this guide, and only [§ 5](#5-the-framework-adapters) (initial-value typing in 1.0.0-rc.2) remains for 1.0. Every package has the same version, so upgrade them together.
 
 **On 0.12.0?** Its packages on npm were published from the wrong source tree, and every one of them is deprecated. Move to 0.12.1, or straight to 0.13.0.
 
@@ -10,7 +10,7 @@ Which sections apply depends on where you start:
 
 | You are on | Read |
 |---|---|
-| 0.13.0 or 0.14.0 | Nothing: neither the release candidate nor 1.0 changes anything for you |
+| 0.13.0, 0.14.0 or 1.0.0-rc.1 | [§ 5](#5-the-framework-adapters) if TypeScript code calls a stateful adapter with `V` and omits or partially supplies `initialValues`; nothing at run time |
 | 0.12.1 | [Environments](#1-environments), then everything marked **0.13** |
 | 0.10.x or 0.11.x | Everything. The changes marked **0.12** came first |
 | 0.9 or older | Everything, and [§ 3.4](#34-peers-older-than-010-are-no-longer-supported-012): a client or server older than 0.10 no longer interoperates |
@@ -285,7 +285,23 @@ class Workbench extends (await defineCompositeClass(options)) {
 
 **`@wc-bindable/angular` now works in an Angular application (0.13).** Every earlier release failed to compile with `NG2012` at `imports: [WcBindableDirective]`, because it was built without the Angular compiler. If you worked around it by calling `bind()` from core, the directive is now an option; the workaround keeps working. The lowest supported Angular is 17.0.0.
 
-The adapters' behavior did not change. The README says what each adapter does and where they differ, under "What every adapter does, and where they differ".
+**Omitted or partial `initialValues` are reflected in the return type (1.0.0-rc.2).** When a stateful adapter (`useWcBindable`, `createWcBindable` or `WcBindableController`) is given a value type `V` without complete `initialValues: V`, the returned `values` / `state` is now typed as `Partial<V>` (and `subjects` / `signals` / `states` in RxJS, TC39 Signals and VanJS as `Partial<…>`) rather than `V`, because properties not supplied in `initialValues` are `undefined` before `bind()` runs its initial sync. Passing complete `initialValues: V` keeps `V`. Nothing changes at run time.
+
+```tsx
+// Before (up to 1.0.0-rc.1): compiled, then threw on the first render
+const [ref, values] = useWcBindable<HTMLElement, { value: string }>();
+values.value.toUpperCase();
+
+// After: either supply complete initial values…
+const [ref, values] = useWcBindable<HTMLElement, { value: string }>({ value: "" });
+values.value.toUpperCase();
+
+// …or handle `undefined` before the initial sync
+const [ref, values] = useWcBindable<HTMLElement, { value: string }>();
+values.value?.toUpperCase();
+```
+
+**`@wc-bindable/vue` rebinds when the template `ref` changes (1.0.0-rc.2).** `useWcBindable()` watches `ref` instead of binding once in `onMounted`, so elements rendered conditionally (`v-if`) or replaced (`:key`) are bound when attached and unbound when removed. The README says what each adapter does and where they differ, under "What every adapter does, and where they differ".
 
 ---
 

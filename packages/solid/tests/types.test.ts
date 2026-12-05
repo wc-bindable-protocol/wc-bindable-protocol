@@ -14,11 +14,28 @@ interface Values {
 }
 
 describe("types of @wc-bindable/solid", () => {
-  it("createWcBindable returns an accessor of the values and a ref function", () => {
-    expectTypeOf(createWcBindable<Values>).returns.toEqualTypeOf<readonly [Accessor<Values>, (el: HTMLElement) => void]>();
+  it("createWcBindable returns V for complete initial values and Partial<V> when omitted or partial", () => {
+    const withFull = () => createWcBindable<Values>({ value: "", count: 0 });
+    expectTypeOf<ReturnType<typeof withFull>>().toEqualTypeOf<readonly [Accessor<Values>, (el: HTMLElement) => void]>();
+
+    const withOmitted = () => createWcBindable<Values>();
+    expectTypeOf<ReturnType<typeof withOmitted>>().toEqualTypeOf<readonly [Accessor<Partial<Values>>, (el: HTMLElement) => void]>();
+
+    const withPartial = () => createWcBindable<Values>({ count: 0 });
+    expectTypeOf<ReturnType<typeof withPartial>>().toEqualTypeOf<readonly [Accessor<Partial<Values>>, (el: HTMLElement) => void]>();
+
     const untyped = () => createWcBindable();
     expectTypeOf<ReturnType<typeof untyped>>().toEqualTypeOf<readonly [Accessor<Record<string, unknown>>, (el: HTMLElement) => void]>();
-    expectTypeOf(createWcBindable<Values>).parameter(0).toEqualTypeOf<Partial<Values> | undefined>();
+
+    expectTypeOf<Parameters<typeof createWcBindable<Values>>>().toEqualTypeOf<
+      [initialValues?: Partial<Values>, options?: WcBindableOptions]
+    >();
+
+    if (false as boolean) {
+      const [values] = withOmitted();
+      // @ts-expect-error `value` is `string | undefined` before initial sync
+      values().value.toUpperCase();
+    }
   });
 
   it("the directive takes the element, an accessor of the callback, and options", () => {

@@ -30,12 +30,23 @@ export type WcBindableSignals<V extends object> = {
   [K in keyof V]: Signal.State<V[K]>;
 };
 
-export interface WcBindableBinder<V extends object> {
-  readonly signals: WcBindableSignals<V>;
+export interface WcBindableBinder<
+  V extends object,
+  S = WcBindableSignals<V>,
+> {
+  readonly signals: S;
   bind(el: Element): void;
   unbind(): void;
 }
 
+export function createWcBindable<V extends object = Record<string, unknown>>(
+  initialValues: V,
+  options?: WcBindableOptions,
+): WcBindableBinder<V>;
+export function createWcBindable<V extends object = Record<string, unknown>>(
+  initialValues?: Partial<V>,
+  options?: WcBindableOptions,
+): WcBindableBinder<V, Partial<WcBindableSignals<V>>>;
 export function createWcBindable<V extends object = Record<string, unknown>>(
   initialValues: Partial<V> = {},
   options: WcBindableOptions = {},

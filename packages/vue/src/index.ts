@@ -1,4 +1,4 @@
-import { ref, onMounted, onUnmounted, reactive } from "vue";
+import { shallowRef, watch, reactive } from "vue";
 import type { Ref } from "vue";
 import { bind, type BindOptions } from "@wc-bindable/core";
 
@@ -33,32 +33,50 @@ export function useWcBindable<
   T extends HTMLElement,
   V extends object = Record<string, unknown>,
 >(
+  initialValues: V,
+  options?: UseWcBindableOptions,
+): { ref: Ref<T | null>; values: V };
+export function useWcBindable<
+  T extends HTMLElement,
+  V extends object = Record<string, unknown>,
+>(
+  initialValues?: Partial<V>,
+  options?: UseWcBindableOptions,
+): { ref: Ref<T | null>; values: Partial<V> };
+export function useWcBindable<
+  T extends HTMLElement,
+  V extends object = Record<string, unknown>,
+>(
   initialValues: Partial<V> = {},
   options: UseWcBindableOptions = {},
-): { ref: Ref<T | null>; values: V } {
-  const templateRef = ref<T | null>(null) as Ref<T | null>;
+) {
+  const templateRef: Ref<T | null> = shallowRef<T | null>(null);
   const values = reactive<V>({ ...initialValues } as V);
 
-  let unbind: (() => void) | undefined;
+  // Vue's `setRef` already queues attaching an element ref as a post-render
+  // effect (after the subtree is inserted and `connectedCallback` has run) and
+  // clears it synchronously on unmount. `flush: "sync"` runs right inside each
+  // `setRef` write — including the single post-flush pass of initial `mount()`,
+  // which a `flush: "post"` watcher misses by one tick.
+  watch(
+    templateRef,
+    (el, _prev, onCleanup) => {
+      if (!el) return;
 
-  onMounted(() => {
-    const el = templateRef.value;
-    if (!el) return;
+      // No `isWcBindable()` gate: bind() already returns a no-op cleanup for
+      // a non-bindable target, and the gate is precisely what defeated
+      // `syncOn: "define"` — it fails for a not-yet-upgraded custom element,
+      // and watching `templateRef` does not re-run to notice the upgrade.
+      const unbind = bind(el, (name, value) => {
+        (values as Record<string, unknown>)[name] = value;
+        // Read at call time, so the caller may replace `options.onUpdate`.
+        options.onUpdate?.(name, value);
+      }, { syncOn: options.syncOn ?? "define" });
 
-    // No `isWcBindable()` gate: bind() already returns a no-op cleanup for
-    // a non-bindable target, and the gate is precisely what defeated
-    // `syncOn: "define"` — it fails for a not-yet-upgraded custom element,
-    // and onMounted does not run again to notice the upgrade.
-    unbind = bind(el, (name, value) => {
-      (values as Record<string, unknown>)[name] = value;
-      // Read at call time, so the caller may replace `options.onUpdate`.
-      options.onUpdate?.(name, value);
-    }, { syncOn: options.syncOn ?? "define" });
-  });
+      onCleanup(unbind);
+    },
+    { flush: "sync" },
+  );
 
-  onUnmounted(() => {
-    unbind?.();
-  });
-
-  return { ref: templateRef, values: values as V };
+  return { ref: templateRef, values: values as never };
 }

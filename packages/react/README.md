@@ -33,7 +33,7 @@ function App() {
 |---|---|---|
 | `T` | generic | The element type (e.g. `HTMLElement`) |
 | `V` | generic | Optional shape of the bindable values object |
-| `initialValues` | `Partial<V>` | Optional initial values for bindable properties |
+| `initialValues` | `V \| Partial<V>` | Optional initial values for bindable properties |
 | `options` | `{ syncOn?, onUpdate? }` | `syncOn` is forwarded to `bind()` and defaults to `"define"` — see [Late-defined elements](#late-defined-elements). `onUpdate(name, value)` is called for every update — see [Every update: `onUpdate`](#every-update-onupdate) |
 
 **Returns:** `[ref, values, el]`
@@ -41,7 +41,7 @@ function App() {
 | Return | Type | Description |
 |---|---|---|
 | `ref` | `(node: T \| null) => void` | Callback ref to attach to the target element |
-| `values` | `V` | Reactive object containing the latest property values |
+| `values` | `V` (when complete `initialValues` are passed) or `Partial<V>` | Reactive object containing the latest property values |
 | `el` | `T \| null` | The bound element, `null` until the ref has been attached — see [Inputs and commands](#inputs-and-commands) |
 
 - Automatically calls `bind()` on mount and cleans up on unmount.

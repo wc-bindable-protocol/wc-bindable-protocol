@@ -81,6 +81,18 @@ const SIGNAL_OPTIONS: object = { ownedWrite: true };
 
 export function createWcBindable<
   V extends object = Record<string, unknown>,
+>(
+  initialValues: V,
+  options?: WcBindableOptions,
+): readonly [Accessor<V>, (el: HTMLElement) => void];
+export function createWcBindable<
+  V extends object = Record<string, unknown>,
+>(
+  initialValues?: Partial<V>,
+  options?: WcBindableOptions,
+): readonly [Accessor<Partial<V>>, (el: HTMLElement) => void];
+export function createWcBindable<
+  V extends object = Record<string, unknown>,
 >(initialValues: Partial<V> = {}, options: WcBindableOptions = {}) {
   const [values, setValues] = createSignal<V>(initialValues as V, SIGNAL_OPTIONS);
   const onUpdate = (name: string, value: unknown) => {

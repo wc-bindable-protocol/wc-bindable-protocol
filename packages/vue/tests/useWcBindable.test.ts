@@ -1,6 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { mount } from "@vue/test-utils";
-import { defineComponent, h, nextTick } from "vue";
+import { defineComponent, h, nextTick, ref as vueRef } from "vue";
 import { useWcBindable } from "../src/index.js";
 import type { WcBindableDeclaration } from "@wc-bindable/core";
 
@@ -174,5 +174,144 @@ describe("useWcBindable (Vue)", () => {
     el.dispatchEvent(new CustomEvent(`${tag}:value-changed`, { detail: "after" }));
     await nextTick();
     expect(wrapper.vm.values.value).toBe("");
+  });
+
+  it("binds an element rendered conditionally after initial mount", async () => {
+    const show = vueRef(false);
+    const onUpdate = vi.fn();
+    const connTag = "vue-test-conditional-connect";
+    if (!customElements.get(connTag)) {
+      class ConnInput extends HTMLElement {
+        static wcBindable: WcBindableDeclaration = {
+          protocol: "wc-bindable",
+          version: 1,
+          properties: [{ name: "value", event: `${connTag}:value-changed` }],
+        };
+        value = "before-connect";
+        connectedCallback() {
+          this.value = "on-connect";
+        }
+      }
+      customElements.define(connTag, ConnInput);
+    }
+
+    const Comp = defineComponent({
+      setup() {
+        const { ref, values } = useWcBindable<HTMLElement>({ value: "init" }, { onUpdate });
+        return { elRef: ref, values, show };
+      },
+      render() {
+        return h("div", [this.show ? h(connTag, { ref: "elRef" }) : null]);
+      },
+    });
+
+    const wrapper = mount(Comp, { attachTo: document.body });
+    expect(wrapper.vm.values.value).toBe("init");
+    expect(wrapper.vm.elRef).toBeNull();
+    expect(onUpdate).not.toHaveBeenCalled();
+
+    show.value = true;
+    await nextTick();
+
+    const el = wrapper.element.querySelector(connTag) as HTMLElement;
+    expect(wrapper.vm.elRef).toBe(el);
+    expect(wrapper.vm.values.value).toBe("on-connect");
+    expect(onUpdate).toHaveBeenCalledWith("value", "on-connect");
+
+    el.dispatchEvent(new CustomEvent(`${connTag}:value-changed`, { detail: "updated" }));
+    await nextTick();
+    expect(wrapper.vm.values.value).toBe("updated");
+
+    wrapper.unmount();
+  });
+
+  it("unbinds a hidden element and binds the new element when toggled back on", async () => {
+    const show = vueRef(true);
+    const onUpdate = vi.fn();
+    const Comp = defineComponent({
+      setup() {
+        const { ref, values } = useWcBindable<HTMLElement>({ value: "" }, { onUpdate });
+        return { elRef: ref, values, show };
+      },
+      render() {
+        return h("div", [this.show ? h(TAG, { ref: "elRef" }) : null]);
+      },
+    });
+
+    const wrapper = mount(Comp, { attachTo: document.body });
+    const first = wrapper.element.querySelector(TAG) as HTMLElement;
+
+    first.dispatchEvent(new CustomEvent("vue-test-input:value-changed", { detail: "from-first" }));
+    await nextTick();
+    expect(wrapper.vm.values.value).toBe("from-first");
+
+    show.value = false;
+    await nextTick();
+    expect(wrapper.vm.elRef).toBeNull();
+    onUpdate.mockClear();
+
+    // Detached element must no longer update `values` or invoke `onUpdate`.
+    first.dispatchEvent(new CustomEvent("vue-test-input:value-changed", { detail: "stale-while-hidden" }));
+    await nextTick();
+    expect(wrapper.vm.values.value).toBe("from-first");
+    expect(onUpdate).not.toHaveBeenCalled();
+
+    show.value = true;
+    await nextTick();
+    const second = wrapper.element.querySelector(TAG) as HTMLElement;
+    expect(second).not.toBe(first);
+    expect(wrapper.vm.elRef).toBe(second);
+    onUpdate.mockClear();
+
+    first.dispatchEvent(new CustomEvent("vue-test-input:value-changed", { detail: "stale-after-remount" }));
+    await nextTick();
+    expect(wrapper.vm.values.value).not.toBe("stale-after-remount");
+    expect(onUpdate).not.toHaveBeenCalled();
+
+    second.dispatchEvent(new CustomEvent("vue-test-input:value-changed", { detail: "from-second" }));
+    await nextTick();
+    expect(wrapper.vm.values.value).toBe("from-second");
+    expect(onUpdate).toHaveBeenCalledWith("value", "from-second");
+
+    wrapper.unmount();
+  });
+
+  it("rebinds when the target element is replaced directly by key", async () => {
+    const currentKey = vueRef("a");
+    const onUpdate = vi.fn();
+    const Comp = defineComponent({
+      setup() {
+        const { ref, values } = useWcBindable<HTMLElement>({ value: "" }, { onUpdate });
+        return { elRef: ref, values, currentKey };
+      },
+      render() {
+        return h("div", [h(TAG, { key: this.currentKey, ref: "elRef" })]);
+      },
+    });
+
+    const wrapper = mount(Comp, { attachTo: document.body });
+    const first = wrapper.element.querySelector(TAG) as HTMLElement;
+
+    first.dispatchEvent(new CustomEvent("vue-test-input:value-changed", { detail: "first" }));
+    await nextTick();
+    expect(wrapper.vm.values.value).toBe("first");
+
+    currentKey.value = "b";
+    await nextTick();
+    const second = wrapper.element.querySelector(TAG) as HTMLElement;
+    expect(second).not.toBe(first);
+    onUpdate.mockClear();
+
+    first.dispatchEvent(new CustomEvent("vue-test-input:value-changed", { detail: "stale" }));
+    await nextTick();
+    expect(wrapper.vm.values.value).toBe("first");
+    expect(onUpdate).not.toHaveBeenCalled();
+
+    second.dispatchEvent(new CustomEvent("vue-test-input:value-changed", { detail: "second" }));
+    await nextTick();
+    expect(wrapper.vm.values.value).toBe("second");
+    expect(onUpdate).toHaveBeenCalledWith("value", "second");
+
+    wrapper.unmount();
   });
 });

@@ -33,9 +33,9 @@ with each update (typically writing to a `Signal.State` you control).
 Returns an `unbind` function. If `el` does not implement the wc-bindable
 protocol, the helper is a no-op and the returned function is safe to call.
 
-### `createWcBindable<V>(initialValues?, options?): WcBindableBinder<V>`
+### `createWcBindable<V>(initialValues?, options?)`
 
-Stateful helper. Pre-creates one `Signal.State` per key in `initialValues` and
+Stateful helper. Pre-creates one `Signal.State` per key in `initialValues` (`WcBindableSignals<V>` when complete `initialValues: V` are given, `Partial<WcBindableSignals<V>>` when omitted or partial) and
 keeps each signal's value in sync with the component's matching declared
 property.
 
