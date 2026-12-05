@@ -1,3 +1,19 @@
+# Unreleased
+
+Changes since v1.0.0-rc.2. The release commit sets the version and the package
+table.
+
+## Fixes
+
+- **`@wc-bindable/remote` — the documentation comment of `syncTimeoutMs` names
+  the code the deadline rejects with (#116).** The comment, which editors show
+  on hover, still said `WC_BINDABLE_PROTOCOL_ERROR`, the code up to 0.12. Since
+  0.13.0 the deadline rejects with `WC_BINDABLE_SYNC_TIMEOUT`, as
+  SPEC-extensions.md and the package README say. The comment now names that
+  code and says how it differs from a refused `sync` response: a refusal comes
+  back on every reconnect, and a missing response can be transient. Nothing
+  changes at run time or in the types.
+
 # v1.0.0-rc.2
 
 The second release candidate of 1.0. It fixes an unsoundness in the TypeScript
