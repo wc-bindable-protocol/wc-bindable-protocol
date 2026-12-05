@@ -1,9 +1,29 @@
-# Unreleased
+# v1.0.0-rc.3
 
-Changes since v1.0.0-rc.2. The release commit sets the version and the package
-table.
+The third release candidate of 1.0. It corrects a documentation comment in
+`@wc-bindable/remote` (#116) and adds two rows to the specification's table of
+open questions (#118, #67). Nothing changes at run time or in the types of any
+package. It is published under the dist-tag `next`, so a plain `npm install`
+keeps getting 0.14.0.
 
-## Fixes
+```bash
+npm install @wc-bindable/core@next @wc-bindable/react@next
+```
+
+Install every `@wc-bindable/*` package of an application from `next`. A package
+of the candidate depends on the candidate's `@wc-bindable/core`, and npm puts it
+next to a 0.14 one instead of replacing it.
+
+**Coming from 1.0.0-rc.2:** there is nothing to change. **Coming from 0.13, 0.14
+or 1.0.0-rc.1:** the changes of 1.0.0-rc.2 apply — see its section below and
+[MIGRATION.md § 5](MIGRATION.md#5-the-framework-adapters). **Coming from 0.12 or
+earlier:** 0.13.0 carries the rest of the breaking changes of 1.0, and
+[MIGRATION.md](MIGRATION.md) says what to change.
+
+No change in this candidate is breaking, so the four-week candidate trial that
+started with 1.0.0-rc.2 goes on.
+
+## Fixes since `1.0.0-rc.2`
 
 - **`@wc-bindable/remote` — the documentation comment of `syncTimeoutMs` names
   the code the deadline rejects with (#116).** The comment, which editors show
@@ -24,6 +44,33 @@ table.
   the table states the condition under which it can be added after 1.0 without
   breaking. Neither field is part of 1.0, and no requirement changes
   ([SPEC-CHANGELOG.md](SPEC-CHANGELOG.md)).
+
+## Packages
+
+| Package | Version |
+|---------|---------|
+| `@wc-bindable/core` | 1.0.0-rc.3 |
+| `@wc-bindable/react` | 1.0.0-rc.3 |
+| `@wc-bindable/vue` | 1.0.0-rc.3 |
+| `@wc-bindable/angular` | 1.0.0-rc.3 |
+| `@wc-bindable/svelte` | 1.0.0-rc.3 |
+| `@wc-bindable/alpine` | 1.0.0-rc.3 |
+| `@wc-bindable/lit` | 1.0.0-rc.3 |
+| `@wc-bindable/marko` | 1.0.0-rc.3 |
+| `@wc-bindable/mithril` | 1.0.0-rc.3 |
+| `@wc-bindable/preact` | 1.0.0-rc.3 |
+| `@wc-bindable/qwik` | 1.0.0-rc.3 |
+| `@wc-bindable/riot` | 1.0.0-rc.3 |
+| `@wc-bindable/solid` | 1.0.0-rc.3 |
+| `@wc-bindable/stencil` | 1.0.0-rc.3 |
+| `@wc-bindable/vanjs` | 1.0.0-rc.3 |
+| `@wc-bindable/mobx` | 1.0.0-rc.3 |
+| `@wc-bindable/rxjs` | 1.0.0-rc.3 |
+| `@wc-bindable/signals` | 1.0.0-rc.3 |
+| `@wc-bindable/composite` | 1.0.0-rc.3 |
+| `@wc-bindable/remote` | 1.0.0-rc.3 |
+
+---
 
 # v1.0.0-rc.2
 
