@@ -28,9 +28,9 @@ with each update (typically writing into your own observable).
 Returns an `unbind` function. If `el` does not implement the wc-bindable
 protocol, the helper is a no-op and the returned function is safe to call.
 
-### `createWcBindable<V>(initialValues?, options?): WcBindableBinder<V>`
+### `createWcBindable<V>(initialValues?, options?): WcBindableBinder<V> | WcBindableBinder<Partial<V>>`
 
-Stateful helper. Creates a single MobX observable object whose fields are kept
+Stateful helper. Creates a single MobX observable object (`V` when complete `initialValues: V` are given, `Partial<V>` when omitted or partial) whose fields are kept
 in sync with the component's declared properties.
 
 Returns `{ state, bind, unbind }`. Call `bind(el)` to attach to the element

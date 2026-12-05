@@ -29,9 +29,9 @@ with each update (typically writing to a `van.state` you control).
 Returns an `unbind` function. If `el` does not implement the wc-bindable
 protocol, the helper is a no-op and the returned function is safe to call.
 
-### `createWcBindable<V>(initialValues?, options?): WcBindableBinder<V>`
+### `createWcBindable<V>(initialValues?, options?)`
 
-Stateful helper. Pre-creates one `van.state` per key in `initialValues` and
+Stateful helper. Pre-creates one `van.state` per key in `initialValues` (`WcBindableStates<V>` when complete `initialValues: V` are given, `Partial<WcBindableStates<V>>` when omitted or partial) and
 keeps each state's `.val` in sync with the component's matching declared
 property.
 

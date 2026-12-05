@@ -65,13 +65,13 @@ Solid 2 has no `use:` directives. `wcBindableRef` does the same, in both version
 
 ## API
 
-### `createWcBindable(initialValues?, options?)`
+### `createWcBindable<V>(initialValues?, options?)`
 
 **Returns:** `[values, directive]`
 
 | Return | Type | Description |
 |---|---|---|
-| `values` | `Accessor<Record<string, unknown>>` | Signal with the latest property values |
+| `values` | `Accessor<V>` (when complete `initialValues` are passed) or `Accessor<Partial<V>>` | Signal with the latest property values |
 | `directive` | `(el: HTMLElement) => void` | Pass to `ref` to bind the element |
 
 ### `wcBindableRef(onUpdate, options?)`

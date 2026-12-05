@@ -44,7 +44,8 @@ export type WcBindableState<V extends object> = V;
 ### `createWcBindable`
 
 ```ts
-export declare function createWcBindable<V extends object = Record<string, unknown>>(initialValues?: Partial<V>, options?: WcBindableOptions): WcBindableBinder<V>;
+export declare function createWcBindable<V extends object = Record<string, unknown>>(initialValues: V, options?: WcBindableOptions): WcBindableBinder<V>;
+export declare function createWcBindable<V extends object = Record<string, unknown>>(initialValues?: Partial<V>, options?: WcBindableOptions): WcBindableBinder<Partial<V>>;
 ```
 
 ### `wcBindable`

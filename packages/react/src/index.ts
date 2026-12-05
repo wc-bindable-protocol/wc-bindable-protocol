@@ -31,6 +31,20 @@ export interface UseWcBindableOptions {
 export function useWcBindable<
   T extends HTMLElement,
   V extends object = Record<string, unknown>,
+>(
+  initialValues: V,
+  options?: UseWcBindableOptions,
+): readonly [(node: T | null) => void, V, T | null];
+export function useWcBindable<
+  T extends HTMLElement,
+  V extends object = Record<string, unknown>,
+>(
+  initialValues?: Partial<V>,
+  options?: UseWcBindableOptions,
+): readonly [(node: T | null) => void, Partial<V>, T | null];
+export function useWcBindable<
+  T extends HTMLElement,
+  V extends object = Record<string, unknown>,
 >(initialValues: Partial<V> = {}, options: UseWcBindableOptions = {}) {
   const [el, setEl] = useState<T | null>(null);
   const [values, setValues] = useState<V>(initialValues as V);

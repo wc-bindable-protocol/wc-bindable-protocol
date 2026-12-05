@@ -33,9 +33,23 @@ export function useWcBindable<
   T extends HTMLElement,
   V extends object = Record<string, unknown>,
 >(
+  initialValues: V,
+  options?: UseWcBindableOptions,
+): { ref: Ref<T | null>; values: V };
+export function useWcBindable<
+  T extends HTMLElement,
+  V extends object = Record<string, unknown>,
+>(
+  initialValues?: Partial<V>,
+  options?: UseWcBindableOptions,
+): { ref: Ref<T | null>; values: Partial<V> };
+export function useWcBindable<
+  T extends HTMLElement,
+  V extends object = Record<string, unknown>,
+>(
   initialValues: Partial<V> = {},
   options: UseWcBindableOptions = {},
-): { ref: Ref<T | null>; values: V } {
+) {
   const templateRef: Ref<T | null> = shallowRef<T | null>(null);
   const values = reactive<V>({ ...initialValues } as V);
 
@@ -64,5 +78,5 @@ export function useWcBindable<
     { flush: "sync" },
   );
 
-  return { ref: templateRef, values: values as V };
+  return { ref: templateRef, values: values as never };
 }

@@ -30,12 +30,23 @@ export type WcBindableStates<V extends object> = {
   [K in keyof V]: State<V[K]>;
 };
 
-export interface WcBindableBinder<V extends object> {
-  readonly states: WcBindableStates<V>;
+export interface WcBindableBinder<
+  V extends object,
+  S = WcBindableStates<V>,
+> {
+  readonly states: S;
   bind(el: Element): void;
   unbind(): void;
 }
 
+export function createWcBindable<V extends object = Record<string, unknown>>(
+  initialValues: V,
+  options?: WcBindableOptions,
+): WcBindableBinder<V>;
+export function createWcBindable<V extends object = Record<string, unknown>>(
+  initialValues?: Partial<V>,
+  options?: WcBindableOptions,
+): WcBindableBinder<V, Partial<WcBindableStates<V>>>;
 export function createWcBindable<V extends object = Record<string, unknown>>(
   initialValues: Partial<V> = {},
   options: WcBindableOptions = {},

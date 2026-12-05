@@ -37,6 +37,14 @@ export interface WcBindableBinder<V extends object> {
 }
 
 export function createWcBindable<V extends object = Record<string, unknown>>(
+  initialValues: V,
+  options?: CreateWcBindableOptions,
+): WcBindableBinder<V>;
+export function createWcBindable<V extends object = Record<string, unknown>>(
+  initialValues?: Partial<V>,
+  options?: CreateWcBindableOptions,
+): WcBindableBinder<Partial<V>>;
+export function createWcBindable<V extends object = Record<string, unknown>>(
   initialValues: Partial<V> = {},
   options: CreateWcBindableOptions = {},
 ): WcBindableBinder<V> {

@@ -22,8 +22,12 @@ export interface WcBindableOptions {
 ### `createWcBindable`
 
 ```ts
-export declare function createWcBindable<V extends object = Record<string, unknown>>(initialValues?: Partial<V>, options?: WcBindableOptions): readonly [
+export declare function createWcBindable<V extends object = Record<string, unknown>>(initialValues: V, options?: WcBindableOptions): readonly [
     Accessor<V>,
+    (el: HTMLElement) => void
+];
+export declare function createWcBindable<V extends object = Record<string, unknown>>(initialValues?: Partial<V>, options?: WcBindableOptions): readonly [
+    Accessor<Partial<V>>,
     (el: HTMLElement) => void
 ];
 ```

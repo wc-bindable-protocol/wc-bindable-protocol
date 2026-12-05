@@ -15,17 +15,32 @@ interface Values {
 }
 
 describe("types of @wc-bindable/qwik", () => {
-  it("the element type and the values type reach what useWcBindable returns", () => {
-    expectTypeOf<ReturnType<typeof useWcBindable<HTMLInputElement, Values>>>().toEqualTypeOf<{ ref: Signal<HTMLInputElement | undefined>; values: Values }>();
+  it("preserves complete initial values as V, and reflects omitted or partial initial values as Partial<V>", () => {
+    const withFull = () => useWcBindable<HTMLInputElement, Values>({ value: "", count: 0 });
+    expectTypeOf<ReturnType<typeof withFull>>().toEqualTypeOf<{ ref: Signal<HTMLInputElement | undefined>; values: Values }>();
+
+    const withOmitted = () => useWcBindable<HTMLInputElement, Values>();
+    expectTypeOf<ReturnType<typeof withOmitted>>().toEqualTypeOf<{ ref: Signal<HTMLInputElement | undefined>; values: Partial<Values> }>();
+
+    const withPartial = () => useWcBindable<HTMLInputElement, Values>({ count: 0 });
+    expectTypeOf<ReturnType<typeof withPartial>>().toEqualTypeOf<{ ref: Signal<HTMLInputElement | undefined>; values: Partial<Values> }>();
+
+    if (false as boolean) {
+      const { values } = withOmitted();
+      // @ts-expect-error `value` is `string | undefined` before initial sync
+      values.value.toUpperCase();
+    }
   });
 
   it("the values default to a record of unknown", () => {
-    expectTypeOf<ReturnType<typeof useWcBindable<HTMLInputElement>>>().toEqualTypeOf<{ ref: Signal<HTMLInputElement | undefined>; values: Record<string, unknown> }>();
+    const untyped = () => useWcBindable<HTMLInputElement>();
+    expectTypeOf<ReturnType<typeof untyped>>().toEqualTypeOf<{ ref: Signal<HTMLInputElement | undefined>; values: Record<string, unknown> }>();
   });
 
-  it("the initial values are partial, and syncOn is the one bind() takes", () => {
-    expectTypeOf(useWcBindable<HTMLInputElement, Values>).parameter(0).toEqualTypeOf<Partial<Values> | undefined>();
-    expectTypeOf(useWcBindable<HTMLInputElement, Values>).parameter(1).toEqualTypeOf<UseWcBindableOptions | undefined>();
+  it("the initial values accept Partial<V> or V, and syncOn is the one bind() takes", () => {
+    expectTypeOf<Parameters<typeof useWcBindable<HTMLInputElement, Values>>>().toEqualTypeOf<
+      [initialValues?: Partial<Values>, options?: UseWcBindableOptions]
+    >();
     expectTypeOf<UseWcBindableOptions["syncOn"]>().toEqualTypeOf<BindOptions["syncOn"]>();
   });
 });
@@ -35,10 +50,17 @@ import type { Signal as SignalV2 } from "@qwik.dev/core";
 import { useWcBindable as useWcBindableV2 } from "../src/v2.js";
 
 describe("types of @wc-bindable/qwik/v2", () => {
-  it("the element type and the values type reach what useWcBindable returns", () => {
-    expectTypeOf<ReturnType<typeof useWcBindableV2<HTMLInputElement, Values>>>().toEqualTypeOf<{
+  it("preserves complete initial values as V, and reflects omitted or partial initial values as Partial<V>", () => {
+    const withFull = () => useWcBindableV2<HTMLInputElement, Values>({ value: "", count: 0 });
+    expectTypeOf<ReturnType<typeof withFull>>().toEqualTypeOf<{
       ref: SignalV2<HTMLInputElement | undefined>;
       values: Values;
+    }>();
+
+    const withOmitted = () => useWcBindableV2<HTMLInputElement, Values>();
+    expectTypeOf<ReturnType<typeof withOmitted>>().toEqualTypeOf<{
+      ref: SignalV2<HTMLInputElement | undefined>;
+      values: Partial<Values>;
     }>();
   });
 });

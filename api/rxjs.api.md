@@ -20,8 +20,8 @@ export type UnbindFn = () => void;
 ### `WcBindableBinder`
 
 ```ts
-export interface WcBindableBinder<V extends object> {
-    readonly subjects: WcBindableSubjects<V>;
+export interface WcBindableBinder<V extends object, S = WcBindableSubjects<V>> {
+    readonly subjects: S;
     bind(el: Element): void;
     unbind(): void;
 }
@@ -46,7 +46,8 @@ export type WcBindableSubjects<V extends object> = {
 ### `createWcBindable`
 
 ```ts
-export declare function createWcBindable<V extends object = Record<string, unknown>>(initialValues?: Partial<V>, options?: WcBindableOptions): WcBindableBinder<V>;
+export declare function createWcBindable<V extends object = Record<string, unknown>>(initialValues: V, options?: WcBindableOptions): WcBindableBinder<V>;
+export declare function createWcBindable<V extends object = Record<string, unknown>>(initialValues?: Partial<V>, options?: WcBindableOptions): WcBindableBinder<V, Partial<WcBindableSubjects<V>>>;
 ```
 
 ### `wcBindable`

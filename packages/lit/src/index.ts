@@ -18,8 +18,33 @@ export interface WcBindableControllerOptions {
   syncOn?: BindOptions["syncOn"];
 }
 
-export class WcBindableController<V extends object = Record<string, unknown>>
-  implements ReactiveController
+export interface WcBindableController<V extends object = Record<string, unknown>>
+  extends ReactiveController
+{
+  values: V;
+  hostConnected(): void;
+  hostDisconnected(): void;
+  hostUpdated(): void;
+}
+
+export interface WcBindableControllerConstructor {
+  new <V extends object = Record<string, unknown>>(
+    host: ReactiveControllerHost,
+    target: WcBindableTarget,
+    initialValues: V,
+    options?: WcBindableControllerOptions,
+  ): WcBindableController<V>;
+  new <V extends object = Record<string, unknown>>(
+    host: ReactiveControllerHost,
+    target: WcBindableTarget,
+    initialValues?: Partial<V>,
+    options?: WcBindableControllerOptions,
+  ): WcBindableController<Partial<V>>;
+  readonly prototype: WcBindableController;
+}
+
+class WcBindableControllerImpl<V extends object = Record<string, unknown>>
+  implements WcBindableController<V>
 {
   values: V;
 
@@ -85,3 +110,6 @@ export class WcBindableController<V extends object = Record<string, unknown>>
     this.currentTarget = null;
   }
 }
+
+export const WcBindableController: WcBindableControllerConstructor =
+  WcBindableControllerImpl as WcBindableControllerConstructor;

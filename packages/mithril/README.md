@@ -27,9 +27,9 @@ the adapter does no redraw — you decide what to do with each update.
 Returns an `unbind` function. If `el` does not implement the wc-bindable
 protocol, the helper is a no-op and the returned function is safe to call.
 
-### `createWcBindable<V>(initialValues?, options?): WcBindableState<V>`
+### `createWcBindable<V>(initialValues?, options?): WcBindableState<V> | WcBindableState<Partial<V>>`
 
-Stateful helper. Holds a values object, mutates it as events arrive, and calls
+Stateful helper. Holds a values object (`V` when complete `initialValues: V` are given, `Partial<V>` when omitted or partial), mutates it as events arrive, and calls
 `m.redraw()` so your `view()` rerenders automatically.
 
 Returns `{ values, oncreate, onremove }` — wire those directly into your

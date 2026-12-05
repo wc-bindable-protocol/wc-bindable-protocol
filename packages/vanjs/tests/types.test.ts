@@ -6,7 +6,7 @@
 // locally. Each `expectTypeOf` is a compile-time assertion.
 import { describe, expectTypeOf, it } from "vitest";
 import type { State } from "vanjs-core";
-import { createWcBindable, wcBindable, type OnUpdate, type UnbindFn, type WcBindableBinder } from "../src/index.js";
+import { createWcBindable, wcBindable, type OnUpdate, type UnbindFn, type WcBindableBinder, type WcBindableStates } from "../src/index.js";
 
 interface Values {
   value: string;
@@ -14,12 +14,26 @@ interface Values {
 }
 
 describe("types of @wc-bindable/vanjs", () => {
-  it("createWcBindable carries the values type into the binder", () => {
-    expectTypeOf(createWcBindable<Values>).returns.toEqualTypeOf<WcBindableBinder<Values>>();
+  it("createWcBindable carries complete states for complete initial values, and partial states otherwise", () => {
+    const withFull = () => createWcBindable<Values>({ value: "", count: 0 });
+    expectTypeOf<ReturnType<typeof withFull>>().toEqualTypeOf<WcBindableBinder<Values>>();
+
+    const withOmitted = () => createWcBindable<Values>();
+    expectTypeOf<ReturnType<typeof withOmitted>>().toEqualTypeOf<WcBindableBinder<Values, Partial<WcBindableStates<Values>>>>();
+
+    const withPartial = () => createWcBindable<Values>({ count: 0 });
+    expectTypeOf<ReturnType<typeof withPartial>>().toEqualTypeOf<WcBindableBinder<Values, Partial<WcBindableStates<Values>>>>();
+
     expectTypeOf<WcBindableBinder<Values>["states"]>().toEqualTypeOf<{ value: State<string>; count: State<number> }>();
     expectTypeOf<WcBindableBinder<Values>["bind"]>().toEqualTypeOf<(el: Element) => void>();
     expectTypeOf<WcBindableBinder<Values>["unbind"]>().toEqualTypeOf<() => void>();
-    expectTypeOf(createWcBindable<Values>).parameter(0).toEqualTypeOf<Partial<Values> | undefined>();
+    expectTypeOf<Parameters<typeof createWcBindable<Values>>[0]>().toEqualTypeOf<Partial<Values> | undefined>();
+
+    if (false as boolean) {
+      const binder = withOmitted();
+      // @ts-expect-error state is `undefined` until created by initialValues or an update
+      binder.states.value.val.toUpperCase();
+    }
   });
 
   it("wcBindable takes an element and a (name, value) callback, and returns the unbind function", () => {

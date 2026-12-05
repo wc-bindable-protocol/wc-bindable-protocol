@@ -14,17 +14,40 @@ interface Values {
 }
 
 describe("types of @wc-bindable/preact", () => {
-  it("the element type and the values type reach what useWcBindable returns", () => {
-    expectTypeOf<ReturnType<typeof useWcBindable<HTMLInputElement, Values>>>().toEqualTypeOf<readonly [(node: HTMLInputElement | null) => void, Values, HTMLInputElement | null]>();
+  it("preserves complete initial values as V, and reflects omitted or partial initial values as Partial<V>", () => {
+    const withFull = () => useWcBindable<HTMLInputElement, Values>({ value: "", count: 0 });
+    expectTypeOf<ReturnType<typeof withFull>>().toEqualTypeOf<
+      readonly [(node: HTMLInputElement | null) => void, Values, HTMLInputElement | null]
+    >();
+
+    const withOmitted = () => useWcBindable<HTMLInputElement, Values>();
+    expectTypeOf<ReturnType<typeof withOmitted>>().toEqualTypeOf<
+      readonly [(node: HTMLInputElement | null) => void, Partial<Values>, HTMLInputElement | null]
+    >();
+
+    const withPartial = () => useWcBindable<HTMLInputElement, Values>({ count: 0 });
+    expectTypeOf<ReturnType<typeof withPartial>>().toEqualTypeOf<
+      readonly [(node: HTMLInputElement | null) => void, Partial<Values>, HTMLInputElement | null]
+    >();
+
+    if (false as boolean) {
+      const [, omittedValues] = withOmitted();
+      // @ts-expect-error `value` is `string | undefined` before initial sync
+      omittedValues.value.toUpperCase();
+    }
   });
 
   it("the values default to a record of unknown", () => {
-    expectTypeOf<ReturnType<typeof useWcBindable<HTMLInputElement>>>().toEqualTypeOf<readonly [(node: HTMLInputElement | null) => void, Record<string, unknown>, HTMLInputElement | null]>();
+    const untyped = () => useWcBindable<HTMLInputElement>();
+    expectTypeOf<ReturnType<typeof untyped>>().toEqualTypeOf<
+      readonly [(node: HTMLInputElement | null) => void, Record<string, unknown>, HTMLInputElement | null]
+    >();
   });
 
-  it("the initial values are partial, and syncOn is the one bind() takes", () => {
-    expectTypeOf(useWcBindable<HTMLInputElement, Values>).parameter(0).toEqualTypeOf<Partial<Values> | undefined>();
-    expectTypeOf(useWcBindable<HTMLInputElement, Values>).parameter(1).toEqualTypeOf<UseWcBindableOptions | undefined>();
+  it("the initial values accept Partial<V> or V, and syncOn is the one bind() takes", () => {
+    expectTypeOf<Parameters<typeof useWcBindable<HTMLInputElement, Values>>>().toEqualTypeOf<
+      [initialValues?: Partial<Values>, options?: UseWcBindableOptions]
+    >();
     expectTypeOf<UseWcBindableOptions["syncOn"]>().toEqualTypeOf<BindOptions["syncOn"]>();
     expectTypeOf<UseWcBindableOptions["onUpdate"]>().toEqualTypeOf<((name: string, value: unknown) => void) | undefined>();
   });
