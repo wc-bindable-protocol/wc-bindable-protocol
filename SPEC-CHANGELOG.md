@@ -16,6 +16,12 @@ A change to a lifecycle table of SPEC-extensions.md also changes the formal mode
 
 ---
 
+## Unreleased
+
+| Class | Change |
+|---|---|
+| Clarification | **SPEC-extensions.md § Stability at 1.0**, § Open questions: two questions about descriptor fields are listed, each with the condition under which it can be answered additively after 1.0. Whether a property descriptor declares what kind of output the property is — a current value, an occurrence, a live resource: as an optional field that discovery does not validate, and whose absence means that the kind is unspecified. Whether an input descriptor declares which side holds the input's value when a binding is established: as such a field, honored by the binding appliers that opt into it, with A2 as it is. Either is an addition to the declaration schema and bumps `version`. No requirement changes, and neither field is part of this revision. |
+
 ## 1.0.0-rc.2
 
 No change to the normative documents.
