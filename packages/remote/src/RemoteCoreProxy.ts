@@ -103,6 +103,10 @@ export interface RemoteCoreProxyOptions {
    * fails validation: an `update` or a `sync` entry is dropped with a
    * warning, a `return` rejects its call. Defaults to 256, the shell's
    * default as well. A positive integer, or `Infinity` to disable.
+   *
+   * Keep it at 64 or more unless both sides are yours. The specification
+   * requires a receiver to accept 64 levels, so a conformant peer may send
+   * them. A lower value is accepted here and not reported.
    */
   maxDepth?: number;
 }
@@ -310,6 +314,27 @@ function normalizeTimeoutMs(options?: RemoteRequestOptions): number | null {
     throw error;
   }
   return timeoutMs;
+}
+
+/**
+ * Call `onElapsed` once `delayMs` has passed, and return what cancels it.
+ *
+ * `AckOptions.timeoutMs` has no upper bound, and `setTimeout` has one
+ * ({@link MAX_TIMER_DELAY_MS}): past it the timer fires at once, and the call
+ * would time out about 1 ms after it was made. A longer delay is therefore
+ * waited for in steps the timer can hold.
+ */
+function startDeadline(delayMs: number, onElapsed: () => void): () => void {
+  let handle: ReturnType<typeof setTimeout>;
+  const wait = (remainingMs: number): void => {
+    const stepMs = Math.min(remainingMs, MAX_TIMER_DELAY_MS);
+    handle = setTimeout(() => {
+      if (remainingMs > stepMs) wait(remainingMs - stepMs);
+      else onElapsed();
+    }, stepMs);
+  };
+  wait(delayMs);
+  return () => clearTimeout(handle);
 }
 
 function createCommandId(getFallbackId: () => number): string {
@@ -781,7 +806,7 @@ export class RemoteCoreProxy extends EventTarget {
         return;
       }
 
-      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+      let cancelDeadline: (() => void) | null = null;
       const call: PendingCall = {
         kind,
         id: null,
@@ -793,10 +818,8 @@ export class RemoteCoreProxy extends EventTarget {
         reject,
         cleanup: () => {
           if (signal) signal.removeEventListener("abort", onAbort);
-          if (timeoutHandle !== null) {
-            clearTimeout(timeoutHandle);
-            timeoutHandle = null;
-          }
+          cancelDeadline?.();
+          cancelDeadline = null;
         },
       };
       // Abort and timeout settle the call locally: it leaves the queue or the
@@ -813,7 +836,7 @@ export class RemoteCoreProxy extends EventTarget {
         signal.addEventListener("abort", onAbort, { once: true });
       }
       if (timeoutMs !== null) {
-        timeoutHandle = setTimeout(onTimeout, timeoutMs);
+        cancelDeadline = startDeadline(timeoutMs, onTimeout);
       }
 
       if (queued) {

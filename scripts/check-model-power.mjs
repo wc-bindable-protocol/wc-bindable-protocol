@@ -167,8 +167,8 @@ const MUTANTS = [
     test: CONSUMER_TEST,
     edits: [
       [
-        "timeoutHandle = setTimeout(onTimeout, timeoutMs);",
-        "timeoutHandle = setTimeout(onTimeout, queued ? timeoutMs * 2 : timeoutMs);",
+        "cancelDeadline = startDeadline(timeoutMs, onTimeout);",
+        "cancelDeadline = startDeadline(queued ? timeoutMs * 2 : timeoutMs, onTimeout);",
       ],
     ],
   },

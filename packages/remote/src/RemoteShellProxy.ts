@@ -281,6 +281,10 @@ export interface RemoteShellProxyOptions {
    * like any other invalid value: an acknowledged call gets a `throw`, a
    * fire-and-forget `set` is logged and dropped. Defaults to 256, the
    * consumer's default as well. A positive integer, or `Infinity` to disable.
+   *
+   * Keep it at 64 or more unless both sides are yours. The specification
+   * requires a receiver to accept 64 levels, so a conformant peer may send
+   * them. A lower value is accepted here and not reported.
    */
   maxDepth?: number;
   /**

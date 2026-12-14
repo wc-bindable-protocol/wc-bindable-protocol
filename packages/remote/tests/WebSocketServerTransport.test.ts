@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { WebSocketServerTransport } from "../src/index.js";
+import type { ServerMessage } from "../src/index.js";
 import { MockBrowserWebSocket } from "./_helpers.js";
 
 describe("WebSocketServerTransport", () => {
@@ -475,6 +476,86 @@ describe("WebSocketServerTransport", () => {
     closeListeners[1]();
 
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  describe("an outbound frame over the default frame limit (#121)", () => {
+    const DEFAULT_LIMIT = 1_048_576;
+
+    function open(options: { maxFrameBytes?: number } = {}) {
+      const ws = new MockBrowserWebSocket(WebSocket.OPEN);
+      const warns: string[] = [];
+      const closed = vi.fn();
+      const transport = new WebSocketServerTransport(
+        ws as unknown as ConstructorParameters<typeof WebSocketServerTransport>[0],
+        { ...options, logger: { warn: (message) => { warns.push(message); }, error: () => {} } },
+      );
+      transport.onClose(closed);
+      return { ws, transport, warns, closed };
+    }
+
+    /** An `update` whose frame is exactly `bytes` long, built from `character`. */
+    function update(name: string, bytes: number, character = "x"): ServerMessage {
+      const empty = JSON.stringify({ type: "update", name, value: "" }).length;
+      const width = new TextEncoder().encode(character).byteLength;
+      const count = Math.floor((bytes - empty) / width);
+      return { type: "update", name, value: character.repeat(count) + "x".repeat(bytes - empty - count * width) };
+    }
+
+    it("sends it, says which message a peer may drop and what that leaves behind, and keeps the connection", () => {
+      const { ws, transport, warns, closed } = open();
+
+      transport.send(update("items", DEFAULT_LIMIT + 1));
+
+      expect(ws.sent).toHaveLength(1);
+      expect(closed).not.toHaveBeenCalled();
+      expect(warns).toHaveLength(1);
+      expect(warns[0]).toContain('the update for "items"');
+      expect(warns[0]).toContain("1048577 bytes");
+      expect(warns[0]).toContain("maxFrameBytes");
+      expect(warns[0]).toContain("previous value");
+    });
+
+    it("says nothing about a frame at the limit, and counts bytes and not characters", () => {
+      const { transport, warns } = open();
+
+      transport.send(update("ascii", DEFAULT_LIMIT));
+      transport.send(update("wide", DEFAULT_LIMIT, "あ"));
+      expect(warns).toEqual([]);
+
+      transport.send(update("wide", DEFAULT_LIMIT + 1, "あ"));
+      expect(warns).toHaveLength(1);
+    });
+
+    it("warns once per connection for each property and each other kind of message", () => {
+      const { ws, transport, warns } = open();
+      const big = "x".repeat(DEFAULT_LIMIT);
+
+      transport.send(update("a", DEFAULT_LIMIT + 1));
+      transport.send(update("a", DEFAULT_LIMIT + 2));
+      transport.send(update("b", DEFAULT_LIMIT + 1));
+      transport.send({ type: "return", id: "1", value: big });
+      transport.send({ type: "return", id: "2", value: big });
+      transport.send({ type: "throw", id: "3", error: { name: "Error", message: big } });
+      transport.send({ type: "sync", values: { a: big } } as never);
+
+      expect(ws.sent).toHaveLength(7);
+      expect(warns).toHaveLength(5);
+      expect(warns[2]).toContain("a return");
+      expect(warns[2]).toContain("deadline");
+      expect(warns[3]).toContain("a throw");
+      expect(warns[4]).toContain("the sync response");
+      expect(warns[4]).toContain("WC_BINDABLE_SYNC_TIMEOUT");
+    });
+
+    it("compares with the default limit, whatever this side accepts itself", () => {
+      const lowered = open({ maxFrameBytes: 64 });
+      lowered.transport.send(update("a", 1_000));
+      expect(lowered.warns).toEqual([]);
+
+      const raised = open({ maxFrameBytes: 4 * DEFAULT_LIMIT });
+      raised.transport.send(update("a", DEFAULT_LIMIT + 1));
+      expect(raised.warns).toHaveLength(1);
+    });
   });
 
   describe("maxFrameBytes (SPEC-extensions.md § Wire framing and encoding rule 3 MUST)", () => {

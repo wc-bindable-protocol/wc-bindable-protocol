@@ -96,19 +96,19 @@ Before exposing `RemoteShellProxy` to untrusted peers:
 
 ### Starting-point values for `JsonValue` resource limits
 
-[SPEC-extensions.md § Wire framing and encoding](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC-extensions.md#wire-framing-and-encoding) rule 3 pins `maxFrameBytes` at a **MUST-level 1 MiB default** (configurable per implementation). The other `JsonValue`-shape limits below remain SHOULD-level per [SPEC-extensions.md § Design invariants](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC-extensions.md#design-invariants) invariant 3 — their right values depend on application payload shape more than on protocol shape; the numbers below are **non-normative starting points** for operators wiring this up the first time.
+[SPEC-extensions.md § Wire framing and encoding](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC-extensions.md#wire-framing-and-encoding) rule 3 pins `maxFrameBytes` at a **MUST-level 1 MiB default** (configurable per implementation), and [§ Design invariants](https://github.com/wc-bindable-protocol/wc-bindable-protocol/blob/main/SPEC-extensions.md#design-invariants) invariant 3 makes the nesting depth a MUST as well, with a default of 256. The other `JsonValue`-shape limits below remain SHOULD-level per the same invariant — their right values depend on application payload shape more than on protocol shape; the numbers below are **non-normative starting points** for operators wiring this up the first time.
 
 | Limit | Starting point | Status in reference impl | Notes |
 |---|---|---|---|
 | `maxFrameBytes` | **1 MiB** | **Enforced by default** in both `WebSocketClientTransport` and `WebSocketServerTransport` (configurable via constructor option `maxFrameBytes`). Inbound frames exceeding the limit are dropped with a warn-log before `JSON.parse`; the transport stays open. | Per SPEC-extensions.md rule 3 MUST. Raise explicitly for legitimate large-payload deployments; lower for tighter untrusted-peer hardening. |
-| `maxDepth` | **32** | Enforced on the values each side sends and on the values it receives, with a default of **256** (`maxDepth` option on both; `Infinity` disables). The limit is not negotiated: raise it on both sides together, or the receiver refuses what the sender accepted. | Nesting depth of objects / arrays. Most application payloads are well under 10; 32 leaves headroom for legitimate nested data. |
+| `maxDepth` | **256**, the default; not below **64** | Enforced on the values each side sends and on the values it receives, with a default of **256** (`maxDepth` option on both; `Infinity` disables). The limit is not negotiated: raise it on both sides together, or the receiver refuses what the sender accepted. | Nesting depth of objects / arrays. Most application payloads are well under 10. The specification lets a deployment lower the limit to 64 and no further: a receiver must not refuse a value of 64 levels or less for its depth, because every conformant peer may send one. The option accepts a lower number and does not report it; use one only where both sides are yours. |
 | `maxArrayLength` | **10 000** | Not enforced by the reference transports — wire at the application layer. | Per single array node. Size to your largest legitimate array (paginated lists, batch operations). |
 | `maxObjectProperties` | **1 000** | Not enforced by the reference transports — wire at the application layer. | Per single object node. Generous default for property bags; lower for tightly schema'd payloads. |
 | `maxTotalNodes` | **50 000** | Not enforced by the reference transports — wire at the application layer. | Across the whole value. Guards against wide-but-shallow shapes that pass each per-node limit individually. |
 
 These compose: a payload that satisfies every per-node limit can still fail `maxTotalNodes`, and a payload that satisfies `maxTotalNodes` can still fail `maxFrameBytes` if it is mostly long strings. Enforce all of them; do not pick one and skip the others.
 
-The reference `WebSocketClientTransport` and `WebSocketServerTransport` enforce **only the `maxFrameBytes` limit** (because the spec promotes that one to MUST). The remaining `JsonValue`-shape limits stay opt-in at the application layer — either by extending `WebSocketServerTransport` or by writing a custom `ServerTransport` that runs `isJsonValue`-with-limits inline before forwarding the message to the shell. The reference proxies do NOT enforce the per-node `JsonValue` limits because their right values depend on the application's legitimate payload shape, which the protocol layer cannot know.
+Of these limits, the reference `WebSocketClientTransport` and `WebSocketServerTransport` enforce `maxFrameBytes`, and the proxy and the shell enforce `maxDepth` (the two the spec makes a MUST). The remaining `JsonValue`-shape limits stay opt-in at the application layer — either by extending `WebSocketServerTransport` or by writing a custom `ServerTransport` that runs `isJsonValue`-with-limits inline before forwarding the message to the shell. The reference proxies do NOT enforce the per-node `JsonValue` limits because their right values depend on the application's legitimate payload shape, which the protocol layer cannot know.
 
 ## Known conformance divergences
 
@@ -293,13 +293,13 @@ The package bounds what it holds; it does not slow a peer down. Every limit has 
 
 | Option | On | Default | At the limit |
 |---|---|---|---|
-| `maxFrameBytes` | both transports | 1 MiB (1 048 576) | The inbound frame is dropped before `JSON.parse`, with a warning. The connection stays up. |
+| `maxFrameBytes` | both transports | 1 MiB (1 048 576) | The inbound frame is dropped before `JSON.parse`, with a warning. The connection stays up. For what the sender of a dropped frame has to know, see [A value too large for a frame](#a-value-too-large-for-a-frame). |
 | `maxBufferedBytes` | both transports | 16 MiB | The peer is not reading what it is sent. The transport reports a close and ends the connection. `Infinity` disables. No effect on a socket without `bufferedAmount`: the specification asks a transport to bound what waits to be sent, and over such a socket bounding it is the socket's job. `ws` and browser sockets have it. |
 | `maxPreOpenQueue` | `WebSocketClientTransport` | 1 024 messages | `send()` throws. `Infinity` disables. |
 | `maxPreSyncQueue` | `createRemoteCoreProxy` | 1 024 calls | The call rejects with `WC_BINDABLE_PRE_SYNC_QUEUE_FULL`; a fire-and-forget `set()` throws it. |
 | `maxPendingInvocations` | `createRemoteCoreProxy` | 1 024 calls | The call rejects with `WCB_REMOTE_PENDING_LIMIT`. `Infinity` disables. |
 | `syncTimeoutMs` | `createRemoteCoreProxy` | 30 000 ms | The channel ends: pending and queued calls reject with `WC_BINDABLE_SYNC_TIMEOUT`. Cannot be disabled. |
-| `timeoutMs` (per call) | `setWithAckOptions` / `invokeWithOptions` | 30 000 ms | The call rejects with `WC_BINDABLE_TIMEOUT`. `0` disables it for that call. |
+| `timeoutMs` (per call) | `setWithAckOptions` / `invokeWithOptions` | 30 000 ms | The call rejects with `WC_BINDABLE_TIMEOUT`. `0` disables it for that call. Any finite number is kept as it is, also past the 2³¹ − 1 ms (about 24.8 days) that `setTimeout` can hold. |
 | `maxDepth` | `createRemoteCoreProxy`, `RemoteShellProxy` | 256 levels | A value to send: the call rejects with `WC_BINDABLE_INVALID_JSON_VALUE`. A received value: refused like any value that fails validation. `Infinity` disables. Below 64, a received value that every conformant peer may send can be refused: the specification requires a receiver to accept 64 levels. |
 | `maxPendingCalls` | `RemoteShellProxy` | 1 024 calls | The call is not started and is answered with a `throw` whose code is `WCB_REMOTE_SHELL_PENDING_LIMIT`. `Infinity` disables. |
 | `maxSyncUpdateBuffer` | `RemoteShellProxy` | 16 384 updates | One warning; buffering goes on. A diagnostic threshold, not a limit. `Infinity` never warns. |
@@ -308,6 +308,25 @@ The package bounds what it holds; it does not slow a peer down. Every limit has 
 | Warnings caused by the peer | every class | 32 per transport lifetime | One more line says that further ones are not logged. |
 
 Not enforced: `maxArrayLength`, `maxObjectProperties`, `maxTotalNodes`. See [Starting-point values](#starting-point-values-for-jsonvalue-resource-limits).
+
+#### A value too large for a frame
+
+A frame over the receiver's `maxFrameBytes` is dropped, and the connection stays up. The proxy never sees the frame, so it cannot tell the application. For what the server sends, the effect depends on the message:
+
+| Dropped message | What the client is left with |
+|---|---|
+| `update` | `proxy.<name>` and every `bind()` subscriber keep the **previous value**, until the property changes to one that fits. No call fails, and no error is raised. |
+| `sync` response | The handshake ends after `syncTimeoutMs` with `WC_BINDABLE_SYNC_TIMEOUT`. The response carries every property, so **one value over the limit stops every new connection**, and reconnecting does not help for as long as it stays that large. |
+| `return`, `throw` | The call ends at its own deadline, with `WC_BINDABLE_TIMEOUT`. With `timeoutMs: 0` it waits until the transport closes or the proxy is disposed. |
+
+`WebSocketServerTransport` logs a warning when it sends a frame over the **default** limit of 1 MiB, once per connection for each property and each other kind of message. It sends the frame all the same, because it does not know the client's limit. With a custom transport the check is yours to make.
+
+If a property can grow without bound — a list, a document, a log — either:
+
+- raise `maxFrameBytes` on the client's `WebSocketClientTransport` above the largest `sync` response, which holds all properties together. The server's warning then stays, and is harmless; or
+- keep the property small: publish a count, a version or a page, and let the client fetch the rest with a command, in parts that fit.
+
+An `update` that the client refuses for another reason — nested deeper than its `maxDepth`, or not a `JsonValue` — leaves the previous value in the same way. There the proxy logs a warning that names the property.
 
 Up to 0.12, `maxPendingInvocations`, `maxPreOpenQueue` and `maxSyncUpdateBuffer` had no limit unless one was set, and the options that are new in 0.13 did not exist.
 
