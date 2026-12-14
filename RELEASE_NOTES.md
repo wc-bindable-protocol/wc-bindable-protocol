@@ -1,9 +1,31 @@
-# Unreleased
+# v1.0.0-rc.4
 
-Changes since v1.0.0-rc.3. The release commit sets the version and the package
-table. No change is breaking.
+The fourth release candidate of 1.0. It fixes a long `timeoutMs` in
+`@wc-bindable/remote` (#122), makes the server log a frame that its client may
+drop (#121), and corrects a limit that the package README suggested (#123). The
+code of the other packages is that of 1.0.0-rc.3. It is published under the
+dist-tag `next`, so a plain `npm install` keeps getting 0.14.0.
 
-## Fixes
+```bash
+npm install @wc-bindable/core@next @wc-bindable/react@next
+```
+
+Install every `@wc-bindable/*` package of an application from `next`. A package
+of the candidate depends on the candidate's `@wc-bindable/core`, and npm puts it
+next to a 0.14 one instead of replacing it.
+
+**Coming from 1.0.0-rc.2 or 1.0.0-rc.3:** there is nothing to change, unless you
+set `maxDepth` to 32 as the README suggested: set it to 64 or more (see
+Documentation below). **Coming from 0.13, 0.14 or 1.0.0-rc.1:** the changes of
+1.0.0-rc.2 apply — see its section below and
+[MIGRATION.md § 5](MIGRATION.md#5-the-framework-adapters). **Coming from 0.12 or
+earlier:** 0.13.0 carries the rest of the breaking changes of 1.0, and
+[MIGRATION.md](MIGRATION.md) says what to change.
+
+No change in this candidate is breaking, so the four-week candidate trial that
+started with 1.0.0-rc.2 goes on.
+
+## Fixes since `1.0.0-rc.3`
 
 - **`@wc-bindable/remote` — a long `timeoutMs` is kept (#122).** A call made
   with a `timeoutMs` above 2 147 483 647 ms (about 24.8 days) rejected with
@@ -31,13 +53,41 @@ table. No change is breaking.
   property, so one value over the limit also stops every new connection, with
   `WC_BINDABLE_SYNC_TIMEOUT`. SPEC-extensions.md § Transport adapter contract
   says the same of a dropped `update`, without a change to a requirement
-  ([SPEC-CHANGELOG.md](SPEC-CHANGELOG.md)).
+  ([SPEC-CHANGELOG.md](SPEC-CHANGELOG.md)). The stale value itself remains, and
+  #121 stays open for it.
 - **`@wc-bindable/remote` — the suggested `maxDepth` is no longer 32 (#123).**
   The README's table of starting points named a value below the 64 levels that
   the specification requires every receiver to accept. A deployment that took it
   refuses values that a conformant peer may send, and should go back to 64 or
   more; the default of 256 was and is fine. The table and the comment of the
   option now name the floor. An option below 64 is still accepted.
+
+## Packages
+
+| Package | Version |
+|---------|---------|
+| `@wc-bindable/core` | 1.0.0-rc.4 |
+| `@wc-bindable/react` | 1.0.0-rc.4 |
+| `@wc-bindable/vue` | 1.0.0-rc.4 |
+| `@wc-bindable/angular` | 1.0.0-rc.4 |
+| `@wc-bindable/svelte` | 1.0.0-rc.4 |
+| `@wc-bindable/alpine` | 1.0.0-rc.4 |
+| `@wc-bindable/lit` | 1.0.0-rc.4 |
+| `@wc-bindable/marko` | 1.0.0-rc.4 |
+| `@wc-bindable/mithril` | 1.0.0-rc.4 |
+| `@wc-bindable/preact` | 1.0.0-rc.4 |
+| `@wc-bindable/qwik` | 1.0.0-rc.4 |
+| `@wc-bindable/riot` | 1.0.0-rc.4 |
+| `@wc-bindable/solid` | 1.0.0-rc.4 |
+| `@wc-bindable/stencil` | 1.0.0-rc.4 |
+| `@wc-bindable/vanjs` | 1.0.0-rc.4 |
+| `@wc-bindable/mobx` | 1.0.0-rc.4 |
+| `@wc-bindable/rxjs` | 1.0.0-rc.4 |
+| `@wc-bindable/signals` | 1.0.0-rc.4 |
+| `@wc-bindable/composite` | 1.0.0-rc.4 |
+| `@wc-bindable/remote` | 1.0.0-rc.4 |
+
+---
 
 # v1.0.0-rc.3
 
