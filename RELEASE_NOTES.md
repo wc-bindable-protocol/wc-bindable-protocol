@@ -1,3 +1,44 @@
+# Unreleased
+
+Changes since v1.0.0-rc.3. The release commit sets the version and the package
+table. No change is breaking.
+
+## Fixes
+
+- **`@wc-bindable/remote` — a long `timeoutMs` is kept (#122).** A call made
+  with a `timeoutMs` above 2 147 483 647 ms (about 24.8 days) rejected with
+  `WC_BINDABLE_TIMEOUT` after about 1 ms, because `setTimeout` cannot hold such
+  a delay. `invokeWithOptions` and `setWithAckOptions` now wait for the deadline
+  they were given, whatever its length: `timeoutMs: Number.MAX_SAFE_INTEGER`
+  means "practically never". Shorter deadlines and `timeoutMs: 0` behave as
+  before.
+- **`@wc-bindable/remote` — the server logs a frame that its peer may drop
+  (#121).** When a property grows past the client's `maxFrameBytes`, 1 MiB by
+  default, the client drops the `update` and keeps the previous value, and until
+  now nothing on the server side showed it. `WebSocketServerTransport` now logs a
+  warning when it sends a frame over the default limit. It names the property,
+  and appears once per connection for each property and each other kind of
+  message. The frame is sent as before, and the connection stays up. If the
+  clients were configured with a larger `maxFrameBytes`, the warning is
+  harmless.
+
+## Documentation
+
+- **`@wc-bindable/remote` — what a value too large for a frame does (#121).**
+  The README has a new section,
+  [A value too large for a frame](packages/remote/README.md#a-value-too-large-for-a-frame).
+  It covers the stale value, and a harder case: the `sync` response carries every
+  property, so one value over the limit also stops every new connection, with
+  `WC_BINDABLE_SYNC_TIMEOUT`. SPEC-extensions.md § Transport adapter contract
+  says the same of a dropped `update`, without a change to a requirement
+  ([SPEC-CHANGELOG.md](SPEC-CHANGELOG.md)).
+- **`@wc-bindable/remote` — the suggested `maxDepth` is no longer 32 (#123).**
+  The README's table of starting points named a value below the 64 levels that
+  the specification requires every receiver to accept. A deployment that took it
+  refuses values that a conformant peer may send, and should go back to 64 or
+  more; the default of 256 was and is fine. The table and the comment of the
+  option now name the floor. An option below 64 is still accepted.
+
 # v1.0.0-rc.3
 
 The third release candidate of 1.0. It corrects a documentation comment in

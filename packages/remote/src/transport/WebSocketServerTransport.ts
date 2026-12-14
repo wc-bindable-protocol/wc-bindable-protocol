@@ -1,6 +1,6 @@
 import type { ServerTransport, ServerMessage, ClientMessage } from "../types.js";
 import { isAnswerableClientMessage, isClientMessage } from "./messageValidation.js";
-import { type Logger, PeerWarnings, resolveLogger } from "../logger.js";
+import { describePeerValue, type Logger, PeerWarnings, resolveLogger } from "../logger.js";
 function decodeUtf8Bytes(bytes: Uint8Array): string {
   if (typeof TextDecoder !== "undefined") {
     // ignoreBOM keeps a byte order mark in the text. A frame that starts with
@@ -100,6 +100,32 @@ function frameByteLength(data: unknown): number {
   }
   /* v8 ignore next -- non-string/non-binary payloads fall through to the parse step which rejects them with a separate diagnostic */
   return 0;
+}
+
+/**
+ * Names an outbound message for the warning about its length, and says what a
+ * peer that drops it is left with. The peer cannot tell the application
+ * either: a refused frame has no `type` or `id` it could report
+ * (SPEC-extensions.md § Wire framing and encoding, rule 4).
+ */
+function describeOversizedMessage(message: ServerMessage): { what: string; consequence: string } {
+  switch (message.type) {
+    case "update":
+      return {
+        what: `the update for ${describePeerValue(message.name)}`,
+        consequence: "keeps the property's previous value until a later change fits",
+      };
+    case "sync":
+      return {
+        what: "the sync response",
+        consequence: "ends the channel with WC_BINDABLE_SYNC_TIMEOUT",
+      };
+    default:
+      return {
+        what: `a ${message.type}`,
+        consequence: "leaves the call it answers to its deadline",
+      };
+  }
 }
 
 function parseClientMessage(
@@ -252,6 +278,8 @@ export class WebSocketServerTransport implements ServerTransport {
   private _peerWarnings: PeerWarnings;
   private _maxFrameBytes: number;
   private _maxBufferedBytes: number;
+  /** The messages {@link _warnIfOversized} has warned about: a property's update, or another kind. */
+  private _oversizedWarned = new Set<string>();
   /** Set once the transport has given up on a peer that does not read. */
   private _overflowed = false;
   private _errorSinkAttached = false;
@@ -282,7 +310,9 @@ export class WebSocketServerTransport implements ServerTransport {
     // The connection has been given up: the close is reported, and what is
     // sent now has nowhere to go.
     if (this._overflowed) return;
-    this._ws.send(JSON.stringify(message));
+    const text = JSON.stringify(message);
+    this._ws.send(text);
+    this._warnIfOversized(message, text);
     const buffered = this._ws.bufferedAmount;
     if (typeof buffered !== "number" || buffered <= this._maxBufferedBytes) return;
     // The peer is not reading. Dropping a message while the connection stays
@@ -303,6 +333,36 @@ export class WebSocketServerTransport implements ServerTransport {
       this._logger.error("WebSocketServerTransport: closing the connection failed:", error);
     }
   }
+
+  /**
+   * Warn about a frame a peer with the default limit drops. The frame is
+   * sent all the same: the peer's limit is not known here, and one that was
+   * configured with a larger limit accepts it. The comparison is therefore
+   * with the default, which a sender SHOULD keep to (SPEC-extensions.md § Wire
+   * framing and encoding, rule 3), and not with this side's own
+   * `maxFrameBytes`, which is about what it receives.
+   *
+   * Without this the producer side has no sign of it: the only other trace is
+   * a warning on the consumer side, which in a browser is the end user's
+   * console. Once per connection for each property and each other kind of
+   * message, so a large value that changes often does not fill the log.
+   */
+  private _warnIfOversized(message: ServerMessage, text: string): void {
+    // A UTF-16 code unit takes at most three bytes of UTF-8, so most frames
+    // are known to fit without being measured.
+    if (text.length * 3 <= DEFAULT_MAX_FRAME_BYTES) return;
+    const byteLength = frameByteLength(text);
+    if (byteLength <= DEFAULT_MAX_FRAME_BYTES) return;
+    const { what, consequence } = describeOversizedMessage(message);
+    if (this._oversizedWarned.has(what)) return;
+    this._oversizedWarned.add(what);
+    this._logger.warn(
+      `WebSocketServerTransport: ${what} was sent as a frame of ${byteLength} bytes, over the default frame limit of ` +
+        `${DEFAULT_MAX_FRAME_BYTES}. Unless the peer's maxFrameBytes was raised, it drops the frame and ${consequence}. ` +
+        "This is logged once per connection.",
+    );
+  }
+
   onMessage(handler: (message: ClientMessage) => void): void {
     this._messageHandler = handler;
     if (this._messageListenerAttached) return;

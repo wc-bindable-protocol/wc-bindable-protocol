@@ -16,6 +16,12 @@ A change to a lifecycle table of SPEC-extensions.md also changes the formal mode
 
 ---
 
+## Unreleased
+
+| Class | Change |
+|---|---|
+| Clarification | **SPEC-extensions.md § Transport adapter contract**, invariant 8: says what an `update` that the consumer side drops by rule leaves behind. The property keeps its previous value until it changes to one that is accepted or a re-sync delivers one, and the consumer does not report it to the application. The rules it follows from are unchanged: a frame over the limit is dropped without a close (§ Wire framing and encoding, rule 4; vector 60), a malformed `update` leaves the channel up (vector 32), and a sender SHOULD keep every envelope within the default limit (rule 3). No requirement changes. |
+
 ## 1.0.0-rc.3
 
 | Class | Change |

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { bind, isWcBindable } from "@wc-bindable/core";
 import type { WcBindableDeclaration } from "@wc-bindable/core";
 import { createRemoteCoreProxy, RemoteCoreProxy } from "../src/RemoteCoreProxy.js";
@@ -886,6 +886,96 @@ describe("RemoteCoreProxy", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("a timeoutMs that setTimeout cannot hold (#122)", () => {
+    // setTimeout keeps its delay in a signed 32-bit integer and turns a
+    // larger one into 1 ms, so the call would reject almost at once.
+    const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    function connected() {
+      const sent: { type: string; id?: string }[] = [];
+      let handler: ((msg: ServerMessage) => void) | null = null;
+      const proxy = createRemoteCoreProxy(TestCore.wcBindable, {
+        send: (msg) => { sent.push(msg as { type: string; id?: string }); },
+        onMessage: (h) => { handler = h; },
+      });
+      const sync = () => deliverSync(handler);
+      return { proxy, sent, sync, deliver: (msg: ServerMessage) => handler!(msg) };
+    }
+
+    function watch(promise: Promise<unknown>) {
+      const outcome: { settled: boolean; code?: unknown; value?: unknown } = { settled: false };
+      promise.then(
+        (value) => { outcome.settled = true; outcome.value = value; },
+        (error: { code?: unknown }) => { outcome.settled = true; outcome.code = error.code; },
+      );
+      return outcome;
+    }
+
+    it.each([
+      ["one past the timer's range", 2 ** 31],
+      ["more than two timers long", 2 * MAX_TIMER_DELAY_MS + 5_000],
+    ])("rejects at the deadline and not before it: %s", async (_label, timeoutMs) => {
+      const { proxy, sync } = connected();
+      sync();
+      const invoked = watch(proxy.invokeWithOptions("doFetch", [], { timeoutMs }));
+      const assigned = watch(proxy.setWithAckOptions("url", "/api", { timeoutMs }));
+
+      await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+      expect(invoked.settled).toBe(false);
+      expect(assigned.settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(invoked.code).toBe("WC_BINDABLE_TIMEOUT");
+      expect(assigned.code).toBe("WC_BINDABLE_TIMEOUT");
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each([Number.MAX_SAFE_INTEGER, Number.MAX_VALUE])("waits for the reply with timeoutMs: %d, and leaves no timer behind", async (timeoutMs) => {
+      const { proxy, sent, sync, deliver } = connected();
+      sync();
+      const outcome = watch(proxy.invokeWithOptions("doFetch", [], { timeoutMs }));
+
+      // Into the second timer, so that it is the re-armed one that is cleared.
+      await vi.advanceTimersByTimeAsync(MAX_TIMER_DELAY_MS + 1_000);
+      expect(outcome.settled).toBe(false);
+
+      deliver({ type: "return", id: sent.at(-1)!.id!, value: "done" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(outcome).toEqual({ settled: true, value: "done" });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("is cancelled by an abort after the timer has been re-armed", async () => {
+      const { proxy, sync } = connected();
+      sync();
+      const controller = new AbortController();
+      const outcome = watch(proxy.invokeWithOptions("doFetch", [], { timeoutMs: 2 ** 32, signal: controller.signal }));
+
+      await vi.advanceTimersByTimeAsync(MAX_TIMER_DELAY_MS + 1_000);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(outcome.code).toBe("WC_BINDABLE_ABORTED");
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("does not reject a call that is still queued before the sync response", async () => {
+      const { proxy, sent, sync, deliver } = connected();
+      const outcome = watch(proxy.invokeWithOptions("doFetch", [], { timeoutMs: 2 ** 31 }));
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(outcome.settled).toBe(false);
+
+      sync();
+      deliver({ type: "return", id: sent.at(-1)!.id!, value: "done" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(outcome).toEqual({ settled: true, value: "done" });
+    });
   });
 
   it("rejects (not throws) when timeoutMs is invalid", async () => {
