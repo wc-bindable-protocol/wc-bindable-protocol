@@ -235,6 +235,53 @@ const MUTANTS = [
     edits: [["  try {\n    return Array.isArray(value);\n  } catch {\n    return false;\n  }", "  return Array.isArray(value);"]],
   },
 
+  // --- Calls and messages from inside a callback or send() (#92) ------------
+  {
+    id: "replay-overtake",
+    defect: "a call made while the queue is replayed goes out ahead of the entries still waiting",
+    file: CONSUMER,
+    test: CONSUMER_TEST,
+    edits: [
+      [
+        "    const generation = this._transportGeneration;\n    while (generation === this._transportGeneration) {",
+        "    const generation = this._transportGeneration;\n    this._isPreSync = false;\n    while (generation === this._transportGeneration) {",
+      ],
+    ],
+  },
+  {
+    id: "held-update-order",
+    defect: "an update that arrives while held updates are applied overtakes the ones still waiting",
+    file: CONSUMER,
+    test: CONSUMER_TEST,
+    edits: [["        const heldUpdates = this._heldUpdates;\n", "        const heldUpdates = this._heldUpdates;\n        this._heldUpdates = null;\n"]],
+  },
+  {
+    id: "update-inside-snapshot",
+    defect: "an update that arrives while the snapshot is applied is not held, and the snapshot overwrites it",
+    file: CONSUMER,
+    test: CONSUMER_TEST,
+    edits: [["if (this._heldUpdates !== null && !held) {", "if (this._heldUpdates !== null && !held && held) {"]],
+  },
+  {
+    id: "left-sync-processing",
+    defect: "the sync response is processed to its end after a bind() callback disposed the proxy or its transport closed",
+    file: CONSUMER,
+    test: CONSUMER_TEST,
+    edits: [["const leftSyncProcessing = () => generation !== this._transportGeneration;", "const leftSyncProcessing = () => generation < 0;"]],
+  },
+  {
+    id: "pending-after-send",
+    defect: "a reply that arrives before send() returns finds no pending entry",
+    file: CONSUMER,
+    test: CONSUMER_TEST,
+    edits: [
+      [
+        "    this._pending.set(id, call);\n    this._sendPending(transport, call.message(id), id, call.context);\n",
+        "    this._sendPending(transport, call.message(id), id, call.context);\n    this._pending.set(id, call);\n",
+      ],
+    ],
+  },
+
   // --- Other rules the suites are expected to hold --------------------------
   {
     id: "pre-aborted",

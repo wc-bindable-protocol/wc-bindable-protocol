@@ -143,7 +143,7 @@ No interleaving in scope breaks a property of the protocol as the spec defines i
 - **Bounded, not proven.** The properties hold for every run within the scope. A defect that needs four calls or two reconnects would not show.
 - **One of each.** One property, one input, one command. Nothing here is about several properties sharing an event.
 - **No clock.** A deadline can fire at any moment after its call. The model therefore cannot say *when* a call times out (CONFORMANCE.md vector 50 does), only that it does.
-- **No re-entrancy beyond SyncProcessing.** A call made from inside `transport.send()` is not modelled, and neither do the generated-sequence tests cover it.
+- **No re-entrancy beyond SyncProcessing.** A call made from inside `transport.send()` is not modelled here. The generated-sequence tests of `packages/remote` cover it, for the consumer side.
 - **Messages are abstract.** A frame is malformed or it is not. Which field is at fault, what a value looks like, `JsonValue` validation, the declaration fingerprint beyond "baseline or not": all of that is in the conformance vectors and the tests.
 - **A second `sync` response on one transport** cannot arise from these three parties, so the rule that drops it (vector 47) is not exercised here.
 - **The one call that never settles** is in the model and is intended: a call made with `timeoutMs: 0`, sent, on a transport that stays up, whose message was lost on the way to the producer or whose command never settles. `everyCallSettles` names this case as its exception.
@@ -154,7 +154,7 @@ Decided with the gate: the model stays as it is for 1.0 and runs in CI. A change
 
 It is extended when one of these happens, not before:
 
-- **Re-entrancy becomes a question.** Calls from inside a `bind()` callback or `send()` are the gap both this model and the generated-sequence tests leave.
+- **Re-entrancy becomes a question.** Calls from inside a `bind()` callback after SyncProcessing, or from inside `send()`, are a gap of this model; the generated-sequence tests cover them for the consumer side.
 - **The Extension-1-capable tier of Extension 4 gets a reference implementation** ([#59](https://github.com/wc-bindable-protocol/wc-bindable-protocol/issues/59)). A composed shell that forwards acknowledged calls is the next place where two state machines meet.
 
 Core's `bind()` and deferred `syncOn` are not candidates: one party, no channel, and the tests already enumerate its states.

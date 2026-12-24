@@ -1,3 +1,20 @@
+# Unreleased
+
+Changes since v1.0.0-rc.4. The release commit sets the version and the package
+table. No change is breaking.
+
+## Fixes
+
+- **`@wc-bindable/remote` — an `update` no longer overtakes older ones while the
+  `sync` response is processed (#92).** An `update` that arrives at that time is
+  held and applied after the snapshot. When a `bind()` callback for one of the
+  held updates made the transport deliver another one synchronously, that newer
+  one was applied ahead of those still waiting. If one of them was for the same
+  property, the proxy and its subscribers ended with the older value. Updates are
+  now applied in the order they arrived, as SPEC-extensions.md § Remote proxy
+  lifecycle requires. Only a transport that delivers synchronously, such as an
+  in-process one, could reach this; a WebSocket does not.
+
 # v1.0.0-rc.4
 
 The fourth release candidate of 1.0. It fixes a long `timeoutMs` in

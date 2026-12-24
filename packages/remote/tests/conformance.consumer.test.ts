@@ -2480,6 +2480,27 @@ describe("vector 47: a `sync` response that answers no request, and an `update` 
       expect(queued.state).toBe("pending");
     });
 
+    // The third update is delivered while the first two are being applied:
+    // it still arrived before the replay, so its turn is after theirs.
+    it("keeps its place in arrival order when it arrives while held updates are being applied", async () => {
+      const { proxy, transport } = open(declaration);
+      const calls: Array<[string, unknown]> = [];
+      bind(proxy, (name, value) => {
+        calls.push([name, value]);
+        if (name === "value" && value === 1) {
+          transport.emitInbound({ type: "update", name: "other", value: "first" });
+          transport.emitInbound({ type: "update", name: "other", value: "second" });
+        }
+        if (value === "first") transport.emitInbound({ type: "update", name: "other", value: "third" });
+      });
+
+      transport.emitInbound(syncResponse(declaration, { value: 1 }));
+      await flush();
+
+      expect(calls).toEqual([["value", 1], ["other", "first"], ["other", "second"], ["other", "third"]]);
+      expect(read(proxy, "other")).toBe("third");
+    });
+
     it("is dropped with the rest of the processing when a bind() callback disposes the proxy first", async () => {
       const { proxy, transport } = open(declaration);
       const calls: Array<[string, unknown]> = [];

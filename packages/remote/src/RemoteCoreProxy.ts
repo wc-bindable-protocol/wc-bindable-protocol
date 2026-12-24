@@ -1284,7 +1284,8 @@ export class RemoteCoreProxy extends EventTarget {
     }
   }
 
-  private _dispatch(msg: ServerMessage): void {
+  /** `held`: `msg` is an `update` taken out of `_heldUpdates`, whose turn has come. */
+  private _dispatch(msg: ServerMessage, held = false): void {
     // A transport is trusted to hand over objects; one that does not is not
     // allowed to throw out of this handler.
     if (typeof msg !== "object" || msg === null) {
@@ -1422,14 +1423,16 @@ export class RemoteCoreProxy extends EventTarget {
           delete this._values[name];
         }
         // The updates that arrived meanwhile, in arrival order, and before
-        // the replay: an update the replay causes is newer still.
-        const held = this._heldUpdates;
-        this._heldUpdates = null;
-        for (const update of held) {
+        // the replay: an update the replay causes is newer still. One that
+        // arrives while these are applied, from a `bind()` callback, joins the
+        // end of the list: applied at once, it would overtake the ones still
+        // waiting, and an older value would be the last one written.
+        const heldUpdates = this._heldUpdates;
+        for (let update = heldUpdates.shift(); update !== undefined; update = heldUpdates.shift()) {
+          this._dispatch(update as unknown as ServerMessage, true);
           if (leftSyncProcessing()) return;
-          this._dispatch(update as unknown as ServerMessage);
         }
-        if (leftSyncProcessing()) return;
+        this._heldUpdates = null;
         // Replay any pre-sync queued setWithAck / invoke in caller order
         // AFTER initial-sync events have dispatched. Doing this here (as
         // opposed to before value processing) preserves the spec's
@@ -1448,7 +1451,7 @@ export class RemoteCoreProxy extends EventTarget {
         // deliver the initial state twice (CONFORMANCE.md vector 47); after a
         // reconnect it would change the cache before the new snapshot does.
         if (!this._syncAnswered) break;
-        if (this._heldUpdates !== null) {
+        if (this._heldUpdates !== null && !held) {
           this._heldUpdates.push(envelope);
           break;
         }
