@@ -11,7 +11,7 @@
  * - Log output. Almost every logging rule is a SHOULD.
  * - TransientFailure. A transport that masks an outage looks, from the proxy,
  *   like one that is slow.
- * - Calls made from inside a `bind()` callback (re-entrancy).
+ * - `bind()` and its cleanup called from inside a `bind()` callback.
  *
  * Where the spec leaves a choice open, the model takes the one named here:
  * - A fire-and-forget `set` before the `sync` response is queued (the default
@@ -19,6 +19,9 @@
  * - Two deadlines that fall on the same instant fire in the order they were
  *   armed, which is what a timer queue gives. A call's deadline is armed by
  *   the call, the `sync` deadline by attaching the transport.
+ * - An `update` that arrives in Active from inside a `bind()` callback is
+ *   applied at once, nested in the one being delivered: a subscriber that is
+ *   still to be called for the outer event is called for the inner one first.
  * - Initial-sync events are dispatched in the order of the reference
  *   pseudocode: `values` in key order, then `undefinedProperties`.
  */
@@ -28,6 +31,7 @@ import type {
   InboundValue,
   Json,
   NameSpec,
+  ReentryPoint,
   SyncSpec,
   TargetSpec,
   TimeoutSpec,
@@ -58,12 +62,13 @@ export type Outcome =
   | { state: "rejected"; code: string | undefined; name?: string; message?: string };
 
 /**
- * § Remote proxy lifecycle, with the names of its table. Constructed,
- * SyncProcessing and Reconnecting last no longer than one step here, and
+ * § Remote proxy lifecycle, with the names of its table. SyncProcessing lasts
+ * until the queue has been replayed, and only a re-entrant operation sees it.
+ * Constructed and Reconnecting last no longer than one step here, and
  * TransientFailure cannot be told from Active; the model in formal/ has all
  * eight.
  */
-export type Lifecycle = "PreSync" | "Active" | "TerminalFailure" | "Disposed";
+export type Lifecycle = "PreSync" | "SyncProcessing" | "Active" | "TerminalFailure" | "Disposed";
 
 /** § Pending-call lifecycle, with the names of its table. Created lasts no longer than the call. */
 export type Phase = "Queued" | "Sent" | "Resolved" | "Rejected" | "Aborted" | "TimedOut";
@@ -77,6 +82,12 @@ interface ModelCall {
   outcome: Outcome;
   wire: Outbound | null;
   signal: number | null;
+  /**
+   * Whether the caller has the promise yet. A call can settle before that,
+   * when the transport replies or closes from inside `send()`; its caller
+   * sees it settle once the method has returned.
+   */
+  returned: boolean;
 }
 
 type QueueEntry = { kind: "set"; message: Outbound } | { kind: "call"; call: ModelCall };
@@ -125,11 +136,22 @@ export class ConsumerModel {
   /** The transport in use, or `null` in TerminalFailure and Disposed. */
   private attached: number | null = null;
   private failNextSend = false;
+  /** Calls waiting to be sent. An entry leaves when it is handed to the transport, or settles. */
   private queue: QueueEntry[] = [];
+  /** `update`s that arrived in SyncProcessing before the replay; `null` when none is to be held. */
+  private held: { name: NameSpec; value: InboundValue }[] | null = null;
   private now = 0;
   private timers: Timer[] = [];
   private timerSeq = 0;
   private syncTimer: Timer | null = null;
+
+  /**
+   * Called at each point where code outside the proxy runs inside its work.
+   * `transport` and `call` describe the message being sent. Whatever this
+   * does, it does through the public methods, so every rule below has to hold
+   * for a proxy that is in the middle of something.
+   */
+  reenter: (at: ReentryPoint, sending?: { transport: number; call: number | null }) => void = () => {};
 
   constructor(private readonly config: ConsumerModelConfig) {
     this.attach();
@@ -144,11 +166,13 @@ export class ConsumerModel {
     this.released.push(0);
     this.attached = index;
     this.failNextSend = false;
+    this.held = null;
     this.lifecycle = "PreSync";
     // § Message types — client → server, "Consumer-side `sync` response
     // timeout": the deadline starts when the request is issued.
     this.syncTimer = this.arm(this.config.syncTimeoutMs, () => this.terminal("WC_BINDABLE_SYNC_TIMEOUT"));
     this.outbound[index].push({ type: "sync" });
+    this.reenter("send", { transport: index, call: null });
   }
 
   /** Hand a message to the transport. `false` when its `send` threw. */
@@ -160,7 +184,9 @@ export class ConsumerModel {
       this.terminal("WC_BINDABLE_TERMINAL_FAILURE");
       return false;
     }
-    this.outbound[this.attached].push(message);
+    const transport = this.attached;
+    this.outbound[transport].push(message);
+    this.reenter("send", { transport, call: "call" in message ? message.call : null });
     return true;
   }
 
@@ -190,6 +216,15 @@ export class ConsumerModel {
     }
   }
 
+  /**
+   * Whether a call waits in the queue: before the `sync` response, while it is
+   * processed, and while the queue is replayed, when a new call goes "after
+   * the entries still waiting" (§ Pre-sync call state machine).
+   */
+  private get queues(): boolean {
+    return this.lifecycle === "PreSync" || this.lifecycle === "SyncProcessing";
+  }
+
   // --- Call surface -------------------------------------------------------
 
   /**
@@ -202,7 +237,7 @@ export class ConsumerModel {
     if (this.lifecycle === "TerminalFailure") return "WC_BINDABLE_TERMINAL_FAILURE";
     if (value.k !== "json") return "WC_BINDABLE_INVALID_JSON_VALUE";
     const message: Outbound = { type: "set", name, value: value.v };
-    if (this.lifecycle === "PreSync") {
+    if (this.queues) {
       if (this.queue.length >= this.config.maxPreSyncQueue) return "WC_BINDABLE_PRE_SYNC_QUEUE_FULL";
       this.queue.push({ kind: "set", message });
       return null;
@@ -229,12 +264,20 @@ export class ConsumerModel {
       outcome: { state: "pending" },
       wire: null,
       signal,
+      returned: false,
     };
     this.calls.push(call);
-    const reject = (code: string, errorName?: string): number => {
+    this.start(call, name, payload, timeout);
+    call.returned = true;
+    if (!isOpen(call)) this.settled.push(call.index);
+    return call.index;
+  }
+
+  private start(call: ModelCall, name: string, payload: ValueSpec[], timeout: TimeoutSpec): void {
+    const { kind, signal } = call;
+    const reject = (code: string, errorName?: string): void => {
       // Created → Rejected: a call-site check failed.
       this.settle(call, "Rejected", errorName === undefined ? { state: "rejected", code } : { state: "rejected", code, name: errorName });
-      return call.index;
     };
 
     // § Order of call-site checks, steps 1 to 7.
@@ -253,7 +296,7 @@ export class ConsumerModel {
     if (timeout.k === "invalid") return reject("WC_BINDABLE_INVALID_ACK_OPTIONS", "RangeError");
     // § AckOptions: a pre-aborted signal rejects at once, AbortError-shaped.
     if (signal !== null && this.signals[signal]) return reject("WC_BINDABLE_ABORTED", "AbortError");
-    if (this.lifecycle === "PreSync" && this.queue.length >= this.config.maxPreSyncQueue) {
+    if (this.queues && this.queue.length >= this.config.maxPreSyncQueue) {
       return reject("WC_BINDABLE_PRE_SYNC_QUEUE_FULL");
     }
 
@@ -274,7 +317,7 @@ export class ConsumerModel {
       }).call = call;
     }
 
-    if (this.lifecycle === "PreSync") {
+    if (this.queues) {
       // Created → Queued (§ Pre-sync call state machine: MUST queue).
       this.queue.push({ kind: "call", call });
     } else {
@@ -283,7 +326,6 @@ export class ConsumerModel {
       call.phase = "Sent";
       this.send(call.wire);
     }
-    return call.index;
   }
 
   /** § AckOptions: an abort rejects every unsettled call that carries the signal. */
@@ -301,7 +343,7 @@ export class ConsumerModel {
   private settle(call: ModelCall, phase: "Resolved" | "Rejected" | "Aborted" | "TimedOut", outcome: Outcome): void {
     call.phase = phase;
     call.outcome = outcome;
-    this.settled.push(call.index);
+    if (call.returned) this.settled.push(call.index);
     this.queue = this.queue.filter((entry) => entry.kind !== "call" || entry.call !== call);
   }
 
@@ -402,18 +444,26 @@ export class ConsumerModel {
       return;
     }
 
-    // SyncProcessing (§ Consumer-side sync-response handling).
+    // SyncProcessing (§ Consumer-side sync-response handling). If a callback
+    // takes the proxy out of this state, the rest of the processing stops: no
+    // further event, no further cache entry, no held update, no replay.
+    this.lifecycle = "SyncProcessing";
+    this.held = [];
+    const transport = this.attached;
+    const left = (): boolean => this.attached !== transport;
     const declared = this.config.properties;
     const previouslyCached = new Set(this.cache.keys());
     for (const [name, disposition] of sync.props) {
       if (disposition.k !== "value" || !declared.includes(name)) continue;
       this.cache.set(name, disposition.v);
       this.dispatch(name, disposition.v);
+      if (left()) return;
     }
     for (const [name, disposition] of sync.props) {
       if (disposition.k !== "undefined" || !declared.includes(name)) continue;
       this.cache.set(name, undefined);
       this.dispatch(name, undefined);
+      if (left()) return;
     }
     // `getterFailures` touches nothing. A cached name in none of the three
     // lists is removed, and nothing is dispatched for it (§ Cache validity
@@ -423,27 +473,41 @@ export class ConsumerModel {
       if (previouslyCached.has(name) && !listed.has(name)) this.cache.delete(name);
     }
 
-    // → Active: the queue is replayed in caller order once the response has
-    // been fully processed (§ Pre-sync call state machine).
-    this.lifecycle = "Active";
-    const queue = this.queue;
-    this.queue = [];
-    for (const entry of queue) {
-      // A `send` that throws during the replay is terminal: the entries not
-      // yet sent reject with the ones already sent, in caller order.
-      if (this.lifecycle !== "Active") break;
+    // An `update` that arrived before the replay was held. They are applied in
+    // arrival order, one that arrives while they are being applied included.
+    for (let update = this.held.shift(); update !== undefined; update = this.held.shift()) {
+      this.applyUpdate(update.name, update.value);
+      if (left()) return;
+    }
+    this.held = null;
+
+    // The queue is replayed in caller order once the response has been fully
+    // processed (§ Pre-sync call state machine). A call made meanwhile joins
+    // the end of it.
+    for (let entry = this.queue.shift(); entry !== undefined; entry = this.queue.shift()) {
       if (entry.kind === "set") {
         this.send(entry.message);
       } else {
         entry.call.phase = "Sent";
         this.send(entry.call.wire!);
       }
+      // A `send` that throws during the replay is terminal: the entries not
+      // yet sent reject with the ones already sent, in caller order. So is a
+      // close reported from inside it, and `dispose()` ends the replay too.
+      if (left()) return;
     }
+    this.lifecycle = "Active";
   }
 
   private onUpdate(name: NameSpec, value: InboundValue): void {
-    // Before the `sync` response has been processed an `update` is dropped.
-    if (this.lifecycle !== "Active") return;
+    // Before the `sync` response an `update` is dropped; while the response
+    // is processed, up to the replay, it is held.
+    if (this.lifecycle === "PreSync") return;
+    if (this.held !== null) this.held.push({ name, value });
+    else this.applyUpdate(name, value);
+  }
+
+  private applyUpdate(name: NameSpec, value: InboundValue): void {
     // Malformed `update`: no `name`, or one that is not a string.
     if (name.k !== "name") return;
     // § Undeclared-name update handling.
@@ -501,7 +565,9 @@ export class ConsumerModel {
 
   private dispatch(name: string, value: unknown): void {
     for (const subscriber of this.subscribers) {
-      if (subscriber.active) subscriber.deliveries.push([name, value]);
+      if (!subscriber.active) continue;
+      subscriber.deliveries.push([name, value]);
+      this.reenter("delivery");
     }
   }
 
@@ -520,6 +586,11 @@ export class ConsumerModel {
 
   unbind(subscriber: number): void {
     this.subscribers[subscriber].active = false;
+  }
+
+  newSignal(aborted: boolean): number {
+    this.signals.push(aborted);
+    return this.signals.length - 1;
   }
 
   // --- Observation --------------------------------------------------------

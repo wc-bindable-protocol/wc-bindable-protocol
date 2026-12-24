@@ -14,6 +14,7 @@ import type {
   InboundSpec,
   InboundValue,
   Json,
+  ReentryPoint,
   SyncSpec,
   TimeoutSpec,
   ValueSpec,
@@ -220,7 +221,11 @@ class FakeTransport implements ClientTransport {
   private closeHandler: (() => void) | null = null;
   private closed = false;
 
-  constructor(private readonly closeOnDispose: boolean) {}
+  constructor(
+    private readonly closeOnDispose: boolean,
+    /** Runs inside `send()`, once the message has been taken. */
+    private readonly onSent: (id: string | null) => void,
+  ) {}
 
   send(message: ClientMessage): void {
     if (this.failNextSend) {
@@ -229,6 +234,8 @@ class FakeTransport implements ClientTransport {
     }
     // A copy: what crossed the boundary, not what the object became later.
     this.sent.push(structuredClone(message));
+    const id = (message as { id?: unknown }).id;
+    this.onSent(typeof id === "string" ? id : null);
   }
 
   onMessage(handler: (message: ServerMessage) => void): void {
@@ -290,15 +297,29 @@ export class ConsumerHarness {
   /** The wire id of each call, learnt from the messages the proxy sent. */
   private readonly idOfCall = new Map<number, string>();
   private readonly callOfId = new Map<string, number>();
+  /**
+   * Called where code outside the proxy runs inside its work (see
+   * ConsumerModel.reenter). `sending.id` is the wire id of the message.
+   */
+  reenter: (at: ReentryPoint, sending?: { transport: number; id: string | null }) => void = () => {};
+  /** Set once something was done re-entrantly, until the next observation. */
+  reentered = false;
 
   constructor(options: { maxPreSyncQueue: number; syncTimeoutMs: number; closeOnDispose: boolean }) {
-    const transport = new FakeTransport(options.closeOnDispose);
-    this.transports.push(transport);
+    const transport = this.newTransport(options.closeOnDispose);
     this.proxy = createRemoteCoreProxy(DECLARATION as never, transport, {
       maxPreSyncQueue: options.maxPreSyncQueue,
       syncTimeoutMs: options.syncTimeoutMs,
       logger: SILENT,
     });
+  }
+
+  /** Create a transport and give it the next index. */
+  private newTransport(closeOnDispose: boolean): FakeTransport {
+    const index = this.transports.length;
+    const transport = new FakeTransport(closeOnDispose, (id) => this.reenter("send", { transport: index, id }));
+    this.transports.push(transport);
+    return transport;
   }
 
   // --- Calls --------------------------------------------------------------
@@ -405,6 +426,11 @@ export class ConsumerHarness {
     this.transports[transport].deliver(this.buildMessage(message));
   }
 
+  /** Answer a message by its wire id, which the runner may not have matched to a call yet. */
+  replyTo(transport: number, id: string, value: InboundValue): void {
+    this.transports[transport].deliver(withValue({ type: "return", id }, value));
+  }
+
   private buildMessage(message: InboundSpec): unknown {
     switch (message.t) {
       case "sync":
@@ -451,7 +477,9 @@ export class ConsumerHarness {
   }
 
   reconnect(closeOnDispose: boolean): "attached" | "threw" {
-    const transport = new FakeTransport(closeOnDispose);
+    // It has its index before the proxy uses it: the `sync` request is sent
+    // from inside `reconnect()`, and what runs in there can name it.
+    const transport = this.newTransport(closeOnDispose);
     try {
       this.proxy.reconnect(transport);
     } catch {
@@ -459,9 +487,9 @@ export class ConsumerHarness {
       if (transport.sent.length > 0 || transport.registrations > 0 || transport.disposeCount > 0) {
         this.violations.push("reconnect() threw after it had used the transport it was given");
       }
+      this.transports.pop();
       return "threw";
     }
-    this.transports.push(transport);
     return "attached";
   }
 
@@ -478,14 +506,19 @@ export class ConsumerHarness {
   bind(): void {
     const deliveries: [string, unknown][] = [];
     const proxy = this.proxy as unknown as Record<string, unknown>;
+    let initial = true;
     const unbind = bind(this.proxy, (name, value) => {
       deliveries.push([name, value]);
       // § CustomEvent `detail` and undefined preservation: the cache and the
-      // delivered value agree.
-      if (!(name in proxy) || !Object.is(proxy[name], value)) {
+      // delivered value agree, unless a callback called earlier for the same
+      // event has made the proxy apply something newer.
+      if (!this.reentered && (!(name in proxy) || !Object.is(proxy[name], value))) {
         this.violations.push(`delivery of "${name}" disagrees with the value the proxy reads`);
       }
+      // The initial delivery of `bind()` is the caller's work, not the proxy's.
+      if (!initial) this.reenter("delivery");
     });
+    initial = false;
     this.subscribers.push({ unbind, deliveries });
   }
 
@@ -500,6 +533,7 @@ export class ConsumerHarness {
    * is opaque, so a message is matched to a call by its position in it.
    */
   observe(expected: Outbound[][], disposed: boolean): ConsumerObservation {
+    this.reentered = false;
     this.transports.forEach((transport, t) => {
       transport.sent.forEach((message, position) => {
         const id = (message as { id?: unknown }).id;

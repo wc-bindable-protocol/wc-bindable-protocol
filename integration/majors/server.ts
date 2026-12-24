@@ -79,7 +79,10 @@ function install(): void {
       run(`npm pack --pack-destination "${tarballs}"`, path.join(repoRoot, "packages", name));
     }
     const files = fs.readdirSync(tarballs).map((file) => `"${path.join(tarballs, file)}"`);
-    run(`npm install --no-save --no-package-lock --no-audit --no-fund ${files.join(" ")}`, suiteDir);
+    // `--no-save` leaves package.json and the lockfile as they are. The lockfile
+    // has to be read: with `--no-package-lock`, npm moves what the frameworks
+    // depend on to the newest release their ranges admit.
+    run(`npm install --no-save --no-audit --no-fund ${files.join(" ")}`, suiteDir);
   } finally {
     fs.rmSync(tarballs, { recursive: true, force: true });
   }

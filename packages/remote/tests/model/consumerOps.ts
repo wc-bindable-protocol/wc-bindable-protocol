@@ -122,6 +122,44 @@ export type InboundSpec =
   | { t: "throw"; target: TargetSpec; error: ErrorSpec }
   | { t: "raw"; which: RawSpec };
 
+/**
+ * Something done from inside the proxy's own work: while it calls a `bind()`
+ * callback, or while it is inside `transport.send()`. `inbound` and `close`
+ * come from the newest transport.
+ */
+export type ReentrantOp =
+  | { t: "set"; name: string; value: ValueSpec }
+  | { t: "setWithAck"; name: string; value: ValueSpec; timeout: TimeoutSpec; signal: SignalSpec }
+  | { t: "invoke"; name: string; args: ValueSpec[]; timeout: TimeoutSpec; signal: SignalSpec }
+  | { t: "abort"; signal: number }
+  | { t: "inbound"; message: Extract<InboundSpec, { t: "sync" | "update" }> }
+  /**
+   * Answer the message that is being sent, before `send()` returns
+   * (§ Transport adapter contract, invariant 9). Does nothing in a callback,
+   * or when the message carries no id.
+   */
+  | { t: "reply"; value: InboundValue }
+  | { t: "close" }
+  | { t: "reconnect"; closeOnDispose: boolean }
+  | { t: "dispose" }
+  /** Arm another one, so that what this one causes is interrupted in turn. */
+  | Reenter;
+
+/** Run `ops` once, inside a later operation: at the first `at` point after `skip` others. */
+export interface Reenter {
+  t: "reenter";
+  at: ReentryPoint;
+  skip: number;
+  ops: ReentrantOp[];
+}
+
+/** Where a re-entrant operation runs. */
+export type ReentryPoint =
+  /** In a `bind()` callback, for an event the proxy dispatches. */
+  | "delivery"
+  /** Inside `transport.send()`, once the transport has taken the message. */
+  | "send";
+
 export type ConsumerOp =
   | { t: "set"; name: string; value: ValueSpec }
   | { t: "setWithAck"; name: string; value: ValueSpec; timeout: TimeoutSpec; signal: SignalSpec }
@@ -138,7 +176,8 @@ export type ConsumerOp =
   | { t: "reconnect"; closeOnDispose: boolean }
   | { t: "dispose" }
   | { t: "bind" }
-  | { t: "unbind"; subscriber: number };
+  | { t: "unbind"; subscriber: number }
+  | Reenter;
 
 export interface ConsumerRun {
   maxPreSyncQueue: number;
@@ -298,6 +337,71 @@ const commandName = fc.oneof(
   { weight: 1, arbitrary: fc.constant("nope") },
 );
 
+const reentrantUpdate: fc.Arbitrary<ReentrantOp> = fc
+  .record({ t: fc.constant("update" as const), name: nameSpec, value: inboundValue })
+  .map((message): ReentrantOp => ({ t: "inbound", message }));
+
+const reentrantOp: fc.Arbitrary<ReentrantOp> = fc.oneof(
+  { weight: 4, arbitrary: fc.record({ t: fc.constant("set" as const), name: inputName, value: valueSpec }) },
+  {
+    weight: 5,
+    arbitrary: fc.record({
+      t: fc.constant("setWithAck" as const),
+      name: inputName,
+      value: valueSpec,
+      timeout: timeoutSpec,
+      signal: signalSpec,
+    }),
+  },
+  {
+    weight: 5,
+    arbitrary: fc.record({
+      t: fc.constant("invoke" as const),
+      name: commandName,
+      args: fc.array(valueSpec, { maxLength: 2 }),
+      timeout: timeoutSpec,
+      signal: signalSpec,
+    }),
+  },
+  { weight: 2, arbitrary: fc.record({ t: fc.constant("abort" as const), signal: fc.nat(3) }) },
+  { weight: 6, arbitrary: reentrantUpdate },
+  { weight: 2, arbitrary: syncSpec.map((sync): ReentrantOp => ({ t: "inbound", message: { t: "sync", sync } })) },
+  { weight: 3, arbitrary: inboundValue.map((value): ReentrantOp => ({ t: "reply", value })) },
+  { weight: 1, arbitrary: fc.constant<ReentrantOp>({ t: "close" }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant("reconnect" as const), closeOnDispose: fc.boolean() }) },
+  { weight: 1, arbitrary: fc.constant<ReentrantOp>({ t: "dispose" }) },
+);
+
+const reenter: fc.Arbitrary<Reenter> = fc.oneof(
+  {
+    weight: 3,
+    arbitrary: fc.record({
+      t: fc.constant("reenter" as const),
+      at: fc.constantFrom<ReentryPoint>("delivery", "send"),
+      skip: fc.nat(2),
+      ops: fc.array(reentrantOp, { minLength: 1, maxLength: 3 }),
+    }),
+  },
+  {
+    // A burst of updates from a callback, and a callback for one of them that
+    // does something in turn. Independent operations rarely line up like this,
+    // and this is where a held update was overtaken.
+    weight: 1,
+    arbitrary: fc
+      .record({
+        burst: fc.array(reentrantUpdate, { minLength: 2, maxLength: 3 }),
+        skip: fc.nat(3),
+        ops: fc.array(fc.oneof(reentrantUpdate, reentrantOp), { minLength: 1, maxLength: 2 }),
+      })
+      .map(({ burst, skip, ops }): Reenter => ({
+        t: "reenter",
+        at: "delivery",
+        skip: 0,
+        ops: [...burst, { t: "reenter", at: "delivery", skip, ops }],
+      })),
+  },
+);
+
 const consumerOp: fc.Arbitrary<ConsumerOp> = fc.oneof(
   { weight: 6, arbitrary: fc.record({ t: fc.constant("set" as const), name: inputName, value: valueSpec }) },
   {
@@ -333,6 +437,7 @@ const consumerOp: fc.Arbitrary<ConsumerOp> = fc.oneof(
   { weight: 1, arbitrary: fc.constant<ConsumerOp>({ t: "dispose" }) },
   { weight: 2, arbitrary: fc.constant<ConsumerOp>({ t: "bind" }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant("unbind" as const), subscriber: fc.nat(2) }) },
+  { weight: 10, arbitrary: reenter },
 );
 
 export const consumerRun: fc.Arbitrary<ConsumerRun> = fc.record({
