@@ -1,9 +1,31 @@
-# Unreleased
+# v1.0.0-rc.5
 
-Changes since v1.0.0-rc.4. The release commit sets the version and the package
-table. No change is breaking.
+The fifth release candidate of 1.0. It fixes the order in which
+`@wc-bindable/remote` applies updates that arrive while the `sync` response is
+processed (#92). The code of the other packages is that of 1.0.0-rc.4. It is
+published under the dist-tag `next`, so a plain `npm install` keeps getting
+0.14.0.
 
-## Fixes
+```bash
+npm install @wc-bindable/core@next @wc-bindable/react@next
+```
+
+Install every `@wc-bindable/*` package of an application from `next`. A package
+of the candidate depends on the candidate's `@wc-bindable/core`, and npm puts it
+next to a 0.14 one instead of replacing it.
+
+**Coming from 1.0.0-rc.4:** there is nothing to change. **Coming from 1.0.0-rc.2
+or 1.0.0-rc.3:** there is nothing to change either, unless you set `maxDepth` to
+32 as the README suggested: set it to 64 or more (see 1.0.0-rc.4 below).
+**Coming from 0.13, 0.14 or 1.0.0-rc.1:** the changes of 1.0.0-rc.2 apply — see
+its section below and [MIGRATION.md § 5](MIGRATION.md#5-the-framework-adapters).
+**Coming from 0.12 or earlier:** 0.13.0 carries the rest of the breaking changes
+of 1.0, and [MIGRATION.md](MIGRATION.md) says what to change.
+
+No change in this candidate is breaking, so the four-week candidate trial that
+started with 1.0.0-rc.2 goes on.
+
+## Fixes since `1.0.0-rc.4`
 
 - **`@wc-bindable/remote` — an `update` no longer overtakes older ones while the
   `sync` response is processed (#92).** An `update` that arrives at that time is
@@ -14,6 +36,33 @@ table. No change is breaking.
   now applied in the order they arrived, as SPEC-extensions.md § Remote proxy
   lifecycle requires. Only a transport that delivers synchronously, such as an
   in-process one, could reach this; a WebSocket does not.
+
+## Packages
+
+| Package | Version |
+|---------|---------|
+| `@wc-bindable/core` | 1.0.0-rc.5 |
+| `@wc-bindable/react` | 1.0.0-rc.5 |
+| `@wc-bindable/vue` | 1.0.0-rc.5 |
+| `@wc-bindable/angular` | 1.0.0-rc.5 |
+| `@wc-bindable/svelte` | 1.0.0-rc.5 |
+| `@wc-bindable/alpine` | 1.0.0-rc.5 |
+| `@wc-bindable/lit` | 1.0.0-rc.5 |
+| `@wc-bindable/marko` | 1.0.0-rc.5 |
+| `@wc-bindable/mithril` | 1.0.0-rc.5 |
+| `@wc-bindable/preact` | 1.0.0-rc.5 |
+| `@wc-bindable/qwik` | 1.0.0-rc.5 |
+| `@wc-bindable/riot` | 1.0.0-rc.5 |
+| `@wc-bindable/solid` | 1.0.0-rc.5 |
+| `@wc-bindable/stencil` | 1.0.0-rc.5 |
+| `@wc-bindable/vanjs` | 1.0.0-rc.5 |
+| `@wc-bindable/mobx` | 1.0.0-rc.5 |
+| `@wc-bindable/rxjs` | 1.0.0-rc.5 |
+| `@wc-bindable/signals` | 1.0.0-rc.5 |
+| `@wc-bindable/composite` | 1.0.0-rc.5 |
+| `@wc-bindable/remote` | 1.0.0-rc.5 |
+
+---
 
 # v1.0.0-rc.4
 
