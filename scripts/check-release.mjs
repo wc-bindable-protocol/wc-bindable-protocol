@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Checks that the tree is a consistent lockstep release, and — after the
- * operator has published — that every package is on the registry.
+ * publish — that every package is on the registry.
  *
  *   node scripts/check-release.mjs                     lockstep only: what CI runs on every pull request
  *   node scripts/check-release.mjs 0.12.0              before publishing: is this tree the release of 0.12.0?
@@ -9,8 +9,8 @@
  *                                                      published from the tag v0.12.0?
  *
  * The first two read files and nothing else. `--published` asks the npm
- * registry for each public package name, and is the gate for pushing the
- * tag: a tag must not announce a version that is not completely published.
+ * registry for each public package name. .github/workflows/publish.yml runs
+ * it after the publish: the release is done when it passes.
  * It also compares each package's `gitHead` — the commit npm records at
  * publish time — with the local tag `v<version>`, so a release published
  * from another checkout is caught. 0.12.0 was: the version was there, and the
@@ -179,7 +179,7 @@ if (version !== null && changelogHeadings.includes("Unreleased")) {
   problem(`SPEC-CHANGELOG.md still has an "## Unreleased" section: rename it to "## ${version}"`);
 }
 
-// --- The registry, after the operator has published -----------------------------------
+// --- The registry, after the publish --------------------------------------------------
 const distTag = version !== null && isPrerelease(version) ? PRERELEASE_TAG : "latest";
 
 /** What the registry holds for one package at the version, or why it did not say. */
@@ -248,7 +248,7 @@ if (problems.length > 0) {
 }
 
 if (published) {
-  console.log(`${names.size} packages are on the registry at ${version}, published from the tag v${version}, and the dist-tag "${distTag}" names it. The tag can be pushed.`);
+  console.log(`${names.size} packages are on the registry at ${version}, published from the tag v${version}, and the dist-tag "${distTag}" names it.`);
 } else if (version !== null) {
   console.log(`The tree is a consistent release of ${version}: ${names.size} packages, the lockfile and RELEASE_NOTES.md agree.`);
 } else {
