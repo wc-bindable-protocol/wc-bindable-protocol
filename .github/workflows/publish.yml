@@ -1,0 +1,116 @@
+name: Publish
+
+# Pushing the tag `v<version>` publishes every package at that version. npm
+# accepts the publish by trusted publishing (OIDC): it knows this repository,
+# this file's name and the environment below, so there is no npm token and no
+# one-time code. Rename this file or the environment and all twenty packages
+# have to be registered again.
+#
+# The release checklist is .claude/skills/release/SKILL.md. The tag is pushed
+# by step 7 of it, after the checks before that.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  # Installs the development dependencies and builds. It has no `id-token`
+  # permission: the install scripts of third-party packages run here, and here
+  # they cannot obtain the right to publish.
+  build:
+    name: Check and build the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The history of main, for the ancestry check.
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          # A release is not built from a cache that another run has written.
+          package-manager-cache: false
+      # 0.12.0 was published from an unreleased branch.
+      - name: The tag is on main
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not on main. A release is tagged on the commit that its merge produced."
+            exit 1
+          fi
+      - name: The tree is the release that the tag names
+        run: node scripts/check-release.mjs "${GITHUB_REF_NAME#v}"
+      - run: npm ci --legacy-peer-deps
+      - run: npm run build
+      # Lists what each package will contain. Read it before approving the
+      # publish job. Every package's prepublishOnly (scripts/check-publish.mjs)
+      # runs here as it does in the real publish.
+      - name: Dry run of the publish
+        run: |
+          case "$GITHUB_REF_NAME" in
+            *-*) npm publish --workspaces --access public --tag next --dry-run ;;
+            *) npm publish --workspaces --access public --dry-run ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          # The record of the build is what check-publish.mjs compares with
+          # the checkout. Its name starts with a dot.
+          path: |
+            packages/*/dist/
+            .build-stamp.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to npm
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Its required reviewer is the approval of the release.
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          # Trusted publishing needs npm 11.5.1 or later. Node 24 brings it.
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      # No install step, on purpose: publishing needs dist/ and nothing from
+      # node_modules/.
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+      - name: Publish
+        run: |
+          case "$GITHUB_REF_NAME" in
+            *-*) npm publish --workspaces --access public --tag next ;;
+            *) npm publish --workspaces --access public ;;
+          esac
+
+  # A job of its own, so that it can be run again without publishing again.
+  verify:
+    name: Every package is on the registry
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # npm may list a version only minutes after the publish: the script asks
+      # again for ten minutes.
+      - run: node scripts/check-release.mjs "${GITHUB_REF_NAME#v}" --published
